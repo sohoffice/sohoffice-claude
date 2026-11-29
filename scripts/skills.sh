@@ -18,10 +18,10 @@ recorded() { [ -f "$record" ] && awk -v n="$1" '$1 == n { print $2 }' "$record";
 repo_skills() { for dir in "$src"/*/; do basename "$dir"; done; }
 
 # Problems made outside this repo, one per line: "edited <name>" (a deployed skill changed since its deploy, or,
-# never deployed, differs from the repo), "deleted <name>" (a deployed skill is gone), "unknown <name>" (a skill
+# never deployed, differs from the repo; one identical to the repo is no problem, since deploying loses nothing), "deleted <name>" (a deployed skill is gone), "unknown <name>" (a skill
 # folder this repo never deployed and does not hold).
 problems() {
-  local name target expected
+  local name target expected actual
   for name in $(repo_skills); do
     target="$dest/$name"
     expected=$(recorded "$name")
@@ -29,8 +29,10 @@ problems() {
       [ -z "$expected" ] || echo "deleted $name"
       continue
     fi
+    actual=$(hash "$target")
+    [ "$actual" = "$(hash "$src/$name")" ] && continue
     [ -n "$expected" ] || expected=$(hash "$src/$name")
-    [ "$(hash "$target")" = "$expected" ] || echo "edited $name"
+    [ "$actual" = "$expected" ] || echo "edited $name"
   done
   [ -d "$dest" ] || return 0
   for target in "$dest"/*/; do
