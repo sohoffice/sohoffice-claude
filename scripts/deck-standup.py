@@ -120,9 +120,12 @@ def main():
     # Sessions of this group and folder, by title.
     existing = {s["title"]: s for s in here if s.get("group") == group}
     failed = False
+    # Pad "<role>:" to the longest role, so every line's status starts in the same column.
+    width = max((len(s["role"]) for s in specs), default=0) + 1
 
     for spec in specs:
         role = spec["role"]
+        tag = f"{role}:".ljust(width)
         slug = re.sub(r"[^A-Za-z0-9]+", "-", role).strip("-").lower()
         prompt_file = state / f"{slug}-{hashlib.sha1(role.encode()).hexdigest()[:8]}.md"
         if not opts.dry_run:
@@ -131,7 +134,7 @@ def main():
 
         current = existing.get(role)
         if current and current.get("tool") != "claude":
-            print(f"{role}: skipped; session {current['id']} has this title but runs {current.get('tool')}, not claude",
+            print(f"{tag} skipped; session {current['id']} has this title but runs {current.get('tool')}, not claude",
                   file=sys.stderr)
             existing.pop(role)  # Never a parent for a child role either.
             failed = True
@@ -147,9 +150,9 @@ def main():
                     print("agent-deck " + " ".join(set_cmd))
                 else:
                     deck(*set_cmd)
-                    print(f"{role}: role prompt attached ({current['id']})")
+                    print(f"{tag} role prompt attached ({current['id']})")
         if current and alive(current):
-            print(f"{role}: already running ({current['id']})")
+            print(f"{tag} already running ({current['id']})")
             continue
         if current:
             cmd = ["session", "start", current["id"]]
@@ -189,7 +192,7 @@ def main():
             current = json.loads(out)
             current = current.get("session", current)
             existing[role] = current
-        print(f"{role}: {label} ({current.get('id', '?')})")
+        print(f"{tag} {label} ({current.get('id', '?')})")
     sys.exit(1 if failed else 0)
 
 if __name__ == "__main__":
