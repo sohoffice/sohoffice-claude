@@ -12,6 +12,7 @@ such conversation is launched anew, with the stand-up message. The role prompt
 agent-deck appends at every start, restart and resume, so editing sessions.json and re-running updates it.
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -21,7 +22,6 @@ from pathlib import Path
 
 STAND_UP = ("Stand up: load your role's instructions as your system prompt says, confirm your role in one or two "
             "lines, then wait for instructions. Do not start any work yet.")
-RUNNING = {"running", "waiting", "idle", "busy"}
 
 
 def read_manifest(folder: Path):
@@ -62,6 +62,27 @@ def latest_conversation(folder: Path, names):
     return None
 
 
+def resolve_group(selector, groups):
+    """The full path of the group the selector names: its exact path, else the one group whose last path segment
+    it is. A selector naming no group is a new group, used as given."""
+    if selector in groups:
+        return selector
+    matches = [g for g in groups if g.split("/")[-1] == selector]
+    if len(matches) > 1:
+        sys.exit(f"group '{selector}' is ambiguous: {', '.join(sorted(matches))}; give its full path")
+    return matches[0] if matches else selector
+
+
+def alive(session):
+    """Whether the session's tmux session exists. Its status cannot tell: a session added but never started is
+    "idle" too."""
+    name = session.get("tmux_session")
+    if not name:
+        return False
+    socket = ["-L", session["tmux_socket"]] if session.get("tmux_socket") else []
+    return subprocess.run(["tmux", *socket, "has-session", "-t", f"={name}"], capture_output=True).returncode == 0
+
+
 def deck(*args):
     return subprocess.run(["agent-deck", *args], check=True, capture_output=True, text=True).stdout
 
@@ -72,29 +93,58 @@ def main():
     ap.add_argument("-g", "--group", help="agent-deck group (default: the one group this folder's sessions are in, else the manifest's project)")
     ap.add_argument("-n", "--dry-run", action="store_true", help="print the agent-deck commands without running them")
     opts = ap.parse_args()
+    sys.stdout.reconfigure(line_buffering=True)  # Keep stdout in order with the stderr lines.
 
     folder = Path(opts.project_dir).resolve()
     if not (folder / ".claude" / "sessions.json").is_file():
         sys.exit(f"no .claude/sessions.json in {folder}")
     project, specs = read_manifest(folder)
     here = [s for s in json.loads(deck("list", "--json")) if s.get("path") == str(folder) and not s.get("archived")]
-    # Without --group, keep the group this folder's sessions are already in, so a re-run never splits the team.
-    groups = {s.get("group") for s in here}
-    group = opts.group or (groups.pop() if len(groups) == 1 else project)
-    state = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / "deck-standup" / group
+    if opts.group:
+        # `group list` shows only top-level groups; the sessions' groups add the nested ones in use.
+        known = {g["path"] for g in json.loads(deck("group", "list", "--json")).get("groups", [])}
+        known |= {s["group"] for s in json.loads(deck("list", "--json")) if s.get("group")}
+        group = resolve_group(opts.group, known)
+    else:
+        # Keep the group this folder's sessions are already in, so a re-run never splits the team.
+        groups = {s.get("group") for s in here}
+        group = groups.pop() if len(groups) == 1 else project
+    # One folder of role prompts per project folder, one file per exact role: never shared, stable across runs.
+    state = (Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / "deck-standup"
+             / re.sub(r"[^a-zA-Z0-9]", "-", str(folder)))
 
     # Sessions of this group and folder, by title.
     existing = {s["title"]: s for s in here if s.get("group") == group}
+    failed = False
 
     for spec in specs:
         role = spec["role"]
-        prompt_file = state / (re.sub(r"[^A-Za-z0-9]+", "-", role).strip("-").lower() + ".md")
+        slug = re.sub(r"[^A-Za-z0-9]+", "-", role).strip("-").lower()
+        prompt_file = state / f"{slug}-{hashlib.sha1(role.encode()).hexdigest()[:8]}.md"
         if not opts.dry_run:
             prompt_file.parent.mkdir(parents=True, exist_ok=True)
             prompt_file.write_text(role_prompt(project, spec))
 
         current = existing.get(role)
-        if current and current.get("status") in RUNNING:
+        if current and current.get("tool") != "claude":
+            print(f"{role}: skipped; session {current['id']} has this title but runs {current.get('tool')}, not claude",
+                  file=sys.stderr)
+            existing.pop(role)  # Never a parent for a child role either.
+            failed = True
+            continue
+        if current:
+            # A reused session gets the role prompt too, replacing any earlier deck-standup prompt of this folder
+            # and keeping its other instruction files; a running one picks it up at its next restart.
+            files = [f["path"] for f in json.loads(deck("session", "show", "--json", current["id"])).get("instructions_files") or []]
+            wanted = [f for f in files if not f.startswith(str(state) + os.sep)] + [str(prompt_file)]
+            if files != wanted:
+                set_cmd = ["session", "set", current["id"], "instructions-file", ",".join(wanted)]
+                if opts.dry_run:
+                    print("agent-deck " + " ".join(set_cmd))
+                else:
+                    deck(*set_cmd)
+                    print(f"{role}: role prompt attached ({current['id']})")
+        if current and alive(current):
             print(f"{role}: already running ({current['id']})")
             continue
         if current:
@@ -128,7 +178,7 @@ def main():
 
         if opts.dry_run:
             print("agent-deck " + " ".join(f"'{c}'" if " " in c else c for c in cmd))
-            existing.setdefault(role, {"id": f"<{role}>", "status": "new"})
+            existing.setdefault(role, {"id": f"<{role}>", "tool": "claude"})
             continue
         out = deck(*cmd)
         if not current:
@@ -136,7 +186,7 @@ def main():
             current = current.get("session", current)
             existing[role] = current
         print(f"{role}: {label} ({current.get('id', '?')})")
-
+    sys.exit(1 if failed else 0)
 
 if __name__ == "__main__":
     main()
