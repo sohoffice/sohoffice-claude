@@ -9,3 +9,11 @@ deploy-skills force="":
 # Report changes made in ~/.claude/skills outside this repo since the last deploy
 check-skills:
     @scripts/skills.sh check
+
+# Stand up the sessions a project declares in .claude/sessions.json as agent-deck sessions (already running ones are left alone)
+run-deck-up project=invocation_directory() group="":
+    @scripts/deck-up.py {{ if group != "" { "--group " + quote(group) } else { "" } }} {{quote(project)}}
+
+# Link scripts/run-deck-up into ~/.local/bin, so `run-deck-up` in any project folder stands up its sessions
+install-run-deck-up:
+    @mkdir -p ~/.local/bin && ln -sf "{{justfile_directory()}}/scripts/run-deck-up" ~/.local/bin/run-deck-up && echo "linked ~/.local/bin/run-deck-up"

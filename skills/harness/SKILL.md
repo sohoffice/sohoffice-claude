@@ -58,6 +58,7 @@ A project that runs one session per role declares them in `<project>/.claude/ses
 - **Order.** The file's order is the order the extension lists and starts the sessions in; put the role the human talks to first, such as the orchestrator.
 - **Keep it in step.** Adding, renaming or removing a role or its skill updates `sessions.json` in the same change. It is a project artefact: broadcast the change like any other.
 - **One way to start sessions.** If the project also starts sessions some other way, such as VS Code tasks in `.vscode/tasks.json` run on folder open, remove that in the same change, or every session starts twice.
+- **agent-deck.** `run-deck-up`, run in the project folder (installed by `just install-run-deck-up` in `sohoffice-claude`), stands up the same sessions as agent-deck sessions instead: titled with the role, in the group (`-g`; default: the group the folder's sessions are already in, else `project`), with the role prompt passed as an instructions file; each resumes the role's newest conversation in the folder (named `<role>` or `<project> <role>`), and only a role with none stands up anew. A project uses one launcher, the extension or agent-deck, not both.
 
 ## Subagent roles
 
