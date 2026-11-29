@@ -4,7 +4,7 @@
 Usage: deck-standup.py [--group NAME] [--dry-run] [PROJECT_DIR]
 
 Each declared session becomes an agent-deck Claude session titled with its role, in the group named by
---group (default: the manifest's "project"). A session that is already running is left alone; a stopped one is
+--group (default: the one group this folder's agent-deck sessions are already in, else the manifest's "project"). A session that is already running is left alone; a stopped one is
 started again, resuming its conversation. A missing one is launched resuming the role's newest conversation in the
 folder (titled with the role, or "<project> <role>" as the Claude Sessions extension names it); only a role with no
 such conversation is launched anew, with the stand-up message. The role prompt
@@ -69,7 +69,7 @@ def deck(*args):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("project_dir", nargs="?", default=".")
-    ap.add_argument("-g", "--group", help="agent-deck group (default: the manifest's project)")
+    ap.add_argument("-g", "--group", help="agent-deck group (default: the one group this folder's sessions are in, else the manifest's project)")
     ap.add_argument("-n", "--dry-run", action="store_true", help="print the agent-deck commands without running them")
     opts = ap.parse_args()
 
@@ -77,12 +77,14 @@ def main():
     if not (folder / ".claude" / "sessions.json").is_file():
         sys.exit(f"no .claude/sessions.json in {folder}")
     project, specs = read_manifest(folder)
-    group = opts.group or project
+    here = [s for s in json.loads(deck("list", "--json")) if s.get("path") == str(folder) and not s.get("archived")]
+    # Without --group, keep the group this folder's sessions are already in, so a re-run never splits the team.
+    groups = {s.get("group") for s in here}
+    group = opts.group or (groups.pop() if len(groups) == 1 else project)
     state = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / "deck-standup" / group
 
     # Sessions of this group and folder, by title.
-    existing = {s["title"]: s for s in json.loads(deck("list", "--json"))
-                if s.get("group") == group and s.get("path") == str(folder) and not s.get("archived")}
+    existing = {s["title"]: s for s in here if s.get("group") == group}
 
     for spec in specs:
         role = spec["role"]

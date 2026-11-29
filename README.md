@@ -17,14 +17,14 @@
 |---|---|---|
 | [全域 skills](skills/) | Claude Code skills | 所有專案共用的 skills（checkout、commit-pr、harness、pr-review、requirement-design、task-execution、task-planning、testing-document），以 `just deploy-skills` 部署到 `~/.claude/skills/` |
 | [Claude Sessions](vscode/claude-sessions/README.md) | VS Code 擴充套件 | 在側邊欄列出目前專案所有 Claude Code session 與狀態（busy、需要回應、idle、未執行），點一下就切到該 session 的終端機 |
-| [deck-standup](scripts/deck-standup.py) | 腳本 | 讀專案的 `.claude/sessions.json`，把宣告的 session 一次在 agent-deck 啟動起來，以 `just deck-standup` 執行 |
+| [deck-standup](scripts/deck-standup) | 腳本 | 讀專案的 `.claude/sessions.json`，把宣告的 session 一次在 agent-deck 啟動起來；在專案資料夾執行 `deck-standup` |
 | [Markdown Preview Fluent](vscode/markdown-preview-fluent/README.md) | VS Code 擴充套件 | 調整內建 Markdown 預覽的樣式：白底、易讀的字體、左側 H1 到 H3 導覽，以及在預覽編輯器中用 Cmd+Left/Right 上一頁、下一頁 |
 
 ## 目錄結構
 
 ```text
 skills/<skill>/      全域 Claude Code skill，部署到 ~/.claude/skills/<skill>/
-scripts/            部署與檢查 skills 的腳本（skills.sh）、在 agent-deck 啟動 session 的腳本（deck-standup.py）
+scripts/            部署與檢查 skills 的腳本（skills.sh）、在 agent-deck 啟動 session 的腳本（deck-standup、deck-standup.py）
 vscode/<擴充套件>/   VS Code 擴充套件
 ```
 
@@ -50,16 +50,21 @@ just deploy-skills
 
 專案用 `.claude/sessions.json` 宣告各角色的 session（格式見 harness skill 的〈Agent sessions〉）。要在 agent-deck 而不是 VS Code 擴充套件裡啟動它們：
 
+先執行一次 `just install-deck-standup`，把 `deck-standup` 連結到 `~/.local/bin`。之後在專案資料夾（或它底下任何子資料夾）執行：
+
 ```sh
-just deck-standup <專案路徑> [group]
+deck-standup          # 往上找最近的 .claude/sessions.json
+deck-standup -n       # 只列出指令、不執行
+deck-standup -g DK    # 指定 agent-deck group
 ```
 
-- 每個角色成為一個 agent-deck Claude session，標題是 `role`，放在 `group`（預設為 `sessions.json` 的 `project`）。
+不想安裝的話，也可以用 `just deck-standup <專案路徑> [group]`。
+
+- 每個角色成為一個 agent-deck Claude session，標題是 `role`。group 沒指定時，沿用這個資料夾現有 session 所在的那個 group；沒有現有 session（或分散在多個 group）時，用 `sessions.json` 的 `project`。
 - 已經在跑的 session 不動；停掉或出錯的用 `agent-deck session start` 重新啟動，續用原本的對話。
 - agent-deck 裡還沒有的 session，以 `agent-deck launch --resume-session` 續用同一個資料夾裡、名稱相同的最新一段對話。名稱可以是 `role`（agent-deck 取的），也可以是 `<project> <role>`（VS Code 擴充套件取的）。都找不到才建立全新的 session，並送出站立訊息。
 - 角色提示（跟擴充套件附加的 system prompt 相同）寫到 `~/.local/state/deck-standup/<group>/<role>.md`，以 `--instructions-file` 交給 agent-deck，每次 start、restart、resume 都會重新附加；改了 `sessions.json` 之後再跑一次就會更新。
 - `model`、`effort` 對應同名參數；`remoteControl` 以 `--extra-arg --remote-control "<project> <role>"` 傳給 claude；`parent` 對應 `--parent`，所以父 session 要排在前面。
-- 加 `--dry-run`（直接執行 `scripts/deck-standup.py -n`）只列出指令、不執行。
 - 同一個專案不要同時讓 VS Code 擴充套件自動啟動，否則每個角色會有兩個 session。
 
 ## 新增項目
