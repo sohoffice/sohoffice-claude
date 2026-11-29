@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Stand up a project's agent sessions, declared in <project>/.claude/sessions.json, as agent-deck sessions.
 
-Usage: deck-standup.py [--group NAME] [--dry-run] [PROJECT_DIR]
+Usage: deck-up.py (or run-deck-up, which finds PROJECT_DIR from the current directory) [--group NAME] [--dry-run] [PROJECT_DIR]
 
 Each declared session becomes an agent-deck Claude session titled with its role, in the group named by
 --group (default: the one group this folder's agent-deck sessions are already in, else the manifest's "project"). A session that is already running is left alone; a stopped one is
@@ -114,6 +114,7 @@ def main():
         groups = {s.get("group") for s in here}
         group = groups.pop() if len(groups) == 1 else project
     # One folder of role prompts per project folder, one file per exact role: never shared, stable across runs.
+    # The folder keeps its first name, so sessions already pointing at their prompt files stay matched.
     state = (Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / "deck-standup"
              / f"{re.sub(r'[^a-zA-Z0-9]', '-', str(folder))}-{hashlib.sha1(str(folder).encode()).hexdigest()[:8]}")
 
@@ -140,7 +141,7 @@ def main():
             failed = True
             continue
         if current:
-            # A reused session gets the role prompt too, replacing any earlier deck-standup prompt of this folder
+            # A reused session gets the role prompt too, replacing any earlier prompt of this folder
             # and keeping its other instruction files; a running one picks it up at its next restart.
             files = [f["path"] for f in json.loads(deck("session", "show", "--json", current["id"])).get("instructions_files") or []]
             wanted = [f for f in files if not f.startswith(str(state) + os.sep)] + [str(prompt_file)]

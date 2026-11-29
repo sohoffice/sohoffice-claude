@@ -17,14 +17,14 @@
 |---|---|---|
 | [全域 skills](skills/) | Claude Code skills | 所有專案共用的 skills（checkout、commit-pr、harness、pr-review、requirement-design、task-execution、task-planning、testing-document），以 `just deploy-skills` 部署到 `~/.claude/skills/` |
 | [Claude Sessions](vscode/claude-sessions/README.md) | VS Code 擴充套件 | 在側邊欄列出目前專案所有 Claude Code session 與狀態（busy、需要回應、idle、未執行），點一下就切到該 session 的終端機 |
-| [deck-standup](scripts/deck-standup) | 腳本 | 讀專案的 `.claude/sessions.json`，把宣告的 session 一次在 agent-deck 啟動起來；在專案資料夾執行 `deck-standup` |
+| [run-deck-up](scripts/run-deck-up) | 腳本 | 讀專案的 `.claude/sessions.json`，把宣告的 session 一次在 agent-deck 啟動起來；在專案資料夾執行 `run-deck-up` |
 | [Markdown Preview Fluent](vscode/markdown-preview-fluent/README.md) | VS Code 擴充套件 | 調整內建 Markdown 預覽的樣式：白底、易讀的字體、左側 H1 到 H3 導覽，以及在預覽編輯器中用 Cmd+Left/Right 上一頁、下一頁 |
 
 ## 目錄結構
 
 ```text
 skills/<skill>/      全域 Claude Code skill，部署到 ~/.claude/skills/<skill>/
-scripts/            部署與檢查 skills 的腳本（skills.sh）、在 agent-deck 啟動 session 的腳本（deck-standup、deck-standup.py）
+scripts/            部署與檢查 skills 的腳本（skills.sh）、在 agent-deck 啟動 session 的腳本（run-deck-up、deck-up.py）
 vscode/<擴充套件>/   VS Code 擴充套件
 ```
 
@@ -50,15 +50,15 @@ just deploy-skills
 
 專案用 `.claude/sessions.json` 宣告各角色的 session（格式見 harness skill 的〈Agent sessions〉）。要在 agent-deck 而不是 VS Code 擴充套件裡啟動它們：
 
-先執行一次 `just install-deck-standup`，把 `deck-standup` 連結到 `~/.local/bin`。之後在專案資料夾（或它底下任何子資料夾）執行：
+先執行一次 `just install-run-deck-up`，把 `run-deck-up` 連結到 `~/.local/bin`。之後在專案資料夾（或它底下任何子資料夾）執行：
 
 ```sh
-deck-standup          # 往上找最近的 .claude/sessions.json
-deck-standup -n       # 只列出指令、不執行
-deck-standup -g DK    # 指定 agent-deck group（巢狀 group 可只給最後一段）
+run-deck-up          # 往上找最近的 .claude/sessions.json
+run-deck-up -n       # 只列出指令、不執行
+run-deck-up -g DK    # 指定 agent-deck group（巢狀 group 可只給最後一段）
 ```
 
-不想安裝的話，也可以用 `just deck-standup <專案路徑> [group]`。
+不想安裝的話，也可以用 `just run-deck-up <專案路徑> [group]`。
 
 - 每個角色成為一個 agent-deck Claude session，標題是 `role`。group 沒指定時，沿用這個資料夾現有 session 所在的那個 group；沒有現有 session（或分散在多個 group）時，用 `sessions.json` 的 `project`。
 - 已經在跑的 session 不重啟（以 tmux session 是否存在判斷）；停掉、出錯或從沒啟動過的，用 `agent-deck session start` 啟動，續用原本的對話。這兩種既有 session 都會補掛上角色提示，保留它原有的其他 instruction 檔；在跑的那個要到下次 restart 才生效。
