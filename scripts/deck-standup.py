@@ -79,8 +79,10 @@ def alive(session):
     name = session.get("tmux_session")
     if not name:
         return False
-    socket = ["-L", session["tmux_socket"]] if session.get("tmux_socket") else []
-    return subprocess.run(["tmux", *socket, "has-session", "-t", f"={name}"], capture_output=True).returncode == 0
+    # Ask the same tmux server, with the same client, that agent-deck runs the session on.
+    socket = ["-L", session["tmux_socket_name"]] if session.get("tmux_socket_name") else []
+    tmux = session.get("tmux_binary") or "tmux"
+    return subprocess.run([tmux, *socket, "has-session", "-t", f"={name}"], capture_output=True).returncode == 0
 
 
 def deck(*args):
@@ -101,9 +103,11 @@ def main():
     project, specs = read_manifest(folder)
     here = [s for s in json.loads(deck("list", "--json")) if s.get("path") == str(folder) and not s.get("archived")]
     if opts.group:
-        # `group list` shows only top-level groups; the sessions' groups add the nested ones in use.
-        known = {g["path"] for g in json.loads(deck("group", "list", "--json")).get("groups", [])}
-        known |= {s["group"] for s in json.loads(deck("list", "--json")) if s.get("group")}
+        known, todo = set(), list(json.loads(deck("group", "list", "--json")).get("groups", []))
+        while todo:  # Nested groups, empty ones included, are under "children".
+            g = todo.pop()
+            known.add(g["path"])
+            todo += g.get("children") or []
         group = resolve_group(opts.group, known)
     else:
         # Keep the group this folder's sessions are already in, so a re-run never splits the team.
@@ -111,7 +115,7 @@ def main():
         group = groups.pop() if len(groups) == 1 else project
     # One folder of role prompts per project folder, one file per exact role: never shared, stable across runs.
     state = (Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / "deck-standup"
-             / re.sub(r"[^a-zA-Z0-9]", "-", str(folder)))
+             / f"{re.sub(r'[^a-zA-Z0-9]', '-', str(folder))}-{hashlib.sha1(str(folder).encode()).hexdigest()[:8]}")
 
     # Sessions of this group and folder, by title.
     existing = {s["title"]: s for s in here if s.get("group") == group}
