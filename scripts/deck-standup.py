@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""Stand up a project's agent sessions, declared in <project>/.claude/sessions.json, as agent-deck sessions.
+
+Usage: deck-standup.py [--group NAME] [--dry-run] [PROJECT_DIR]
+
+Each declared session becomes an agent-deck Claude session titled with its role, in the group named by
+--group (default: the manifest's "project"). A session that is already running is left alone; a stopped one is
+started again, resuming its conversation. A missing one is launched resuming the role's newest conversation in the
+folder (titled with the role, or "<project> <role>" as the Claude Sessions extension names it); only a role with no
+such conversation is launched anew, with the stand-up message. The role prompt
+(the same one the Claude Sessions VS Code extension appends as system prompt) is written to a file that
+agent-deck appends at every start, restart and resume, so editing sessions.json and re-running updates it.
+"""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+STAND_UP = ("Stand up: load your role's instructions as your system prompt says, confirm your role in one or two "
+            "lines, then wait for instructions. Do not start any work yet.")
+RUNNING = {"running", "waiting", "idle", "busy"}
+
+
+def read_manifest(folder: Path):
+    data = json.loads((folder / ".claude" / "sessions.json").read_text())
+    project = data.get("project") or folder.name
+    sessions = []
+    for s in data.get("sessions") or []:
+        skills = [k for k in (s.get("skills") or ([s["skill"]] if s.get("skill") else [])) if k]
+        # A session with no role or no skill cannot be named or told its role: skip it, as the extension does.
+        if s.get("role") and skills:
+            sessions.append({**s, "skills": skills})
+    return project, sessions
+
+
+def role_prompt(project, spec):
+    first, *rest = spec["skills"]
+    description = f", {spec['description']}" if spec.get("description") else ""
+    return (f"You are the {spec['role']} of the {project} project{description}. "
+            "At session start, and whenever their content is no longer in your context (for example after a "
+            f"compaction), follow the project CLAUDE.md and invoke the {first} skill, which defines your role"
+            + "".join(f", and the {s} skill" for s in rest) + ".\n")
+
+
+TITLE = re.compile(rb'"type":"custom-title".*?"customTitle":"((?:[^"\\]|\\.)*)"')
+
+
+def latest_conversation(folder: Path, names):
+    """The newest Claude conversation in the folder whose latest title (--name or /rename) is one of the names."""
+    transcripts = Path.home() / ".claude" / "projects" / re.sub(r"[^a-zA-Z0-9]", "-", str(folder))
+    files = sorted(transcripts.glob("*.jsonl"), key=lambda f: f.stat().st_mtime, reverse=True)
+    for f in files:
+        try:
+            titles = TITLE.findall(f.read_bytes())
+        except OSError:
+            continue  # Unreadable transcript: skip it.
+        if titles and json.loads(b'"' + titles[-1] + b'"') in names:
+            return f.stem
+    return None
+
+
+def deck(*args):
+    return subprocess.run(["agent-deck", *args], check=True, capture_output=True, text=True).stdout
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("project_dir", nargs="?", default=".")
+    ap.add_argument("-g", "--group", help="agent-deck group (default: the manifest's project)")
+    ap.add_argument("-n", "--dry-run", action="store_true", help="print the agent-deck commands without running them")
+    opts = ap.parse_args()
+
+    folder = Path(opts.project_dir).resolve()
+    if not (folder / ".claude" / "sessions.json").is_file():
+        sys.exit(f"no .claude/sessions.json in {folder}")
+    project, specs = read_manifest(folder)
+    group = opts.group or project
+    state = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / "deck-standup" / group
+
+    # Sessions of this group and folder, by title.
+    existing = {s["title"]: s for s in json.loads(deck("list", "--json"))
+                if s.get("group") == group and s.get("path") == str(folder) and not s.get("archived")}
+
+    for spec in specs:
+        role = spec["role"]
+        prompt_file = state / (re.sub(r"[^A-Za-z0-9]+", "-", role).strip("-").lower() + ".md")
+        if not opts.dry_run:
+            prompt_file.parent.mkdir(parents=True, exist_ok=True)
+            prompt_file.write_text(role_prompt(project, spec))
+
+        current = existing.get(role)
+        if current and current.get("status") in RUNNING:
+            print(f"{role}: already running ({current['id']})")
+            continue
+        if current:
+            cmd = ["session", "start", current["id"]]
+            label = "started"
+        else:
+            cmd = ["launch", str(folder), "-c", "claude", "-t", role, "-g", group,
+                   "--instructions-file", str(prompt_file), "--no-assert-done", "--no-tag", "--json"]
+            # Resume the role's previous conversation in this folder: named by agent-deck (the role) or by the
+            # Claude Sessions extension ("<project> <role>"). Only a role with none stands up anew.
+            resume = latest_conversation(folder, {role, f"{project} {role}", f"{group} {role}"})
+            if resume:
+                cmd += ["--resume-session", resume]
+                label = f"resumed conversation {resume}"
+            else:
+                cmd += ["-m", STAND_UP]
+                label = "launched"
+            if spec.get("model"):
+                cmd += ["--model", spec["model"]]
+            if spec.get("effort"):
+                cmd += ["--effort", spec["effort"]]
+            if spec.get("remoteControl"):
+                cmd += ["--extra-arg", "--remote-control", "--extra-arg", f"{project} {role}"]
+            parent = spec.get("parent")
+            if parent and parent in existing:
+                cmd += ["--parent", existing[parent]["id"]]
+            elif parent and not opts.dry_run:
+                sys.exit(f"{role}: parent session '{parent}' not found; list it before {role} in sessions.json")
+            else:
+                cmd += ["--no-parent"]
+
+        if opts.dry_run:
+            print("agent-deck " + " ".join(f"'{c}'" if " " in c else c for c in cmd))
+            existing.setdefault(role, {"id": f"<{role}>", "status": "new"})
+            continue
+        out = deck(*cmd)
+        if not current:
+            current = json.loads(out)
+            current = current.get("session", current)
+            existing[role] = current
+        print(f"{role}: {label} ({current.get('id', '?')})")
+
+
+if __name__ == "__main__":
+    main()

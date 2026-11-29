@@ -9,3 +9,7 @@ deploy-skills force="":
 # Report changes made in ~/.claude/skills outside this repo since the last deploy
 check-skills:
     @scripts/skills.sh check
+
+# Stand up the sessions a project declares in .claude/sessions.json as agent-deck sessions (already running ones are left alone)
+deck-standup project=invocation_directory() group="":
+    @scripts/deck-standup.py {{ if group != "" { "--group " + quote(group) } else { "" } }} {{quote(project)}}
