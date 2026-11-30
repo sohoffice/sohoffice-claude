@@ -310,16 +310,29 @@ function crumbs(vp, isDir) {
     c.append(el('span', {className: 'sep', textContent: '/'}), last ? el('strong', {textContent: p}) : el('a', {href, textContent: p}));
   });
 }
-async function markdown(text, base) {
+// Heading ids as github-slugger makes them: a repeated slug gets the first free -1, -2, ... suffix.
+function slugger() {
+  const seen = new Map();
+  return text => {
+    const base = slug(text);
+    let s = base;
+    while (seen.has(s)) { seen.set(base, seen.get(base) + 1); s = base + '-' + seen.get(base); }
+    seen.set(s, 0);
+    return s;
+  };
+}
+// Each navigation takes a new generation; a load that a newer navigation overtook renders nothing.
+let gen = 0;
+const current = my => my === gen;
+async function markdown(text, base, my) {
   const art = el('article', {className: 'markdown-body'});
   let front = null;
   const fm = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n/);
   if (fm) { front = fm[1]; text = text.slice(fm[0].length); }
   art.innerHTML = DOMPurify.sanitize(marked.parse(text, {gfm: true}));
-  const seen = {};
+  const unique = slugger();
   art.querySelectorAll('h1,h2,h3,h4,h5,h6').forEach(h => {
-    let s = slug(h.textContent);
-    if (s in seen) s += '-' + (++seen[s]); else seen[s] = 0;
+    const s = unique(h.textContent);
     if (!h.id) h.id = s;
     h.prepend(el('a', {className: 'anchor', href: '#' + h.id, textContent: '#'}));
   });
@@ -352,9 +365,12 @@ async function markdown(text, base) {
       diagrams.push(pre);
     } else hljs.highlightElement(code);
   });
+  if (!current(my)) return false;
   view.replaceChildren(art);
   if (diagrams.length) await mermaid.run({nodes: diagrams}).catch(() => {});
+  if (!current(my)) return false;
   buildOutline(art);
+  return true;
 }
 // ---- outline: each entry is a #<heading id> link, so its URL is stable and shareable ----
 let heads = [];
@@ -383,8 +399,11 @@ function codeView(text, name) {
   else code.textContent = text;
   view.replaceChildren(el('div', {className: 'box'}, el('div', {className: 'head', textContent: name}), el('pre', {className: 'code'}, code)));
 }
-async function show(vp) {
+const text = vp => fetch(raw(vp), {cache: 'no-store'}).then(r => r.text());
+// Render vp; false when a newer navigation overtook this one, so nothing of it may be kept.
+async function show(vp, my) {
   const info = await api(vp);
+  if (!current(my)) return false;
   const isDir = info && info.type === 'dir';
   const name = parts(vp).pop() || '根目錄';
   document.title = name + ' · md-preview';
@@ -394,7 +413,7 @@ async function show(vp) {
   rawLink.href = raw(vp);
   view.className = '';
   clearOutline();
-  if (!info) { view.replaceChildren(el('p', {className: 'mute', textContent: '找不到這個檔案或資料夾，或它不在可瀏覽的範圍內（點開頭的檔案和 .git 不會顯示）。'})); return; }
+  if (!info) { view.replaceChildren(el('p', {className: 'mute', textContent: '找不到這個檔案或資料夾，或它不在可瀏覽的範圍內（點開頭的檔案和 .git 不會顯示）。'})); return true; }
   if (isDir) {
     if (!location.pathname.endsWith('/')) history.replaceState(null, '', location.pathname + '/' + location.hash);
     const dir = vp.replace(/\/$/, '');
@@ -404,21 +423,24 @@ async function show(vp) {
       info.entries.length ? list : el('p', {className: 'mute', textContent: '（空資料夾）', style: 'padding:8px 16px'}));
     const readme = info.entries.find(e => !e.dir && /^readme\.(md|markdown)$/i.test(e.name));
     if (readme) {
-      const text = await fetch(raw(dir + '/' + readme.name), {cache: 'no-store'}).then(r => r.text());
-      await markdown(text, location.origin + enc(dir) + '/');
+      const md = await text(dir + '/' + readme.name);
+      if (!current(my)) return false;
+      view.replaceChildren(box);  // the list shows at once; the README follows it
+      if (!await markdown(md, location.origin + enc(dir) + '/', my)) return false;
       view.prepend(box);
     } else view.replaceChildren(box);
-    return;
+    return true;
   }
   const fileUrl = location.origin + enc(vp);
-  if (info.kind === 'markdown') await markdown(await fetch(raw(vp), {cache: 'no-store'}).then(r => r.text()), fileUrl);
+  if (info.kind === 'markdown') { const md = await text(vp); return current(my) && markdown(md, fileUrl, my); }
   else if (info.kind === 'svg') { view.className = 'wide'; view.replaceChildren(el('iframe', {className: 'svg', src: raw(vp) + location.hash})); }
   else if (info.kind === 'image') view.replaceChildren(el('img', {className: 'pic', src: raw(vp), alt: name}));
-  else if (info.kind === 'text') codeView(await fetch(raw(vp), {cache: 'no-store'}).then(r => r.text()), name);
+  else if (info.kind === 'text') { const t = await text(vp); if (!current(my)) return false; codeView(t, name); }
   else view.replaceChildren(el('p', {className: 'mute', textContent: (info.kind === 'large' ? '檔案太大，無法顯示' : '二進位檔，無法顯示') + `（${info.size.toLocaleString()} bytes）。可從右上角開啟原始檔。`}));
+  return true;
 }
 const main = document.querySelector('main');
-let shown = null;  // the pathname now rendered
+let shown = null;  // the pathname now rendered, null while a navigation is loading
 function toHash() {
   if (location.hash) { const t = document.getElementById(decodeURIComponent(location.hash.slice(1))); if (t) t.scrollIntoView(); }
   else main.scrollTop = 0;
@@ -427,8 +449,9 @@ function toHash() {
 async function route() {
   document.body.classList.remove('open', 'show-outline');
   if (location.pathname === shown) return toHash();  // only the #section changed
-  const vp = decodeURIComponent(location.pathname);
-  await show(vp);
+  shown = null;
+  const my = ++gen, vp = decodeURIComponent(location.pathname);
+  if (!await show(vp, my)) return;
   shown = location.pathname;
   toHash();
   await select(vp.replace(/\/$/, ''));
