@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -101,7 +102,7 @@ def with_auto_mode(args):
 
 
 def quoted(cmd):
-    return "agent-deck " + " ".join(f"'{c}'" if " " in c else c for c in cmd)
+    return shlex.join(["agent-deck", *cmd])
 
 
 def deck(*args):
@@ -168,12 +169,19 @@ def main():
             if files != wanted:
                 set_cmd = ["session", "set", current["id"], "instructions-file", ",".join(wanted)]
                 if opts.dry_run:
-                    print("agent-deck " + " ".join(set_cmd))
+                    print(quoted(set_cmd))
                 else:
                     deck(*set_cmd)
                     print(f"{tag} role prompt attached ({current['id']})")
-            # Auto mode is fixed when a session is created, and agent-deck cannot change it afterwards, so a session
-            # created without it gets the flag as an extra claude argument instead, also from its next start.
+            # Permission options are fixed when a session is created, and agent-deck cannot change them afterwards.
+            # Skip-permissions takes precedence over auto mode, and nothing here can turn it off: report it, never start it.
+            if shown.get("skip_permissions"):
+                print(f"{tag} runs with --dangerously-skip-permissions, which agent-deck cannot turn off; remove "
+                      f"session {current['id']} and run again to relaunch it in auto mode, resuming its conversation",
+                      file=sys.stderr)
+                failed = True
+                continue  # Never start it as it is.
+            # A session created without auto mode gets the flag as an extra claude argument, also from its next start.
             args = current.get("extra_args") or []
             wanted_args = with_auto_mode(args)
             if shown.get("auto_mode") is not True and wanted_args != args:
@@ -191,7 +199,9 @@ def main():
             label = "started"
         else:
             cmd = ["launch", str(folder), "-c", "claude", "-t", role, "-g", group,
-                   "--instructions-file", str(prompt_file), "--auto-mode", "--no-assert-done", "--no-tag", "--json"]
+                   "--instructions-file", str(prompt_file), "--no-assert-done", "--no-tag", "--json",
+                   # Auto mode, with skip-permissions off: agent-deck's dangerous_mode default would override it.
+                   "--auto-mode", "--skip-permissions=false"]
             # Resume the role's previous conversation in this folder: named by agent-deck (the role) or by the
             # Claude Sessions extension ("<project> <role>"). Only a role with none stands up anew.
             resume = latest_conversation(folder, {role, f"{project} {role}", f"{group} {role}"})
