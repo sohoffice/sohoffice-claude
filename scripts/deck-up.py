@@ -141,6 +141,7 @@ def main():
     # Sessions of this group and folder, by title.
     existing = {s["title"]: s for s in here if s.get("group") == group}
     failed = False
+    dangerous_default = None  # agent-deck's [claude] dangerous_mode, read when first needed.
     # Pad "<role>:" to the longest role, so every line's status starts in the same column.
     width = max((len(s["role"]) for s in specs), default=0) + 1
 
@@ -175,8 +176,14 @@ def main():
                     print(f"{tag} role prompt attached ({current['id']})")
             # Permission options are fixed when a session is created, and agent-deck cannot change them afterwards.
             # Skip-permissions takes precedence over auto mode, and nothing here can turn it off: report it, never start it.
-            if shown.get("skip_permissions"):
-                print(f"{tag} runs with --dangerously-skip-permissions, which agent-deck cannot turn off; remove "
+            # A session that shows neither option may have none stored, and then takes agent-deck's dangerous_mode.
+            skip = shown.get("skip_permissions")
+            if not skip and not shown.get("auto_mode"):
+                if dangerous_default is None:
+                    dangerous_default = json.loads(deck("config", "get", "claude.dangerous_mode", "--json"))["value"] is True
+                skip = dangerous_default
+            if skip:
+                print(f"{tag} may run with --dangerously-skip-permissions, which agent-deck cannot turn off; remove "
                       f"session {current['id']} and run again to relaunch it in auto mode, resuming its conversation",
                       file=sys.stderr)
                 failed = True
