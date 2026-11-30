@@ -19,6 +19,7 @@
 | [Claude Sessions](vscode/claude-sessions/README.md) | VS Code 擴充套件 | 在側邊欄列出目前專案所有 Claude Code session 與狀態（busy、需要回應、idle、未執行），點一下就切到該 session 的終端機 |
 | [run-deck-up](scripts/run-deck-up) | 腳本 | 讀專案的 `.claude/sessions.json`，把宣告的 session 一次在 agent-deck 啟動起來；在專案資料夾執行 `run-deck-up` |
 | [Markdown Preview Fluent](vscode/markdown-preview-fluent/README.md) | VS Code 擴充套件 | 調整內建 Markdown 預覽的樣式：白底、易讀的字體、左側 H1 到 H3 導覽，以及在預覽編輯器中用 Cmd+Left/Right 上一頁、下一頁 |
+| [md-preview](md-preview/README.md) | 腳本 | 本機的唯讀檔案瀏覽器：左側檔案樹，Markdown 照 GitHub 排版（含 Mermaid 與大綱），由 launchd 常駐；Claude session 用它把檔案給 Owner 看，以 `just install-md-preview` 安裝 |
 
 ## 目錄結構
 
@@ -26,6 +27,7 @@
 skills/<skill>/      全域 Claude Code skill，部署到 ~/.claude/skills/<skill>/
 scripts/            部署與檢查 skills 的腳本（skills.sh）、在 agent-deck 啟動 session 的腳本（run-deck-up、deck-up.py）
 vscode/<擴充套件>/   VS Code 擴充套件
+md-preview/         本機檔案瀏覽器 md-preview 與它的 launchd 設定，以 just install-md-preview 安裝
 ```
 
 ## 部署全域 skills

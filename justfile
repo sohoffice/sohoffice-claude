@@ -17,3 +17,7 @@ run-deck-up project=invocation_directory() group="":
 # Link scripts/run-deck-up into ~/.local/bin, so `run-deck-up` in any project folder stands up its sessions
 install-run-deck-up:
     @mkdir -p ~/.local/bin && ln -sf "{{justfile_directory()}}/scripts/run-deck-up" ~/.local/bin/run-deck-up && echo "linked ~/.local/bin/run-deck-up"
+
+# Copy md-preview to ~/.claude/md-preview and (re)start its launchd agent, local.md-preview
+install-md-preview:
+    @md-preview/install.sh
