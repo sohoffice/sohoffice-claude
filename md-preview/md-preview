@@ -1,0 +1,470 @@
+#!/usr/bin/env python3
+"""md-preview: a local, read-only file explorer for the Owner, shared by all projects.
+
+It serves three fixed roots, each a top-level folder of its tree:
+
+  http://127.0.0.1:8721/workspaces/<path>   ~/workspaces/<path>
+  http://127.0.0.1:8721/checkouts/<path>    ~/checkouts/<path>
+  http://127.0.0.1:8721/scratchpad/<path>   /private/tmp/claude-<uid>/<path>  (Claude's scratchpads)
+
+  md-preview url <path>   print the explorer URL of a file or folder; fails for one it cannot show
+  md-preview serve        run the server in the foreground (launchd keeps it running: local.md-preview)
+
+Markdown renders like GitHub; images and SVG are shown; other text is shown as code.
+Dot folders are shown, except .git; dot files are neither listed nor served.
+The server binds 127.0.0.1 only and answers only the Hosts 127.0.0.1:8721 and localhost:8721.
+"""
+import json, mimetypes, os, sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, quote, unquote, urlsplit
+
+PORT = int(os.environ.get("MD_PREVIEW_PORT", "8721"))
+BASE = f"http://127.0.0.1:{PORT}"
+ROOTS = {
+    "workspaces": Path.home() / "workspaces",
+    "checkouts": Path.home() / "checkouts",
+    "scratchpad": Path(f"/private/tmp/claude-{os.getuid()}"),
+}
+HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
+HIDDEN_DIRS = {".git"}
+MARKDOWN = {".md", ".markdown"}
+IMAGES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico"}
+MAX_TEXT = 5 * 1024 * 1024
+
+
+def visible(name, is_dir):
+    if name.startswith("."):
+        return is_dir and name not in HIDDEN_DIRS
+    return True
+
+
+def place(real):
+    """The root name and the parts below it of a resolved path, or None outside every root."""
+    for name, root in ROOTS.items():
+        root = root.resolve()
+        if real == root or real.is_relative_to(root):
+            return name, real.relative_to(root).parts
+    return None
+
+
+def allowed(real, names):
+    """Every name on the way to `real` is visible; the last one is `real` itself."""
+    return all(visible(n, real.is_dir() if i == len(names) - 1 else True) for i, n in enumerate(names))
+
+
+def resolve(vpath):
+    """Map '/<root>/<path>' to the real path it names, or None if it is outside the roots or hidden."""
+    parts = [p for p in vpath.split("/") if p]
+    if not parts or parts[0] not in ROOTS or any(p in (".", "..") for p in parts):
+        return None
+    try:
+        real = ROOTS[parts[0]].joinpath(*parts[1:]).resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+    hit = place(real)  # a symlink may lead into another root, never out of them all
+    if hit is None or not allowed(real, parts[1:]) or not allowed(real, hit[1]):
+        return None
+    return real
+
+
+def is_binary(path):
+    with open(path, "rb") as f:
+        return b"\0" in f.read(8192)
+
+
+def describe(vpath):
+    if vpath.strip("/") == "":
+        return {"type": "dir", "path": "", "entries": [
+            {"name": n, "dir": True} for n, r in ROOTS.items() if r.is_dir()]}
+    real = resolve(vpath)
+    if real is None:
+        return None
+    if real.is_dir():
+        entries = []
+        try:
+            children = list(real.iterdir())
+        except OSError:
+            children = []
+        for c in children:
+            try:
+                d = c.is_dir()
+            except OSError:
+                continue
+            if visible(c.name, d) and resolve(vpath.rstrip("/") + "/" + c.name) is not None:
+                entries.append({"name": c.name, "dir": d})
+        entries.sort(key=lambda e: (not e["dir"], e["name"].lower()))
+        return {"type": "dir", "path": str(real), "entries": entries}
+    size = real.stat().st_size
+    ext = real.suffix.lower()
+    if ext in MARKDOWN:
+        kind = "markdown"
+    elif ext == ".svg":
+        kind = "svg"
+    elif ext in IMAGES:
+        kind = "image"
+    elif is_binary(real):
+        kind = "binary"
+    else:
+        kind = "text" if size <= MAX_TEXT else "large"
+    return {"type": "file", "kind": kind, "size": size, "path": str(real)}
+
+
+def url_of(arg):
+    try:
+        real = Path(arg).expanduser().resolve(strict=True)
+    except (OSError, RuntimeError):
+        sys.exit(f"md-preview: no such file or folder: {arg}")
+    hit = place(real)
+    if hit is None:
+        sys.exit(f"md-preview: outside the explorer's roots ({', '.join(str(r) for r in ROOTS.values())}): {real}")
+    if not allowed(real, hit[1]):
+        sys.exit(f"md-preview: hidden (a dot file, or inside .git): {real}")
+    url = BASE + "/" + hit[0] + "".join("/" + quote(p) for p in hit[1])
+    return url + "/" if real.is_dir() else url
+
+
+class Handler(BaseHTTPRequestHandler):
+    def send(self, code, body, ctype="text/html; charset=utf-8", extra=()):
+        data = body if isinstance(body, bytes) else body.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        for k, v in extra:
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.headers.get("Host", "") not in HOSTS:
+            return self.send(403, b"forbidden", "text/plain")
+        url = urlsplit(self.path)
+        path = unquote(url.path)
+        if path == "/_health":
+            return self.send(200, b"md-preview", "text/plain")
+        if path == "/_api/entry":
+            info = describe(parse_qs(url.query).get("p", ["/"])[0])
+            if info is None:
+                return self.send(404, json.dumps({"error": "not found"}), "application/json")
+            return self.send(200, json.dumps(info, ensure_ascii=False), "application/json; charset=utf-8")
+        if path.startswith("/_raw/"):
+            real = resolve(path[len("/_raw"):])
+            if real is None or not real.is_file():
+                return self.send(404, b"not found", "text/plain")
+            ext = real.suffix.lower()
+            if ext in MARKDOWN:
+                ctype = "text/plain; charset=utf-8"
+            elif ext == ".svg":
+                ctype = "image/svg+xml"
+            elif ext in IMAGES:
+                ctype = mimetypes.guess_type(real.name)[0] or "application/octet-stream"
+            elif not is_binary(real):
+                ctype = "text/plain; charset=utf-8"
+            else:
+                ctype = "application/octet-stream"
+            try:
+                data = real.read_bytes()
+            except OSError:
+                return self.send(404, b"not found", "text/plain")
+            return self.send(200, data, ctype, [("Content-Security-Policy", "sandbox")])
+        if path.startswith("/_"):
+            return self.send(404, b"not found", "text/plain")
+        return self.send(200, APP)
+
+    def log_message(self, *a):
+        pass
+
+
+APP = r"""<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>md-preview</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/github-markdown-css@5.5.1/github-markdown-light.min.css">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github.min.css">
+<style>
+:root{color-scheme:light;--bg:#fff;--side:#f6f8fa;--ink:#1f2328;--mute:#59636e;--line:#d1d9e0;--sel:#ddf4ff;--link:#0969da}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang TC","Noto Sans TC",sans-serif;display:grid;grid-template-columns:300px 1fr;grid-template-rows:100%}
+aside{background:var(--side);border-right:1px solid var(--line);overflow:auto;padding:8px 0}
+aside .title{font-weight:600;padding:4px 16px 8px}
+aside ul{list-style:none;margin:0;padding:0}
+aside ul ul{padding-left:14px}
+.row{display:flex;align-items:center;gap:2px;padding:1px 8px;white-space:nowrap;border-radius:4px;margin:0 6px}
+.row.sel{background:var(--sel)}
+.row a{color:var(--ink);text-decoration:none;flex:1;overflow:hidden;text-overflow:ellipsis;padding:2px 0}
+.row a:hover{text-decoration:underline}
+.tw{width:16px;flex:none;text-align:center;color:var(--mute);cursor:pointer;user-select:none;font-size:11px}
+.ic{flex:none;width:18px;text-align:center}
+main{overflow:auto;min-width:0}
+header{position:sticky;top:0;z-index:1;background:var(--bg);border-bottom:1px solid var(--line);padding:10px 24px;display:flex;gap:12px;align-items:center}
+#menu{display:none;background:none;border:1px solid var(--line);color:var(--ink);border-radius:6px;padding:2px 8px;font-size:16px}
+#crumbs{flex:1;min-width:0;overflow-wrap:anywhere}
+#crumbs a{color:var(--link);text-decoration:none}
+#crumbs .sep{color:var(--mute);margin:0 4px}
+#raw{color:var(--mute);font-size:12px;white-space:nowrap}
+.page{display:flex;align-items:flex-start}
+#view{padding:24px 32px 80px;max-width:1012px;min-width:0;flex:1}
+#view.wide{max-width:none}
+#outline{position:sticky;top:42px;flex:none;width:260px;max-height:calc(100vh - 42px);overflow:auto;padding:24px 16px 24px 12px;font-size:13px}
+#outline .head{font-weight:600;margin-bottom:6px;color:var(--mute)}
+#outline a{display:block;color:var(--ink);text-decoration:none;padding:3px 8px;border-left:2px solid var(--line);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#outline a:hover{background:var(--sel)}
+#outline a.cur{border-left-color:var(--link);color:var(--link);font-weight:600}
+#outline a.l2{padding-left:20px}#outline a.l3{padding-left:32px}#outline a.l4{padding-left:44px}
+#toc{background:none;border:1px solid var(--line);color:var(--ink);border-radius:6px;padding:2px 10px;font-size:12px;cursor:pointer}
+body.hide-outline #outline{display:none}
+@media (max-width:1100px){
+  #outline{display:none;position:fixed;top:42px;right:0;bottom:0;max-height:none;z-index:2;background:var(--bg);border-left:1px solid var(--line);box-shadow:0 0 24px #0003}
+  body.show-outline #outline{display:block}
+  body.hide-outline.show-outline #outline{display:block}
+}
+.markdown-body{background:transparent}
+.markdown-body pre.mermaid{background:transparent;text-align:center}
+.markdown-body h1,.markdown-body h2,.markdown-body h3,.markdown-body h4,.markdown-body h5,.markdown-body h6{position:relative}
+.markdown-body [id]{scroll-margin-top:56px}
+.markdown-body .anchor{position:absolute;left:-20px;float:none;margin:0;padding:0;text-decoration:none;opacity:0;color:var(--mute)}
+.markdown-body h1:hover .anchor,.markdown-body h2:hover .anchor,.markdown-body h3:hover .anchor,.markdown-body h4:hover .anchor,.markdown-body h5:hover .anchor,.markdown-body h6:hover .anchor{opacity:.6}
+.box{border:1px solid var(--line);border-radius:6px;overflow:hidden;margin-bottom:24px}
+.box .head{background:var(--side);border-bottom:1px solid var(--line);padding:8px 16px;font-weight:600}
+.list a{display:flex;gap:8px;padding:6px 16px;border-top:1px solid var(--line);color:var(--ink);text-decoration:none}
+.list a:first-child{border-top:0}
+.list a:hover{background:var(--sel)}
+.code{margin:0;padding:16px;overflow:auto;font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;background:transparent}
+.code code.hljs{background:transparent;padding:0}
+iframe.svg{width:100%;height:calc(100vh - 140px);border:0;background:#fff}
+img.pic{max-width:100%}
+.mute{color:var(--mute)}
+@media (max-width:760px){
+  body{grid-template-columns:1fr}
+  aside{position:fixed;inset:0 20% 0 0;z-index:2;display:none;box-shadow:0 0 24px #0004}
+  body.open aside{display:block}
+  #menu{display:block}
+  header{padding:10px 16px}
+  #view{padding:16px 16px 64px}
+}
+</style></head><body>
+<aside><div class="title">md-preview</div><ul id="tree"></ul></aside>
+<main><header><button id="menu" aria-label="選單">☰</button><div id="crumbs"></div><button id="toc" hidden>大綱</button><a id="raw" hidden target="_blank">原始檔</a></header>
+<div class="page"><div id="view" class="mute">載入中…</div><nav id="outline" hidden></nav></div></main>
+<script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+<script>
+const view = document.getElementById('view'), tree = document.getElementById('tree');
+const outline = document.getElementById('outline'), toc = document.getElementById('toc');
+mermaid.initialize({startOnLoad: false, securityLevel: 'strict', theme: 'default'});
+const enc = vp => vp.split('/').map(encodeURIComponent).join('/');
+const raw = vp => '/_raw' + enc(vp);
+const api = vp => fetch('/_api/entry?p=' + encodeURIComponent(vp), {cache: 'no-store'}).then(r => r.ok ? r.json() : null);
+const parts = vp => vp.split('/').filter(Boolean);
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const slug = t => t.toLowerCase().replace(/[^\p{L}\p{M}\p{N}\p{Pc} -]/gu, '').replace(/ /g, '-');
+const icon = e => e.dir ? '📁' : /\.(md|markdown)$/i.test(e.name) ? '📝' : /\.(png|jpe?g|gif|webp|bmp|ico|svg)$/i.test(e.name) ? '🖼️' : '📄';
+
+// ---- tree ----
+const nodes = new Map();  // vp -> {li, ul, tw, loaded}
+function rowFor(vp, e) {
+  const href = enc(vp) + (e.dir ? '/' : '');
+  const tw = el('span', {className: 'tw', textContent: e.dir ? '▸' : ''});
+  const li = el('li', {}, el('div', {className: 'row'}, tw, el('span', {className: 'ic', textContent: icon(e)}), el('a', {href, textContent: e.name})));
+  if (e.dir) {
+    const ul = el('ul', {hidden: true});
+    li.append(ul);
+    nodes.set(vp, {li, ul, tw, loaded: false});
+    tw.onclick = () => toggle(vp);
+  } else nodes.set(vp, {li});
+  return li;
+}
+async function load(vp) {
+  const n = nodes.get(vp);
+  if (n.loaded) return;
+  n.loaded = true;
+  const info = await api(vp || '/');
+  n.ul.replaceChildren(...(info ? info.entries : []).map(e => rowFor(vp + '/' + e.name, e)));
+}
+async function toggle(vp, open) {
+  const n = nodes.get(vp);
+  if (!n || !n.ul) return;
+  open = open ?? n.ul.hidden;
+  if (open) await load(vp);
+  n.ul.hidden = !open;
+  n.tw.textContent = open ? '▾' : '▸';
+}
+async function select(vp) {
+  const ps = parts(vp);
+  for (let i = 1; i < ps.length; i++) await toggle('/' + ps.slice(0, i).join('/'), true);
+  const n = nodes.get(vp);
+  if (n && n.ul) await toggle(vp, true);
+  document.querySelectorAll('.row.sel').forEach(r => r.classList.remove('sel'));
+  if (n && n.li) { const row = n.li.firstChild; row.classList.add('sel'); row.scrollIntoView({block: 'nearest'}); }
+}
+
+// ---- content ----
+function crumbs(vp, isDir) {
+  const c = document.getElementById('crumbs'), ps = parts(vp);
+  c.replaceChildren(el('a', {href: '/', textContent: '根目錄'}));
+  ps.forEach((p, i) => {
+    const last = i === ps.length - 1, href = enc('/' + ps.slice(0, i + 1).join('/')) + (last && !isDir ? '' : '/');
+    c.append(el('span', {className: 'sep', textContent: '/'}), last ? el('strong', {textContent: p}) : el('a', {href, textContent: p}));
+  });
+}
+async function markdown(text, base) {
+  const art = el('article', {className: 'markdown-body'});
+  let front = null;
+  const fm = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n/);
+  if (fm) { front = fm[1]; text = text.slice(fm[0].length); }
+  art.innerHTML = DOMPurify.sanitize(marked.parse(text, {gfm: true}));
+  const seen = {};
+  art.querySelectorAll('h1,h2,h3,h4,h5,h6').forEach(h => {
+    let s = slug(h.textContent);
+    if (s in seen) s += '-' + (++seen[s]); else seen[s] = 0;
+    if (!h.id) h.id = s;
+    h.prepend(el('a', {className: 'anchor', href: '#' + h.id, textContent: '#'}));
+  });
+  if (front) {  // YAML front matter, shown as a table as GitHub does
+    const rows = [];
+    for (const line of front.split('\n')) {
+      const m = line.match(/^([A-Za-z0-9_-]+):\s?(.*)$/);
+      if (m) rows.push([m[1], m[2]]); else if (rows.length) rows[rows.length - 1][1] += '\n' + line.trim();
+    }
+    const tr = cells => el('tr', {}, ...cells);
+    art.prepend(el('table', {}, el('thead', {}, tr(rows.map(r => el('th', {textContent: r[0]})))),
+      el('tbody', {}, tr(rows.map(r => el('td', {textContent: r[1].trim()}))))));
+  }
+  art.querySelectorAll('img[src]').forEach(img => {
+    const u = new URL(img.getAttribute('src'), base);
+    if (u.origin === location.origin && !u.pathname.startsWith('/_')) img.src = '/_raw' + u.pathname;
+  });
+  art.querySelectorAll('a[href]:not(.anchor)').forEach(a => {
+    const h = a.getAttribute('href');
+    if (h.startsWith('#')) return;
+    const u = new URL(h, base);
+    a.href = u.href;
+    if (u.origin !== location.origin) a.target = '_blank';
+  });
+  const diagrams = [];
+  art.querySelectorAll('pre > code').forEach(code => {
+    if (code.classList.contains('language-mermaid')) {
+      const pre = el('pre', {className: 'mermaid', textContent: code.textContent});
+      code.parentElement.replaceWith(pre);
+      diagrams.push(pre);
+    } else hljs.highlightElement(code);
+  });
+  view.replaceChildren(art);
+  if (diagrams.length) await mermaid.run({nodes: diagrams}).catch(() => {});
+  buildOutline(art);
+}
+// ---- outline: each entry is a #<heading id> link, so its URL is stable and shareable ----
+let heads = [];
+function buildOutline(art) {
+  heads = [...art.querySelectorAll('h1[id],h2[id],h3[id],h4[id]')];
+  const levels = heads.map(h => +h.tagName[1]), top = Math.min(...levels);
+  outline.replaceChildren(el('div', {className: 'head', textContent: '大綱'}), ...heads.map((h, i) =>
+    el('a', {href: '#' + encodeURIComponent(h.id), className: 'l' + (levels[i] - top + 1), title: h.textContent.replace(/^#/, ''), textContent: h.textContent.replace(/^#/, '')})));
+  outline.hidden = toc.hidden = heads.length < 2;
+  markCurrent();
+}
+function clearOutline() { heads = []; outline.hidden = toc.hidden = true; outline.replaceChildren(); }
+function markCurrent() {
+  if (!heads.length) return;
+  let cur = 0;
+  heads.forEach((h, i) => { if (h.getBoundingClientRect().top < 80) cur = i; });
+  outline.querySelectorAll('a').forEach((a, i) => a.classList.toggle('cur', i === cur));
+  const a = outline.querySelectorAll('a')[cur];
+  if (a) { const r = a.getBoundingClientRect(), o = outline.getBoundingClientRect(); if (r.top < o.top || r.bottom > o.bottom) a.scrollIntoView({block: 'nearest'}); }
+}
+function codeView(text, name) {
+  const ext = (name.match(/\.([^.]+)$/) || [, name])[1].toLowerCase();
+  const lang = hljs.getLanguage(ext) ? ext : ({justfile: 'makefile', dockerfile: 'dockerfile', makefile: 'makefile'})[ext];
+  const code = el('code');
+  if (lang && text.length < 1e6) { code.innerHTML = hljs.highlight(text, {language: lang, ignoreIllegals: true}).value; code.className = 'hljs'; }
+  else code.textContent = text;
+  view.replaceChildren(el('div', {className: 'box'}, el('div', {className: 'head', textContent: name}), el('pre', {className: 'code'}, code)));
+}
+async function show(vp) {
+  const info = await api(vp);
+  const isDir = info && info.type === 'dir';
+  const name = parts(vp).pop() || '根目錄';
+  document.title = name + ' · md-preview';
+  crumbs(vp, isDir);
+  const rawLink = document.getElementById('raw');
+  rawLink.hidden = !info || isDir;
+  rawLink.href = raw(vp);
+  view.className = '';
+  clearOutline();
+  if (!info) { view.replaceChildren(el('p', {className: 'mute', textContent: '找不到這個檔案或資料夾，或它不在可瀏覽的範圍內（點開頭的檔案和 .git 不會顯示）。'})); return; }
+  if (isDir) {
+    if (!location.pathname.endsWith('/')) history.replaceState(null, '', location.pathname + '/' + location.hash);
+    const dir = vp.replace(/\/$/, '');
+    const list = el('div', {className: 'list'}, ...info.entries.map(e =>
+      el('a', {href: enc(dir + '/' + e.name) + (e.dir ? '/' : '')}, el('span', {textContent: icon(e)}), el('span', {textContent: e.name}))));
+    const box = el('div', {className: 'box'}, el('div', {className: 'head', textContent: info.path || name}),
+      info.entries.length ? list : el('p', {className: 'mute', textContent: '（空資料夾）', style: 'padding:8px 16px'}));
+    const readme = info.entries.find(e => !e.dir && /^readme\.(md|markdown)$/i.test(e.name));
+    if (readme) {
+      const text = await fetch(raw(dir + '/' + readme.name), {cache: 'no-store'}).then(r => r.text());
+      await markdown(text, location.origin + enc(dir) + '/');
+      view.prepend(box);
+    } else view.replaceChildren(box);
+    return;
+  }
+  const fileUrl = location.origin + enc(vp);
+  if (info.kind === 'markdown') await markdown(await fetch(raw(vp), {cache: 'no-store'}).then(r => r.text()), fileUrl);
+  else if (info.kind === 'svg') { view.className = 'wide'; view.replaceChildren(el('iframe', {className: 'svg', src: raw(vp) + location.hash})); }
+  else if (info.kind === 'image') view.replaceChildren(el('img', {className: 'pic', src: raw(vp), alt: name}));
+  else if (info.kind === 'text') codeView(await fetch(raw(vp), {cache: 'no-store'}).then(r => r.text()), name);
+  else view.replaceChildren(el('p', {className: 'mute', textContent: (info.kind === 'large' ? '檔案太大，無法顯示' : '二進位檔，無法顯示') + `（${info.size.toLocaleString()} bytes）。可從右上角開啟原始檔。`}));
+}
+const main = document.querySelector('main');
+let shown = null;  // the pathname now rendered
+function toHash() {
+  if (location.hash) { const t = document.getElementById(decodeURIComponent(location.hash.slice(1))); if (t) t.scrollIntoView(); }
+  else main.scrollTop = 0;
+  markCurrent();
+}
+async function route() {
+  document.body.classList.remove('open', 'show-outline');
+  if (location.pathname === shown) return toHash();  // only the #section changed
+  const vp = decodeURIComponent(location.pathname);
+  await show(vp);
+  shown = location.pathname;
+  toHash();
+  await select(vp.replace(/\/$/, ''));
+}
+main.addEventListener('scroll', () => requestAnimationFrame(markCurrent), {passive: true});
+toc.onclick = () => document.body.classList.toggle(matchMedia('(max-width:1100px)').matches ? 'show-outline' : 'hide-outline');
+outline.addEventListener('click', () => document.body.classList.remove('show-outline'));
+document.addEventListener('click', e => {
+  const a = e.target.closest('a');
+  if (!a || a.target === '_blank' || e.metaKey || e.ctrlKey || e.shiftKey || e.button) return;
+  const u = new URL(a.href);
+  if (u.origin !== location.origin || u.pathname.startsWith('/_')) return;
+  if (u.pathname === location.pathname && u.hash) return;  // same page: let the browser scroll
+  e.preventDefault();
+  history.pushState(null, '', u.pathname + u.hash);
+  route();
+});
+addEventListener('popstate', route);
+document.getElementById('menu').onclick = () => document.body.classList.toggle('open');
+(async () => {
+  nodes.set('', {li: null, ul: tree, loaded: false});
+  await load('');
+  route();
+})();
+</script></body></html>"""
+
+
+def main():
+    a = sys.argv[1:]
+    if a[:1] == ["url"] and len(a) == 2:
+        print(url_of(a[1]))
+    elif a == ["serve"]:
+        ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    main()

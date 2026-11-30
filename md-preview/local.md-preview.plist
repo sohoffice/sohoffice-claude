@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- launchd agent that keeps the md-preview server running; install.sh fills in @HOME@. -->
+<plist version="1.0"><dict>
+  <key>Label</key><string>local.md-preview</string>
+  <key>ProgramArguments</key><array>
+    <string>/usr/bin/python3</string><string>@HOME@/.claude/md-preview/md-preview</string><string>serve</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>@HOME@/.claude/md-preview/server.log</string>
+  <key>StandardErrorPath</key><string>@HOME@/.claude/md-preview/server.log</string>
+</dict></plist>
