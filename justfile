@@ -21,3 +21,7 @@ install-run-deck-up:
 # Copy md-preview to ~/.claude/md-preview and (re)start its launchd agent, local.md-preview
 install-md-preview:
     @md-preview/install.sh
+
+# Copy session-watchdog to ~/.claude/session-watchdog and (re)load its launchd agent, local.session-watchdog
+install-session-watchdog:
+    @session-watchdog/install.sh

@@ -41,6 +41,21 @@ Each returns a verdict and, on a non-pass, the deviations and the gap points.
 **Close the gaps autonomously.** Trace each point back to the task that owns it, fix the cause where it lives
 rather than patching the symptom at the gate, then re-run the gate. Do not stop to ask.
 
+## Waiting on long work
+
+A wait that never ends leaves the work stalled with no one told, so every wait is bounded.
+
+- **Let the tool report completion.** Run long work in the background and wait for its completion
+  notification, or run it in the foreground with a timeout. Never decide whether a process is still running
+  with a self-written loop over `pgrep` or `ps`: the loop's own command line can match its pattern, and it
+  then never exits.
+- **Give every wait an upper bound** from the work's expected duration, such as `timeout` on a command or a
+  maximum duration on a polling loop. When the bound passes, check what the work produced instead of waiting
+  again.
+- **A watchdog notice** saying a session's or a subagent's transcript has gone silent means: check whether the
+  work is really in progress (its processes, their output files, the transcript), then carry on, wake the
+  subagent, or stop it and redo the work, and report what was found.
+
 ## When a task cannot be implemented — act on what else depends on it
 
 - **Other tasks are blocked by it** — mark it ⛔, stop, and report what is blocked and why.

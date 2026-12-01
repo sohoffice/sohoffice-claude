@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""session-watchdog: tell an agent-deck Claude session when its work has gone silent.
+
+Run every 10 minutes by launchd (local.session-watchdog). For each agent-deck Claude session
+that is not stopped:
+
+- a live subagent (started or resumed by the session, with no final notification since) whose
+  transcript has been silent for the threshold, and
+- the session itself, when agent-deck shows it running and its transcript and its subagents'
+  transcripts have all been silent for the threshold,
+
+each get one message sent to the session, asking it to check whether the work is really in
+progress. One notice per silence: a stall is noticed again only after new activity.
+
+Usage: session-watchdog [--minutes N] [--dry-run] [--now ISO-TIME] [--session ID-OR-TITLE]
+--now replays a past moment from the transcripts (for testing); it implies --dry-run.
+"""
+import argparse
+import datetime as dt
+import json
+import os
+import re
+import subprocess
+import sys
+
+HOME = os.path.expanduser("~")
+STATE_DIR = os.path.join(HOME, ".claude", "session-watchdog")
+STATE_FILE = os.path.join(STATE_DIR, "state.json")
+AGENT_DECK_PATHS = ["/opt/homebrew/bin", "/usr/local/bin", os.path.join(HOME, ".local", "bin")]
+MAX_AGE = dt.timedelta(hours=24)  # silence longer than this is an abandoned subagent, not a stall
+
+LAUNCH = re.compile(r"Async agent launched successfully.*?agentId: (a[0-9a-f]{8,})")
+RESUME = re.compile(r'"resumedAgentId":\s*"(a[0-9a-f]{8,})"')
+NOTIFY = re.compile(r"<task-id>(a[0-9a-f]{8,})</task-id>(.*?)</task-notification>", re.S)
+STILL_LIVE = ("is waiting on its own background work", "is being resumed")
+
+
+def parse_time(s):
+    return dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
+
+
+def records(path, now):
+    """Yield (record, raw line) for each JSON line, up to `now` when given."""
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            if now is not None:
+                t = d.get("timestamp")
+                if t and parse_time(t) > now:
+                    break
+            yield d, line
+
+
+def last_activity(path, now):
+    """When the transcript was last written: its mtime, or with `now` its last timestamp before it."""
+    if not os.path.exists(path):
+        return None
+    if now is None:
+        return dt.datetime.fromtimestamp(os.path.getmtime(path), dt.timezone.utc)
+    last = None
+    for d, _ in records(path, now):
+        if d.get("timestamp"):
+            last = parse_time(d["timestamp"])
+    return last
+
+
+def strings(obj):
+    """Every string inside a decoded JSON value, so the patterns see text, not JSON escapes."""
+    if isinstance(obj, str):
+        yield obj
+    elif isinstance(obj, dict):
+        for v in obj.values():
+            yield from strings(v)
+    elif isinstance(obj, list):
+        for v in obj:
+            yield from strings(v)
+
+
+def subagents(transcript, now):
+    """Map each subagent id the session started to (live?, last notification summary)."""
+    state = {}
+    for d, line in records(transcript, now):
+        if d.get("type") not in ("user", "queue-operation"):
+            continue  # other records (such as API request copies) repeat old history
+        if "agentId" not in line and "<task-id>a" not in line:
+            continue
+        text = "\n".join(strings(d))
+        for m in LAUNCH.finditer(text):
+            state[m.group(1)] = (True, "")
+        for m in RESUME.finditer(line):
+            state[m.group(1)] = (True, "")
+        for m in NOTIFY.finditer(text):
+            body = m.group(2)
+            summary = re.search(r"<summary>(.*?)</summary>", body, re.S)
+            summary = summary.group(1).strip() if summary else ""
+            state[m.group(1)] = (any(s in body for s in STILL_LIVE), summary)
+    return state
+
+
+def describe(meta_path):
+    try:
+        meta = json.load(open(meta_path))
+    except (OSError, ValueError):
+        return "subagent"
+    kind = meta.get("agentType") or "subagent"
+    desc = meta.get("description")
+    return f'{kind} subagent "{desc}"' if desc else f"{kind} subagent"
+
+
+def local(t):
+    return t.astimezone().strftime("%H:%M")
+
+
+def minutes(delta):
+    return int(delta.total_seconds() // 60)
+
+
+def find_stalls(session, threshold, now):
+    """Return [(key, last activity, message)] for the session's stalls."""
+    transcript = session.get("transcript_path") or ""
+    if not transcript.endswith(".jsonl") or not os.path.exists(transcript):
+        return []
+    clock = now or dt.datetime.now(dt.timezone.utc)
+    subdir = os.path.join(transcript[: -len(".jsonl")], "subagents")
+    stalls, newest = [], last_activity(transcript, now)
+    for agent, (live, summary) in subagents(transcript, now).items():
+        path = os.path.join(subdir, f"agent-{agent}.jsonl")
+        last = last_activity(path, now)
+        if last is None:
+            continue
+        newest = max(newest, last) if newest else last
+        silence = clock - last
+        if not live or silence < threshold or silence > MAX_AGE:
+            continue
+        why = (f"its last notification says: {summary}." if summary
+               else "it has sent no notification since it was started or resumed.")
+        stalls.append((agent, last, (
+            f"[session-watchdog] Your {describe(path[: -len('.jsonl')] + '.meta.json')} "
+            f"(agent ID {agent}) has written nothing to its transcript for {minutes(silence)} "
+            f"minutes, since {local(last)}, yet it has not finished: {why}\n\n"
+            "Check whether its work is really in progress: the background processes it started, "
+            f"their output files, and its transcript {path}. Then let it carry on, wake it with "
+            "SendMessage, or stop it and redo the work, and tell the Owner what you found. "
+            "This notice is sent once for this silence; no reply is needed.")))
+    # A session whose subagent is reported stalled gets that notice alone.
+    if not stalls and session.get("status") == "running" and newest and clock - newest >= threshold:
+        silence = clock - newest
+        stalls.append(("main", newest, (
+            f"[session-watchdog] agent-deck shows this session running, but neither its "
+            f"transcript nor its subagents' have changed for {minutes(silence)} minutes, since "
+            f"{local(newest)}. If a command or a wait you started is stuck, for example a loop "
+            "waiting on a process that already ended, stop it, check what that work produced, "
+            "and carry on; tell the Owner what you found. This notice is sent once for this "
+            "silence; no reply is needed.")))
+    return stalls
+
+
+def agent_deck():
+    env = dict(os.environ)
+    env["PATH"] = os.pathsep.join(AGENT_DECK_PATHS + [env.get("PATH", "/usr/bin:/bin")])
+    return env
+
+
+def load_state():
+    try:
+        return json.load(open(STATE_FILE))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(state):
+    os.makedirs(STATE_DIR, exist_ok=True)
+    tmp = STATE_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(state, f, indent=1, sort_keys=True)
+    os.replace(tmp, STATE_FILE)
+
+
+def send(session_id, message):
+    try:
+        r = subprocess.run(
+            ["agent-deck", "session", "send", session_id, "--message-file", "-", "-q",
+             "--no-tag", "--source", "heartbeat:session-watchdog"],
+            input=message, text=True, capture_output=True, timeout=60, env=agent_deck())
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return False, str(e)
+    return r.returncode == 0, (r.stderr or r.stdout).strip()
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--minutes", type=int, default=20, help="silence that counts as a stall (default 20)")
+    p.add_argument("--dry-run", action="store_true", help="print the notices, send nothing")
+    p.add_argument("--now", help="replay this moment (ISO time) from the transcripts; implies --dry-run")
+    p.add_argument("--session", help="check only this session (id, id prefix or title)")
+    a = p.parse_args()
+    now = parse_time(a.now) if a.now else None
+    dry = a.dry_run or now is not None
+    threshold = dt.timedelta(minutes=a.minutes)
+
+    out = subprocess.run(["agent-deck", "list", "--json"], capture_output=True, text=True,
+                         timeout=60, env=agent_deck())
+    if out.returncode != 0:
+        sys.exit(f"session-watchdog: agent-deck list failed: {out.stderr.strip()}")
+    sessions = json.loads(out.stdout)
+
+    state = load_state()
+    seen = set()
+    stamp = (now or dt.datetime.now(dt.timezone.utc)).astimezone().isoformat(timespec="seconds")
+    for s in sessions:
+        if s.get("tool") != "claude" or s.get("status") in ("stopped", "error"):
+            continue
+        if a.session and a.session not in (s.get("id", ""), s.get("title")) \
+                and not s.get("id", "").startswith(a.session):
+            continue
+        for agent, last, message in find_stalls(s, threshold, now):
+            key = f"{s['id']}:{agent}"
+            seen.add(key)
+            if state.get(key) == last.isoformat():
+                continue  # already noticed for this silence
+            if dry:
+                print(f"--- {s.get('title')} ({s['id']}) {agent}\n{message}\n")
+                continue
+            ok, detail = send(s["id"], message)
+            print(f"{stamp} {'sent' if ok else 'FAILED'} {s.get('title')} ({s['id']}) {agent}"
+                  + (f": {detail}" if detail and not ok else ""), flush=True)
+            if ok:
+                state[key] = last.isoformat()
+    if not dry and not a.session:
+        save_state({k: v for k, v in state.items() if k in seen})
+
+
+if __name__ == "__main__":
+    main()
