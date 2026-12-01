@@ -29,8 +29,6 @@ STATE_FILE = os.path.join(STATE_DIR, "state.json")
 AGENT_DECK_PATHS = ["/opt/homebrew/bin", "/usr/local/bin", os.path.join(HOME, ".local", "bin")]
 MAX_AGE = dt.timedelta(hours=24)  # silence longer than this is an abandoned subagent, not a stall
 
-LAUNCH = re.compile(r"Async agent launched successfully.*?agentId: (a[0-9a-f]{8,})")
-RESUME = re.compile(r'"resumedAgentId":\s*"(a[0-9a-f]{8,})"')
 NOTIFY = re.compile(r"<task-id>(a[0-9a-f]{8,})</task-id>(.*?)</task-notification>", re.S)
 STILL_LIVE = ("is waiting on its own background work", "is being resumed")
 
@@ -85,14 +83,16 @@ def subagents(transcript, now):
     for d, line in records(transcript, now):
         if d.get("type") not in ("user", "queue-operation"):
             continue  # other records (such as API request copies) repeat old history
-        if "agentId" not in line and "<task-id>a" not in line:
+        if "gentId" not in line and "<task-id>a" not in line:
             continue
-        text = "\n".join(strings(d))
-        for m in LAUNCH.finditer(text):
-            state[m.group(1)] = (True, "")
-        for m in RESUME.finditer(line):
-            state[m.group(1)] = (True, "")
-        for m in NOTIFY.finditer(text):
+        result = d.get("toolUseResult")
+        if isinstance(result, dict):
+            # The Agent tool's launch result, or SendMessage resuming a subagent.
+            if result.get("status") == "async_launched" and result.get("agentId"):
+                state[result["agentId"]] = (True, "")
+            if result.get("resumedAgentId"):
+                state[result["resumedAgentId"]] = (True, "")
+        for m in NOTIFY.finditer("\n".join(strings(d))):
             body = m.group(2)
             summary = re.search(r"<summary>(.*?)</summary>", body, re.S)
             summary = summary.group(1).strip() if summary else ""
@@ -229,8 +229,9 @@ def main():
                   + (f": {detail}" if detail and not ok else ""), flush=True)
             if ok:
                 state[key] = last.isoformat()
-    if not dry and not a.session:
-        save_state({k: v for k, v in state.items() if k in seen})
+    if not dry:
+        # An unfiltered run forgets silences that ended; a filtered one keeps the other sessions' entries.
+        save_state(state if a.session else {k: v for k, v in state.items() if k in seen})
 
 
 if __name__ == "__main__":
