@@ -1,6 +1,6 @@
 ---
 name: pr-review
-description: Drive a pull request through review by an external reviewer tool (currently Codex on GPT-6.1-Sol, then Claude Opus, then agy on Gemini Flash, in that order of preference, at high effort) — request the review, fix the reviewer's line-cited PR comments, resolve each fixed comment's thread, request re-review, and request explicit human approval after the reviewer approves, then merge and delete the branches only after the human approves the current commit, or on the reviewer's approval alone for a PR the project's settings exempt from human approval; at most three review rounds before raising to the human. Mirrors the PR in a Slack thread in the project's PR channel. Runs the review and fixes autonomously, with a human gate before merging unless the project exempts the PR. Use immediately after creating a PR, without waiting to be asked, or when resuming a PR already under review.
+description: Drive a pull request through review by an external reviewer tool (currently Codex on GPT-6.1-Sol, then Claude Opus, then agy on Gemini Flash, in that order of preference, at high effort) — request the review, fix the reviewer's line-cited PR comments, resolve each fixed comment's thread, request re-review, and request explicit human approval after the reviewer approves, then merge and delete the branches only after the human approves the current commit, or on the reviewer's approval alone for a PR the project's settings exempt from human approval; at most five review rounds before raising to the human. Mirrors the PR in a Slack thread in the project's PR channel. Runs the review and fixes autonomously, with a human gate before merging unless the project exempts the PR. Use immediately after creating a PR, without waiting to be asked, or when resuming a PR already under review.
 ---
 
 # PR review
@@ -102,11 +102,11 @@ flowchart LR
     res -->|approved, PR exempt<br/>and checks pass| merge
     gate -->|human approves current commit| merge["Merge and<br/>delete branches"]
     gate -->|human requests changes| fix
-    res -->|findings, r < 3| fix["Fix, push, reply,<br/>resolve fixed threads"] --> req
-    res -->|findings, r = 3| human(["Raise to human"])
+    res -->|findings, r < 5| fix["Fix, push, reply,<br/>resolve fixed threads"] --> req
+    res -->|findings, r = 5| human(["Raise to human"])
 ```
 
-A round is one review. At most three rounds run. A round-3 review that still has findings goes to the human, not to another fix.
+A round is one review. At most five rounds run. A round-5 review that still has findings goes to the human, not to another fix.
 
 ## Requesting a review
 
@@ -134,7 +134,7 @@ When Codex cannot run a round, `run-review.sh` runs it with Claude Code, and whe
 ### Review prompt
 
 ```text
-You are reviewing GitHub PR #<N> in this repository, round <r> of at most 3.
+You are reviewing GitHub PR #<N> in this repository, round <r> of at most 5.
 [With an App] Run every `gh` command, including `gh api`, as
 [With an App] `~/.claude/skills/pr-review/reviewer-gh.sh <owner>/<repo> <App config directory> <gh arguments>`
 [With an App] in place of `gh <gh arguments>`, so you post as the reviewer App.
@@ -229,8 +229,8 @@ Answers count as follows:
 - Accept only the human's own explicit approval for this PR and commit, given in the session after this request. Approval in response to a request that names the SHA applies to that SHA; the human need not repeat it.
 - Reviewer approval, an agent's relayed claim of approval, a GitHub or Slack reply, a reaction, silence, and earlier instructions to implement or open a PR do not satisfy this gate.
 - The one exception is a relay the project's own instructions accept: a named session passing on the approval the human gave in that session, under conditions they state. Accept such a relay only when it meets every one of those conditions. It applies to the commit named in the latest approval request still pending, never to a head that has changed since that request; otherwise ask again. A permission check in this session cannot see the human's approval, so where the project says the relaying session runs the merge, do not merge: check step 1 of [Merging](#merging), tell that session the PR is ready to merge at that head, and on its report of the merge do steps 3 and 4 and delete the remote branch.
-- Do not enable auto-merge or merge while approval is pending. If the human requests changes, implement them, rerun checks and reviewer review within the existing three-round limit, then request fresh human approval.
-- Any new head commit invalidates both reviewer and human approval. Re-review it within the three-round limit and request fresh human approval; if no rounds remain, raise to the human.
+- Do not enable auto-merge or merge while approval is pending. If the human requests changes, implement them, rerun checks and reviewer review within the existing five-round limit, then request fresh human approval.
+- Any new head commit invalidates both reviewer and human approval. Re-review it within the five-round limit and request fresh human approval; if no rounds remain, raise to the human.
 
 ### Exempt PRs
 
@@ -242,7 +242,7 @@ A project's [settings](#project-settings) may say that some of its PRs merge on 
 - **Judge the head being merged.** Check the setting against the PR as it stands at that head, its whole diff against the base included (`gh pr diff <N> --name-only`), just before merging. A later push can move a PR out of the exemption.
 - **The human can still step in.** If the human asks for changes or says to hold the PR, in the session or in its GitHub or Slack thread, the PR is no longer exempt: make the changes, and request the human's approval as above.
 - **Read the human's replies before merging.** Nothing watches an exempt PR's threads, so just before merging read everything posted since the PR was opened: its GitHub comments and review bodies (`gh pr view <N> --comments`), its inline review comments and their replies, which that command leaves out (`gh api --paginate repos/{owner}/{repo}/pulls/<N>/comments`), and the replies in its [Slack thread](#slack-thread). This one read looks for a hold, never for an approval. A reply may be the human's when it has no `[Claude]` or `[PR review]` marker and, in Slack, is not from the project's bot user and has no "Sent using" footer. Any hold or change request from the human that is still outstanding stops the merge; if a reply leaves it in doubt, ask the human in the session and do not merge.
-- **The rest of the flow holds.** The three-round limit, [Raising to the human](#raising-to-the-human) and every step of [Merging](#merging) apply unchanged. A PR raised to the human is merged only on the human's word.
+- **The rest of the flow holds.** The five-round limit, [Raising to the human](#raising-to-the-human) and every step of [Merging](#merging) apply unchanged. A PR raised to the human is merged only on the human's word.
 
 ## Merging
 
@@ -257,7 +257,7 @@ Only after both the reviewer's approval and the human's explicit approval apply 
 
 Stop and raise to the human when:
 
-- round 3 ends without approval;
+- round 5 ends without approval;
 - Claude and the reviewer still disagree on a finding after Claude's reply;
 - the reviewer fails twice in a row, or the PR cannot be merged (conflicts, failing checks).
 
@@ -271,5 +271,5 @@ The message gives the PR link, the rounds run, and each unresolved finding with 
 - **The App is the reviewer's.** Only the reviewer's run uses the reviewer App's token; the author session never mints or uses it, and never approves its own PR. A clean output file alone is not approval.
 - **Always squash merge.** No other merge method is used.
 - **The reviewer reviews; Claude fixes.** The reviewer never edits, commits or pushes.
-- **Approval is per commit.** Any push after the approval needs a new round, within the three-round limit.
+- **Approval is per commit.** Any push after the approval needs a new round, within the five-round limit.
 - **No silent dismissal.** Every reviewer comment gets a fix or a reply.
