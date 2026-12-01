@@ -1,6 +1,6 @@
 ---
 name: pr-review
-description: Drive a pull request through review by an external reviewer tool (currently Codex on GPT-6.1-Sol, then Claude Opus, then agy on Gemini Flash, in that order of preference, at high effort) — request the review, fix the reviewer's line-cited PR comments, resolve each fixed comment's thread, request re-review, and request explicit human approval after the reviewer approves, then merge and delete the branches only after the human approves the current commit, or on the reviewer's approval alone for a PR the project's settings exempt from human approval; at most five review rounds before raising to the human. Mirrors the PR in a Slack thread in the project's PR channel. Runs the review and fixes autonomously, with a human gate before merging unless the project exempts the PR. Use immediately after creating a PR, without waiting to be asked, or when resuming a PR already under review.
+description: Drive a pull request through review by an external reviewer tool (currently Codex on GPT-6.1-Sol, then Claude Opus, then agy on Gemini Flash, in that order of preference, at high effort) — request the review, fix the reviewer's line-cited PR comments, resolve each fixed comment's thread, request re-review, and request explicit human approval after the reviewer approves, then merge and delete the branches only after the human approves the current commit, or on the reviewer's approval alone for a PR the project's settings exempt from human approval; at most five review rounds before raising to the human, except that round-5 findings that are all minor (P2) go to a follow-up issue and the PR goes on. Mirrors the PR in a Slack thread in the project's PR channel. Runs the review and fixes autonomously, with a human gate before merging unless the project exempts the PR. Use immediately after creating a PR, without waiting to be asked, or when resuming a PR already under review.
 ---
 
 # PR review
@@ -47,7 +47,7 @@ Creating the PR starts this skill; Claude does not ask whether to begin. Claude 
 
 - Wait for the background reviewer run's completion notification; do not poll it and do not hand back to the human while it runs.
 - Pause at the [Human approval](#human-approval) gate, which is mandatory for every PR that is not [exempt](#exempt-prs), or stop for a reason listed in [Raising to the human](#raising-to-the-human). Anything else — a failing test, a finding to fix, a re-review to request — Claude handles itself.
-- Report when ready for human approval, then report the final outcome: merged, changes requested, or raised. For an exempt PR, report the merge and that it needed no human approval.
+- Report when ready for human approval, then report the final outcome: merged, changes requested, or raised. For an exempt PR, report the merge and that it needed no human approval. Name any follow-up issue that holds [deferred P2 findings](#deferring-p2-findings).
 
 ## Project settings
 
@@ -104,13 +104,16 @@ flowchart LR
     gate -->|human requests changes| fix
     res -->|findings, r < 5| fix["Fix, push, reply,<br/>resolve fixed threads"] --> req
     res -->|findings, r = 5| human(["Raise to human"])
+    res -->|r = 5, approved<br/>with P2 findings| defer["File a follow-up issue,<br/>reply, resolve threads"]
+    defer --> gate
+    defer -->|PR exempt<br/>and checks pass| merge
 ```
 
-A round is one review. At most five rounds run. A round-5 review that still has findings goes to the human, not to another fix.
+A round is one review. At most five rounds run. A round-5 review that still has findings goes to the human, not to another fix, unless every finding in it is minor (P2): the reviewer then approves with those findings, and they go to a follow-up issue, as [Deferring P2 findings](#deferring-p2-findings) says. The Owner decided this on 2026-12-01 (#33).
 
 ## Requesting a review
 
-Write the [review prompt](#review-prompt), filled in with round `r`, PR `<N>`, `<owner>/<repo>`, the App config directory and the Slack channel ID, `<thread ts>` and Slack language (drop the Slack paragraph for a project with no [Slack thread](#slack-thread)), to a prompt file. Keep the `[With an App]` lines for a project with a [reviewer GitHub App](#reviewer-identity) and the `[Without an App]` lines otherwise, dropping the brackets. Where the project's settings give review checks for a PR of this kind, keep the `[Project checks]` lines too, filled in with those checks in the project's own words; otherwise drop them. In round 1 keep the `[Round 1]` lines; in a later round keep the `[Later round]` lines instead, filled in with `<previous head>`, the head commit the previous round reviewed, and `<head>`, the PR's head now, which the author pushed from the checkout the reviewer runs in, so the reviewer reads what changed since then and not the whole PR again. `<previous head>` is the `commit_id` of the previous round's review (`gh api repos/{owner}/{repo}/pulls/<N>/reviews`); where that round approved without an App, so left a comment and not a review, it is the last commit pushed before that comment (`gh pr view <N> --json commits,comments`). From round 2 on, also keep the `[Earlier findings]` lines, whichever of the others are kept. A line with two tags is kept only when both apply. Where `<previous head>` is not an ancestor of `<head>` (`git merge-base --is-ancestor <previous head> <head>` fails), as after a rebase, keep the `[Round 1]` lines in place of the `[Later round]` lines: that round reviews the whole PR, and still checks the earlier findings. Then run the round from the repository root, in the background (a high-effort review takes minutes), with `<effort>` the project's reviewer effort for a PR of this kind, left out where the project sets none:
+Write the [review prompt](#review-prompt), filled in with round `r`, PR `<N>`, `<owner>/<repo>`, the App config directory and the Slack channel ID, `<thread ts>` and Slack language (drop the Slack paragraph for a project with no [Slack thread](#slack-thread)), to a prompt file. Keep the `[With an App]` lines for a project with a [reviewer GitHub App](#reviewer-identity) and the `[Without an App]` lines otherwise, dropping the brackets. Where the project's settings give review checks for a PR of this kind, keep the `[Project checks]` lines too, filled in with those checks in the project's own words; otherwise drop them. In round 1 keep the `[Round 1]` lines; in a later round keep the `[Later round]` lines instead, filled in with `<previous head>`, the head commit the previous round reviewed, and `<head>`, the PR's head now, which the author pushed from the checkout the reviewer runs in, so the reviewer reads what changed since then and not the whole PR again. `<previous head>` is the `commit_id` of the previous round's review (`gh api repos/{owner}/{repo}/pulls/<N>/reviews`); where that round approved without an App, so left a comment and not a review, it is the last commit pushed before that comment (`gh pr view <N> --json commits,comments`). From round 2 on, also keep the `[Earlier findings]` lines, whichever of the others are kept. In round 5, also keep the `[Round 5]` lines. A line with two tags is kept only when both apply. Where `<previous head>` is not an ancestor of `<head>` (`git merge-base --is-ancestor <previous head> <head>` fails), as after a rebase, keep the `[Round 1]` lines in place of the `[Later round]` lines: that round reviews the whole PR, and still checks the earlier findings. Then run the round from the repository root, in the background (a high-effort review takes minutes), with `<effort>` the project's reviewer effort for a PR of this kind, left out where the project sets none:
 
 ```bash
 ~/.claude/skills/pr-review/run-review.sh <scratchpad>/pr-review-<N>-r<r>-prompt.md \
@@ -119,7 +122,7 @@ Write the [review prompt](#review-prompt), filled in with round `r`, PR `<N>`, `
 
 It prints `reviewer: <tool> <model> <effort>` for the reviewer that ran the round. It exits 0 when a reviewer ran the round, 2 when the reviewer started and failed, and 3 when no reviewer could run it, listing each one's reason, such as the time its limit resets.
 
-When it finishes, read the output file, then confirm the outcome on GitHub: the approval exists, or the round-`r` review and its inline comments do. With an App, the approval is the App's approving review on the current head: `gh pr view <N> --json reviewDecision,latestReviews,headRefOid` shows `reviewDecision` `APPROVED` and the App's latest review `APPROVED` at `headRefOid`. Without an App, it is the approval comment. If no reviewer could run the round (exit 3), run the script again once the earliest limit it lists resets, and tell the human when that is; never review the PR in the author's session. If the reviewer failed (exit 2) or posted nothing, rerun the same round once; if it fails again, raise to the human. Also read the Slack thread and note the `ts` of the round-`r` `[PR review]` reply; if it is missing, say so in the final report rather than rerunning the round.
+When it finishes, read the output file, then confirm the outcome on GitHub: the approval exists, or the round-`r` review and its inline comments do. With an App, the approval is the App's approving review on the current head: `gh pr view <N> --json reviewDecision,latestReviews,headRefOid` shows `reviewDecision` `APPROVED` and the App's latest review `APPROVED` at `headRefOid`. Without an App, it is the approval comment, or, for a round-5 approval with P2 findings, the review whose body starts with `**[PR review]** APPROVED WITH P2 FINDINGS`. If no reviewer could run the round (exit 3), run the script again once the earliest limit it lists resets, and tell the human when that is; never review the PR in the author's session. If the reviewer failed (exit 2) or posted nothing, rerun the same round once; if it fails again, raise to the human. Also read the Slack thread and note the `ts` of the round-`r` `[PR review]` reply; if it is missing, say so in the final report rather than rerunning the round.
 
 ### Other reviewers
 
@@ -156,6 +159,13 @@ You are reviewing GitHub PR #<N> in this repository, round <r> of at most 5.
 
 Review for correctness, security, missed requirements, and maintainability. Do not edit
 code, commit, or push.
+
+Give every finding one severity:
+- P0: breaks the product or its deployment, exposes a secret, or loses data.
+- P1: a real bug, a security weakness, or a missed requirement.
+- P2: minor: a bug only in an unlikely case and with no lasting harm, or wording, naming,
+  documentation, a missing test case, or hardening of a path that is already safe.
+
 [Project checks] This project also asks, for a PR of this kind: <review checks>
 [Project checks] Make each check in full, and raise each thing it finds as a finding.
 [Project checks][Later round] An earlier round made them for the whole PR; in this round make them for what changed since <previous head>.
@@ -163,9 +173,14 @@ code, commit, or push.
 If you have findings: submit ONE review with inline comments through
 `gh api repos/{owner}/{repo}/pulls/<N>/reviews` with `event: "COMMENT"` and a
 `comments` array. Each comment sets `path`, `line` (and `start_line` for a range),
-`side: "RIGHT"`, and a body that starts with `**[PR review]**`, cites the source
+`side: "RIGHT"`, and a body that starts with `**[PR review]** <severity>:`, cites the source
 lines it is about, states the problem, and proposes the fix. The review body starts with
-`**[PR review]** Round <r>:` and summarises the findings.
+`**[PR review]** Round <r>:`, gives the count of findings at each severity, and summarises them.
+[Round 5] This is the last round. If every finding you raise in it, and every earlier finding you
+[Round 5] keep, is P2, still post them as inline comments as above, but the review approves the PR:
+[Round 5][With an App] submit it with `event: "APPROVE"` in place of `"COMMENT"`, and
+[Round 5] start its body with `**[PR review]** APPROVED WITH P2 FINDINGS: PR #<N> (round 5).`
+[Round 5] in place of the `Round <r>:` line. Any P0 or P1 finding makes it an ordinary review.
 
 If you have no findings, approve with a body that is exactly
 `**[PR review]** APPROVED: PR #<N> is fully reviewed and approved (round <r>).`
@@ -176,11 +191,12 @@ Then reply in Slack by giving the reply, in a here-document with a quoted delimi
 so the shell expands nothing in it, as the standard input of
 `~/.claude/skills/pr-review/slack-post.sh <channel ID> <thread ts>`, never as a new channel
 message and never with your Slack tools. The reply starts with
-`[PR review] Round <r>:` and gives either `APPROVED` or the finding count with a one-line
-summary of each finding, plus a link to the GitHub review or approval comment. Write the
+`[PR review] Round <r>:` and gives `APPROVED`, or `APPROVED WITH P2 FINDINGS`, or neither, then
+each finding's severity and one-line summary, plus a link to the GitHub review or approval comment. Write the
 reply in <Slack language>, keeping the marker, `APPROVED` and the link unchanged.
 
-Finish by printing either `APPROVED` or `CHANGES REQUESTED: <count> findings`.
+Finish by printing `APPROVED`, `APPROVED WITH P2 FINDINGS: <count>` or
+`CHANGES REQUESTED: <count> findings`.
 ```
 
 ## Fixing the feedback
@@ -214,9 +230,19 @@ gh api graphql -f id=<thread node id> -f query='
   mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}'
 ```
 
+### Deferring P2 findings
+
+When the reviewer approves round 5 with P2 findings, the PR goes on without fixing them:
+
+1. Leave the code as it is: a push would need another round, and none is left.
+2. Open one follow-up issue in the PR's repository, the way the project files tickets, titled as the follow-up of PR #`<N>`. List each finding with a link to its comment, its severity and a one-line summary. Suggest a priority where the project asks for one.
+3. Reply in each finding's thread with the issue's link, and resolve the thread.
+4. Reply in the [Slack thread](#slack-thread) with the issue's link, and add a `white_check_mark` reaction to the round's `[PR review]` summary.
+5. Go on to [Human approval](#human-approval), or merge an [exempt PR](#exempt-prs). A P0 or P1 finding, or a finding the reviewer did not mark with a severity, is never deferred: raise the PR to the human.
+
 ## Human approval
 
-After the reviewer approves the latest commit, confirm the PR is mergeable, its checks pass, and no review thread remains unresolved. Then present the human, in the session, with the PR link, current head commit SHA, change summary, reviewer approval link and rounds run, test/check results, and any material limitations. Ask explicitly whether to merge that PR at that commit, and pause.
+After the reviewer approves the latest commit, confirm the PR is mergeable, its checks pass, and no review thread remains unresolved. Then present the human, in the session, with the PR link, current head commit SHA, change summary, reviewer approval link and rounds run, test/check results, any findings deferred to a follow-up issue with that issue's link, and any material limitations. Ask explicitly whether to merge that PR at that commit, and pause.
 
 The human approves only in an interactive agent session: in a message they type in the session that asked. Nothing watches for an answer elsewhere:
 
@@ -266,7 +292,7 @@ The message gives the PR link, the rounds run, and each unresolved finding with 
 ## Rules
 
 - **Drive review autonomously.** Pause for explicit human approval before merging, unless the PR is exempt, and stop for the listed escalation conditions.
-- **Resolve only what was fixed.** A thread is resolved after its fix is pushed; disputed threads stay open for the reviewer.
+- **Resolve only what was fixed or deferred.** A thread is resolved after its fix is pushed, or after its round-5 P2 finding is listed in a follow-up issue; disputed threads stay open for the reviewer.
 - **Both approvals are required.** Never merge without the reviewer's approval and explicit human approval for the current commit, given in an agent session. Only a PR the project's settings exempt, in a project with a reviewer App, merges on the reviewer's approval alone.
 - **The App is the reviewer's.** Only the reviewer's run uses the reviewer App's token; the author session never mints or uses it, and never approves its own PR. A clean output file alone is not approval.
 - **Always squash merge.** No other merge method is used.
