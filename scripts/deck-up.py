@@ -10,12 +10,14 @@ folder (titled with the role, or "<project> <role>" as the Claude Sessions exten
 such conversation is launched anew, with the stand-up message. The role prompt
 (the same one the Claude Sessions VS Code extension appends as system prompt) is written to a file that
 agent-deck appends at every start, restart and resume, so editing sessions.json and re-running updates it.
+Every session runs in auto mode (claude --permission-mode auto), whatever agent-deck's own default is.
 """
 import argparse
 import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -85,6 +87,24 @@ def alive(session):
     return subprocess.run([tmux, *socket, "has-session", "-t", f"={name}"], capture_output=True).returncode == 0
 
 
+def with_auto_mode(args):
+    """The extra claude arguments with any --permission-mode replaced by auto mode."""
+    kept, skip = [], False
+    for a in args:
+        if skip or a.startswith("--permission-mode="):
+            skip = False
+            continue
+        if a == "--permission-mode":
+            skip = True
+            continue
+        kept.append(a)
+    return kept + ["--permission-mode", "auto"]
+
+
+def quoted(cmd):
+    return shlex.join(["agent-deck", *cmd])
+
+
 def deck(*args):
     return subprocess.run(["agent-deck", *args], check=True, capture_output=True, text=True).stdout
 
@@ -121,6 +141,7 @@ def main():
     # Sessions of this group and folder, by title.
     existing = {s["title"]: s for s in here if s.get("group") == group}
     failed = False
+    dangerous_default = None  # agent-deck's [claude] dangerous_mode, read when first needed.
     # Pad "<role>:" to the longest role, so every line's status starts in the same column.
     width = max((len(s["role"]) for s in specs), default=0) + 1
 
@@ -143,15 +164,40 @@ def main():
         if current:
             # A reused session gets the role prompt too, replacing any earlier prompt of this folder
             # and keeping its other instruction files; a running one picks it up at its next restart.
-            files = [f["path"] for f in json.loads(deck("session", "show", "--json", current["id"])).get("instructions_files") or []]
+            shown = json.loads(deck("session", "show", "--json", current["id"]))
+            files = [f["path"] for f in shown.get("instructions_files") or []]
             wanted = [f for f in files if not f.startswith(str(state) + os.sep)] + [str(prompt_file)]
             if files != wanted:
                 set_cmd = ["session", "set", current["id"], "instructions-file", ",".join(wanted)]
                 if opts.dry_run:
-                    print("agent-deck " + " ".join(set_cmd))
+                    print(quoted(set_cmd))
                 else:
                     deck(*set_cmd)
                     print(f"{tag} role prompt attached ({current['id']})")
+            # Permission options are fixed when a session is created, and agent-deck cannot change them afterwards.
+            # Skip-permissions takes precedence over auto mode, and nothing here can turn it off: report it, never start it.
+            # A session that shows neither option may have none stored, and then takes agent-deck's dangerous_mode.
+            skip = shown.get("skip_permissions")
+            if not skip and not shown.get("auto_mode"):
+                if dangerous_default is None:
+                    dangerous_default = json.loads(deck("config", "get", "claude.dangerous_mode", "--json"))["value"] is True
+                skip = dangerous_default
+            if skip:
+                print(f"{tag} may run with --dangerously-skip-permissions, which agent-deck cannot turn off; remove "
+                      f"session {current['id']} and run again to relaunch it in auto mode, resuming its conversation",
+                      file=sys.stderr)
+                failed = True
+                continue  # Never start it as it is.
+            # A session created without auto mode gets the flag as an extra claude argument, also from its next start.
+            args = current.get("extra_args") or []
+            wanted_args = with_auto_mode(args)
+            if shown.get("auto_mode") is not True and wanted_args != args:
+                set_cmd = ["session", "set", current["id"], "extra-args", "--", *wanted_args]
+                if opts.dry_run:
+                    print(quoted(set_cmd))
+                else:
+                    deck(*set_cmd)
+                    print(f"{tag} auto mode set ({current['id']})")
         if current and alive(current):
             print(f"{tag} already running ({current['id']})")
             continue
@@ -160,7 +206,9 @@ def main():
             label = "started"
         else:
             cmd = ["launch", str(folder), "-c", "claude", "-t", role, "-g", group,
-                   "--instructions-file", str(prompt_file), "--no-assert-done", "--no-tag", "--json"]
+                   "--instructions-file", str(prompt_file), "--no-assert-done", "--no-tag", "--json",
+                   # Auto mode, with skip-permissions off: agent-deck's dangerous_mode default would override it.
+                   "--auto-mode", "--skip-permissions=false"]
             # Resume the role's previous conversation in this folder: named by agent-deck (the role) or by the
             # Claude Sessions extension ("<project> <role>"). Only a role with none stands up anew.
             resume = latest_conversation(folder, {role, f"{project} {role}", f"{group} {role}"})
@@ -185,7 +233,7 @@ def main():
                 cmd += ["--no-parent"]
 
         if opts.dry_run:
-            print("agent-deck " + " ".join(f"'{c}'" if " " in c else c for c in cmd))
+            print(quoted(cmd))
             existing.setdefault(role, {"id": f"<{role}>", "tool": "claude"})
             continue
         out = deck(*cmd)
