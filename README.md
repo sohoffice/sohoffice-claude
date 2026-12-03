@@ -14,6 +14,7 @@
   - [新帳號的使用者設定](#新帳號的使用者設定)
   - [session 分在兩台機器](#session-分在兩台機器)
   - [跨機器聯絡](#跨機器聯絡)
+  - [把檔案交給 Owner（outbox）](#把檔案交給-owneroutbox)
 - [新增項目](#新增項目)
 
 ## 簡介
@@ -29,6 +30,7 @@
 | [run-deck-up](scripts/run-deck-up) | 腳本 | 讀專案的 `.claude/sessions.json`，把宣告的 session 一次在 agent-deck 啟動起來；在專案資料夾執行 `run-deck-up` |
 | [run-cmux-sessions-up](scripts/run-cmux-sessions-up) | 腳本 | 讀專案的 `.claude/sessions.json`，把宣告的 session 開成 cmux 一個 workspace 裡的分頁；在專案資料夾執行 `run-cmux-sessions-up` |
 | [Markdown Preview Fluent](vscode/markdown-preview-fluent/README.md) | VS Code 擴充套件 | 調整內建 Markdown 預覽的樣式：白底、易讀的字體、左側 H1 到 H3 導覽，以及在預覽編輯器中用 Cmd+Left/Right 上一頁、下一頁 |
+| [outbox-pull](scripts/outbox-pull) | 腳本 | 在 Mac 上把 agent-host 的 session 留給 Owner 的檔案（例如 playtest build）從 `~/outbox/<name>/` 拉到 `~/Desktop/<name>-playtest`；以 `just install-outbox-pull` 安裝 |
 | [md-preview](md-preview/README.md) | 腳本 | 本機的唯讀檔案瀏覽器：左側檔案樹，Markdown 照 GitHub 排版（含 Mermaid 與大綱），由 launchd（macOS）或 systemd（Linux）常駐；Claude session 用它把檔案給 Owner 看，以 `just install-md-preview` 安裝 |
 | [session-watchdog](session-watchdog/README.md) | 腳本 | 每 10 分鐘檢查 agent-deck 的 Claude session：subagent 或 session 本身的對話紀錄 20 分鐘沒有寫入、工作又還沒結束時，傳訊請那個 session 確認；由 launchd（macOS）或 systemd timer（Linux）執行，以 `just install-session-watchdog` 安裝 |
 
@@ -183,6 +185,21 @@ iTerm2、cmux、`osascript`、`open`、Brilliant、Claude in Chrome、computer u
   - 送出時只得到「伺服器已收下」，沒有送達或已讀回條。是否交給對方，由收件 session 的權限設定決定，例如自動模式會直接收下。
   - 要確認對方收到，就請它回覆。
 - 別台機器 session 傳來的訊息和其他 session 間的訊息一樣，不算 Owner 的核准或決定。
+
+### 把檔案交給 Owner（outbox）
+
+agent-host 上的 session 不能把檔案放到 Owner 的 Mac 上，例如 playtest build。改成由 Owner 從 Mac 去拉，agent-host 不需要連進 Mac：
+
+- **session（agent-host）：** 把要交的檔案放進 `agent` 帳號的 `~/outbox/<name>/`，例如 `~/outbox/duck-king/`。每次交付都整個換掉該資料夾的內容，再告訴 Owner 執行 `outbox-pull <name>`。
+- **Owner（Mac）：** 先執行一次 `just install-outbox-pull`。之後 `outbox-pull duck-king` 會把 `~/outbox/duck-king/` 複製到 `~/Desktop/duck-king-playtest`；第二個參數可以指定別的資料夾。
+- 拉的是 outbox 的完整複本：outbox 裡已經沒有的檔案，Mac 上的那份也會刪掉。只有空的、新的，或之前由 `outbox-pull` 建立的資料夾（裡面有 `.outbox-pull`）才會寫入，其他資料夾一律拒絕，以免刪到別的東西。所以已經有內容的舊資料夾（例如手動複製過的 `~/Desktop/duck-king-playtest`），第一次要先清空。
+- 主機預設是 `agent@modern-caffeine`，可用 `OUTBOX_HOST` 改。金鑰由 ssh 自己的設定決定，所以 Owner 的 `~/.ssh/config` 要指定以 `agent` 連線時用哪把金鑰。用 `Match`，不改以其他帳號連這台主機時的設定：
+
+  ```text
+  Match originalhost modern-caffeine user agent
+    IdentityFile ~/.ssh/<可登入 agent 的金鑰>
+    IdentitiesOnly yes
+  ```
 
 ## 新增項目
 

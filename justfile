@@ -26,6 +26,10 @@ run-cmux-sessions-up project=invocation_directory() restart="":
 install-run-cmux-sessions-up:
     @mkdir -p ~/.local/bin && ln -sf "{{justfile_directory()}}/scripts/run-cmux-sessions-up" ~/.local/bin/run-cmux-sessions-up && echo "linked ~/.local/bin/run-cmux-sessions-up"
 
+# Link scripts/outbox-pull into ~/.local/bin, so `outbox-pull <name>` copies what a session on agent-host left in ~/outbox/<name>/ to this Mac
+install-outbox-pull:
+    @mkdir -p ~/.local/bin && ln -sf "{{justfile_directory()}}/scripts/outbox-pull" ~/.local/bin/outbox-pull && echo "linked ~/.local/bin/outbox-pull"
+
 # Copy md-preview to ~/.claude/md-preview and (re)start its launchd agent, local.md-preview
 install-md-preview:
     @md-preview/install.sh

@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Pull what a session on another machine left for the Owner, such as a playtest build, to this Mac.
+# Usage: outbox-pull <name> [destination]
+#   Copies <host>:outbox/<name>/ (the agent account's ~/outbox/<name>/) to the destination, by default
+#   ~/Desktop/<name>-playtest, replacing what an earlier pull left there.
+#   The host is $OUTBOX_HOST, else agent@modern-caffeine; ssh's own configuration gives the key.
+# `just install-outbox-pull` links this into ~/.local/bin. Run it on the machine the Owner sits at: it only reads
+# from the host, so that host never needs to reach this Mac.
+set -euo pipefail
+
+name=${1:?usage: outbox-pull <name> [destination]}
+case $name in */* | .* | '') echo "outbox-pull: invalid name: $name" >&2; exit 2 ;; esac
+host=${OUTBOX_HOST:-agent@modern-caffeine}
+dest=${2:-$HOME/Desktop/$name-playtest}
+
+marker=.outbox-pull
+# --delete below empties the destination of anything not in the outbox, so it must be a folder this script made:
+# a new or empty one, or one holding its marker. Never a folder such as ~/Desktop itself.
+if [ -e "$dest" ] && [ ! -e "$dest/$marker" ] && [ -n "$(ls -A "$dest" 2>/dev/null)" ]; then
+  echo "outbox-pull: $dest is not empty and was not made by outbox-pull; give an empty or new folder" >&2
+  exit 1
+fi
+mkdir -p "$dest"
+echo "$host:outbox/$name/" > "$dest/$marker"
+# --delete keeps the folder a copy of the outbox, so a file the build dropped does not linger; the marker is kept.
+rsync -a --delete --exclude "/$marker" --itemize-changes "$host:outbox/$name/" "$dest/"
+echo "outbox-pull: $host:outbox/$name/ -> $dest"
