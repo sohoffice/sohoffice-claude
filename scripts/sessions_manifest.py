@@ -1,6 +1,7 @@
 """What run-deck-up and run-cmux-sessions-up share: a project's .claude/sessions.json, its role prompts, and the
 Claude conversations a role can resume."""
 import json
+import os
 import re
 from pathlib import Path
 
@@ -18,6 +19,31 @@ def read_manifest(folder: Path):
         if s.get("role") and skills:
             sessions.append({**s, "skills": skills})
     return project, sessions
+
+
+def this_machine():
+    """This machine's label, which a session's "machine" field names: $SOHOFFICE_MACHINE, else the first line of
+    ${XDG_CONFIG_HOME:-~/.config}/sohoffice-claude/machine, else None (a machine with no label)."""
+    label = os.environ.get("SOHOFFICE_MACHINE", "").strip()
+    if not label:
+        config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+        try:
+            label = (config / "sohoffice-claude" / "machine").read_text().strip().splitlines()[0].strip()
+        except (OSError, IndexError):
+            label = ""
+    return label or None
+
+
+def by_machine(specs, machine):
+    """The sessions to run on this machine, and {role: machine} for those that run on another. A session with no
+    "machine" field runs on a machine with no label; one with the field runs only on the machine of that label."""
+    here, elsewhere = [], {}
+    for spec in specs:
+        if (spec.get("machine") or None) == machine:
+            here.append(spec)
+        else:
+            elsewhere[spec["role"]] = spec.get("machine") or "a machine with no label"
+    return here, elsewhere
 
 
 def role_prompt(project, spec):
