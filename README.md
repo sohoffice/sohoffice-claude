@@ -192,6 +192,7 @@ agent-host 上的 session 不能把檔案放到 Owner 的 Mac 上，例如 playt
 
 - **session（agent-host）：** 把要交的檔案放進 `agent` 帳號的 `~/outbox/<name>/`，例如 `~/outbox/duck-king/`。每次交付都整個換掉該資料夾的內容，再告訴 Owner 執行 `outbox-pull <name>`。
 - **Owner（Mac）：** 先執行一次 `just install-outbox-pull`。之後 `outbox-pull duck-king` 會把 `~/outbox/duck-king/` 複製到 `~/Desktop/duck-king-playtest`；第二個參數可以指定別的資料夾。
+- `<name>` 只能用英文字母、數字、`_`、`-`，以及不在開頭的 `.`：rsync 會把來源路徑交給主機的 shell，其他字元一律拒絕。`scripts/test-outbox-pull.sh` 驗證這點。
 - 拉的是 outbox 的完整複本：outbox 裡已經沒有的檔案，Mac 上的那份也會刪掉。只有空的、新的，或之前由 `outbox-pull` 建立的資料夾（裡面有 `.outbox-pull`）才會寫入，其他資料夾一律拒絕，以免刪到別的東西。所以已經有內容的舊資料夾（例如手動複製過的 `~/Desktop/duck-king-playtest`），第一次要先清空。
 - 主機預設是 `agent@modern-caffeine`，可用 `OUTBOX_HOST` 改。金鑰由 ssh 自己的設定決定，所以 Owner 的 `~/.ssh/config` 要指定以 `agent` 連線時用哪把金鑰。用 `Match`，不改以其他帳號連這台主機時的設定：
 

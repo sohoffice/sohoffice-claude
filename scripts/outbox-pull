@@ -8,8 +8,12 @@
 # from the host, so that host never needs to reach this Mac.
 set -euo pipefail
 
-name=${1:?usage: outbox-pull <name> [destination]}
-case $name in */* | .* | '') echo "outbox-pull: invalid name: $name" >&2; exit 2 ;; esac
+name=${1-}
+# rsync passes the source path through the host's shell, so a name holds only shell-safe characters.
+if ! [[ $name =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]*$ ]]; then
+  echo "outbox-pull: invalid name: $name (letters, digits, '_', '-' and non-leading '.' only)" >&2
+  exit 2
+fi
 host=${OUTBOX_HOST:-agent@modern-caffeine}
 dest=${2:-$HOME/Desktop/$name-playtest}
 
