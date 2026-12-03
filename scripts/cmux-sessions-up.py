@@ -70,7 +70,8 @@ def claude_args(project, spec):
     if spec.get("effort"):
         args += ["--effort", spec["effort"]]
     if spec.get("remoteControl"):
-        args += ["--remote-control", name]
+        # One argument: cmux records "--remote-control <name>" without the name, so restores lose it.
+        args += [f"--remote-control={name}"]
     return args + ["--permission-mode", "auto"]
 
 
