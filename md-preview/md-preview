@@ -5,14 +5,17 @@ It serves three fixed roots, each a top-level folder of its tree:
 
   http://127.0.0.1:8721/workspaces/<path>   ~/workspaces/<path>
   http://127.0.0.1:8721/checkouts/<path>    ~/checkouts/<path>
-  http://127.0.0.1:8721/scratchpad/<path>   /private/tmp/claude-<uid>/<path>  (Claude's scratchpads)
+  http://127.0.0.1:8721/scratchpad/<path>   /private/tmp/claude-<uid>/<path> on macOS, /tmp/claude-<uid>/<path>
+                                            elsewhere  (Claude's scratchpads)
 
   md-preview url <path>   print the explorer URL of a file or folder; fails for one it cannot show
-  md-preview serve        run the server in the foreground (launchd keeps it running: local.md-preview)
+  md-preview serve        run the server in the foreground (the service local.md-preview keeps it running)
 
 Markdown renders like GitHub; images and SVG are shown; other text is shown as code.
 Dot folders are shown, except .git; dot files are neither listed nor served.
-The server binds 127.0.0.1 only and answers only the Hosts 127.0.0.1:8721 and localhost:8721.
+The server binds 127.0.0.1 only and answers only the Hosts 127.0.0.1 and localhost, on any port, so an SSH port
+forward to another local port works too. MD_PREVIEW_URL (e.g. http://127.0.0.1:18721) sets the base `url` prints,
+for a machine whose explorer the Owner reaches through such a forward.
 """
 import json, mimetypes, os, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -20,13 +23,14 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 PORT = int(os.environ.get("MD_PREVIEW_PORT", "8721"))
-BASE = f"http://127.0.0.1:{PORT}"
+BASE = os.environ.get("MD_PREVIEW_URL", f"http://127.0.0.1:{PORT}").rstrip("/")
 ROOTS = {
     "workspaces": Path.home() / "workspaces",
     "checkouts": Path.home() / "checkouts",
-    "scratchpad": Path(f"/private/tmp/claude-{os.getuid()}"),
+    # Claude Code's scratchpads: /tmp is a link to /private/tmp on macOS, and paths are given resolved.
+    "scratchpad": Path(f"{'/private/tmp' if sys.platform == 'darwin' else '/tmp'}/claude-{os.getuid()}"),
 }
-HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
+HOSTS = {"127.0.0.1", "localhost"}
 HIDDEN_DIRS = {".git"}
 MARKDOWN = {".md", ".markdown"}
 IMAGES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico"}
@@ -138,7 +142,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        if self.headers.get("Host", "") not in HOSTS:
+        host, _, port = self.headers.get("Host", "").partition(":")
+        if host not in HOSTS or not (port == "" or port.isdigit()):
             return self.send(403, b"forbidden", "text/plain")
         url = urlsplit(self.path)
         path = unquote(url.path)

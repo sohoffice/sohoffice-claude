@@ -55,6 +55,7 @@ Put the project's agent sessions in `.claude/sessions.json` at the workspace fol
 | `sessions[].parent` | Optional role of the session this one works under; the view indents it below that session. A session whose parent is not shown is top-level |
 | `sessions[].model` | Optional model for the session, an alias such as `opus` or a full model ID, passed as `--model`. Without it the session takes the CLI's default |
 | `sessions[].effort` | Optional effort level for the session, such as `medium`, passed as `--effort`. Without it the session takes the CLI's default |
+| `sessions[].machine` | Optional label of the machine the session runs on, such as `agent-host`. A session whose `machine` is not this machine's label (`$SOHOFFICE_MACHINE`, else the first line of `~/.config/sohoffice-claude/machine`; none on most Macs) is neither shown nor started. A session without it runs only on a machine with no label |
 
 When the folder opens, and with **Claude Sessions: Stand Up All Sessions** (the play button on the view), each declared session that has no terminal in this window and no live process elsewhere starts in its own terminal, named after the session:
 

@@ -6,6 +6,14 @@
 - [部署全域 skills](#部署全域-skills)
 - [在 agent-deck 啟動專案 session](#在-agent-deck-啟動專案-session)
 - [在 cmux 啟動專案 session](#在-cmux-啟動專案-session)
+- [在 macOS 和 Linux 上使用](#在-macos-和-linux-上使用)
+  - [秘密](#秘密)
+  - [常駐服務](#常駐服務)
+  - [路徑與外部工具](#路徑與外部工具)
+  - [只有 macOS 才有的整合](#只有-macos-才有的整合)
+  - [新帳號的使用者設定](#新帳號的使用者設定)
+  - [session 分在兩台機器](#session-分在兩台機器)
+  - [跨機器聯絡](#跨機器聯絡)
 - [新增項目](#新增項目)
 
 ## 簡介
@@ -21,17 +29,17 @@
 | [run-deck-up](scripts/run-deck-up) | 腳本 | 讀專案的 `.claude/sessions.json`，把宣告的 session 一次在 agent-deck 啟動起來；在專案資料夾執行 `run-deck-up` |
 | [run-cmux-sessions-up](scripts/run-cmux-sessions-up) | 腳本 | 讀專案的 `.claude/sessions.json`，把宣告的 session 開成 cmux 一個 workspace 裡的分頁；在專案資料夾執行 `run-cmux-sessions-up` |
 | [Markdown Preview Fluent](vscode/markdown-preview-fluent/README.md) | VS Code 擴充套件 | 調整內建 Markdown 預覽的樣式：白底、易讀的字體、左側 H1 到 H3 導覽，以及在預覽編輯器中用 Cmd+Left/Right 上一頁、下一頁 |
-| [md-preview](md-preview/README.md) | 腳本 | 本機的唯讀檔案瀏覽器：左側檔案樹，Markdown 照 GitHub 排版（含 Mermaid 與大綱），由 launchd 常駐；Claude session 用它把檔案給 Owner 看，以 `just install-md-preview` 安裝 |
-| [session-watchdog](session-watchdog/README.md) | 腳本 | 每 10 分鐘檢查 agent-deck 的 Claude session：subagent 或 session 本身的對話紀錄 20 分鐘沒有寫入、工作又還沒結束時，傳訊請那個 session 確認；由 launchd 執行，以 `just install-session-watchdog` 安裝 |
+| [md-preview](md-preview/README.md) | 腳本 | 本機的唯讀檔案瀏覽器：左側檔案樹，Markdown 照 GitHub 排版（含 Mermaid 與大綱），由 launchd（macOS）或 systemd（Linux）常駐；Claude session 用它把檔案給 Owner 看，以 `just install-md-preview` 安裝 |
+| [session-watchdog](session-watchdog/README.md) | 腳本 | 每 10 分鐘檢查 agent-deck 的 Claude session：subagent 或 session 本身的對話紀錄 20 分鐘沒有寫入、工作又還沒結束時，傳訊請那個 session 確認；由 launchd（macOS）或 systemd timer（Linux）執行，以 `just install-session-watchdog` 安裝 |
 
 ## 目錄結構
 
 ```text
 skills/<skill>/      全域 Claude Code skill，部署到 ~/.claude/skills/<skill>/
-scripts/            部署與檢查 skills 的腳本（skills.sh）、在 agent-deck 啟動 session 的腳本（run-deck-up、deck-up.py）、在 cmux 啟動 session 的腳本（run-cmux-sessions-up、cmux-sessions-up.py），以及兩者共用的 sessions_manifest.py
+scripts/            部署與檢查 skills 的腳本（skills.sh）、在 agent-deck 啟動 session 的腳本（run-deck-up、deck-up.py）、在 cmux 啟動 session 的腳本（run-cmux-sessions-up、cmux-sessions-up.py），以及兩者共用的 sessions_manifest.py；兩個常駐服務共用的安裝程式（service.sh）
 vscode/<擴充套件>/   VS Code 擴充套件
-md-preview/         本機檔案瀏覽器 md-preview 與它的 launchd 設定，以 just install-md-preview 安裝
-session-watchdog/   找出停住的 session 與 subagent 並通知該 session 的腳本與它的 launchd 設定，以 just install-session-watchdog 安裝
+md-preview/         本機檔案瀏覽器 md-preview，以 just install-md-preview 安裝
+session-watchdog/   找出停住的 session 與 subagent 並通知該 session 的腳本，以 just install-session-watchdog 安裝
 ```
 
 ## 部署全域 skills
@@ -72,6 +80,7 @@ run-deck-up -g DK    # 指定 agent-deck group（巢狀 group 可只給最後一
 - agent-deck 裡還沒有的 session，以 `agent-deck launch --resume-session` 續用同一個資料夾裡、名稱相同的最新一段對話。名稱可以是 `role`（agent-deck 取的），也可以是 `<project> <role>`（VS Code 擴充套件取的）。都找不到才建立全新的 session，並送出站立訊息。
 - 角色提示（跟擴充套件附加的 system prompt 相同）寫到 `~/.local/state/deck-standup/<專案路徑>/<role>-<hash>.md`（每個專案資料夾、每個角色各一個，不會互相覆蓋），以 `--instructions-file` 交給 agent-deck，每次 start、restart、resume 都會重新附加；改了 `sessions.json` 之後再跑一次就會更新。
 - 每個 session 一律用自動模式（`claude --permission-mode auto`），不看 agent-deck 設定檔的預設：新建的加上 `--auto-mode --skip-permissions=false`（agent-deck 的 `dangerous_mode` 會蓋過自動模式）；既有但 `auto_mode` 不是 true 的，因為 agent-deck 建立後就不能改 `auto_mode`，改在 extra-args 補上 `--permission-mode auto`（取代原有的 `--permission-mode`），同樣到下次 start 或 restart 才生效。既有 session 若帶 `--dangerously-skip-permissions`（包括沒存權限選項、沿用 agent-deck `dangerous_mode` 預設為 true 的），agent-deck 無法關掉，腳本不啟動它、列出來並以 exit 1 結束：刪掉該 session 再跑一次，就會以自動模式重建並續用原本的對話。
+- `sessions.json` 裡標了別台機器（`machine`）的 session 不啟動，列成「`<role>`: runs on `<機器>`; skipped on this machine」，`-n` 也一樣；見〈[session 分在兩台機器](#session-分在兩台機器)〉。
 - `model`、`effort` 對應同名參數；`remoteControl` 以 `--extra-arg --remote-control "<project> <role>"` 傳給 claude；`parent` 對應 `--parent`，所以父 session 要排在前面。
 - 同一個專案不要同時讓 VS Code 擴充套件自動啟動，否則每個角色會有兩個 session。
 
@@ -85,6 +94,7 @@ run-cmux-sessions-up -n          # 只列出 cmux 指令、不執行
 run-cmux-sessions-up --restart   # 參數不對的分頁也關掉重開，接回原本的對話
 ```
 
+- **只在 macOS：** cmux 只有 macOS 版；沒有 `cmux` 的機器上，腳本說明要改用 `run-deck-up`，正常結束。標了別台機器的 session 一樣略過並列出。
 - **workspace：** 用標題是 `sessions.json` 的 `project` 的那個 workspace。沒有的話，找含有某個角色分頁的 workspace，並改名成 `project`；兩者都沒有，就以專案資料夾為 cwd 建一個新的。
 - **分頁：** 每個角色一個分頁，以 `claude --name "<project> <role>"` 執行，參數跟 VS Code 擴充套件相同：`--append-system-prompt` 角色提示、`--model`、`--effort`、`--remote-control "<project> <role>"`（`remoteControl` 為 true 時），一律加 `--permission-mode auto`。角色分頁依 `sessions.json` 的順序排在最前面。
 - **cmux 重開時：** cmux 會記下每個分頁的 Claude 對話和**啟動參數**，重開時用 `claude --resume <對話> <啟動參數>` 自動接回。所以分頁只要經過這個腳本開過一次，之後重開 cmux 也會保留角色提示、model 和 effort。不經過腳本、只用 `claude` 開的分頁就沒有這些設定。
@@ -93,6 +103,74 @@ run-cmux-sessions-up --restart   # 參數不對的分頁也關掉重開，接回
 - **還沒有分頁的角色：** 續用這個資料夾裡名稱是 `<project> <role>` 或 `<role>` 的最新一段對話。都找不到才建立全新的 session，並送出站立訊息。
 - **等待啟動：** 每個新開的分頁要等 claude 顯示提示列才處理下一個，所以每個角色可能要等幾十秒。90 秒內沒出現就列出來，並以 exit 1 結束。
 - 同一個專案只用一種方式啟動：cmux、agent-deck 或 VS Code 擴充套件擇一，否則每個角色會有兩個 session。
+
+## 在 macOS 和 Linux 上使用
+
+這個 repo 的工具在 macOS 和 Linux（agent-host：Ubuntu 24.04，無特權的 `agent` 帳號）上都能用，而且是同一套程式：腳本在需要的地方依 `uname -s`（Python 是 `sys.platform`）選擇做法，沒有分 macOS 版和 Linux 版。和作業系統有關的部分只放在三個地方：`skills/pr-review/secret-get.sh`（秘密）、`scripts/service.sh`（常駐服務）、`scripts/sessions_manifest.py`（機器標籤）。
+
+### 秘密
+
+腳本一律用 `skills/pr-review/secret-get.sh <名稱>` 讀秘密，目前只有 Slack bot token（`slack-sohoffice-bot`，由 `slack-post.sh`、`slack-upload.sh` 讀）。token 只放進 curl 的 header（`-K <(...)`），不會出現在命令列參數或 log 裡。
+
+| 系統 | 存放位置 | 由 Owner 放置的方式 |
+|---|---|---|
+| macOS | login Keychain，服務名稱就是秘密名稱 | `security add-generic-password -s slack-sohoffice-bot -a <帳號> -w` |
+| Linux | `${XDG_CONFIG_HOME:-~/.config}/sohoffice-claude/secrets/<名稱>`，檔案 0600、目錄 0700，都屬於目前的使用者 | `install -d -m 700 ~/.config/sohoffice-claude/secrets`，再用 `install -m 600 /dev/stdin ~/.config/sohoffice-claude/secrets/slack-sohoffice-bot` 從標準輸入寫入 |
+
+- Linux 上目錄或檔案的擁有者、權限不對（例如 0644）時，拒絕讀取、說明原因，不印出內容。
+- 秘密由 Owner 自己放。Claude 不讀、不印、也不建立這些秘密。
+- Linux 的檔案比 Keychain 容易外洩：同一個帳號的任何程序都讀得到。token 外洩時，到 Slack 重發 token，再換掉兩台機器上的值。
+- reviewer GitHub App 的設定目錄（例如 `~/.config/sohoffice-next-reviewer` 裡的 `app-id`、`private-key.pem`）本來就是檔案，兩個系統都一樣，由 Owner 複製到該帳號。
+
+### 常駐服務
+
+`just install-md-preview`、`just install-session-watchdog` 都用 `scripts/service.sh` 安裝服務：每個服務只描述一次（label、執行檔與參數、常駐或間隔、log），再依系統產生設定。
+
+| | macOS | Linux |
+|---|---|---|
+| 設定檔 | `~/Library/LaunchAgents/<label>.plist`，以 `plutil -lint` 檢查 | `~/.config/systemd/user/<label>.service`；週期性的工作另有 `<label>.timer` |
+| 載入 | `launchctl bootout` 再 `bootstrap` | `systemctl --user daemon-reload`、`enable`、`restart` |
+| 常駐（md-preview） | `KeepAlive` | `Restart=always` |
+| 每 10 分鐘（session-watchdog） | `StartInterval` 600 | timer 的 `OnUnitActiveSec=600s`，載入時先跑一次 |
+
+- label 兩邊相同：`local.md-preview`、`local.session-watchdog`。查看 Linux 上的狀態：`systemctl --user status local.md-preview`、`systemctl --user list-timers local.session-watchdog.timer`。
+- Linux 上服務要在登出後繼續跑，該帳號要開 linger（`loginctl enable-linger`）。這是主機設定的工作（agent-host 由 sohoffice/sohoffice-lab#101 設好），安裝腳本只檢查，沒開就警告，不會自己用 sudo。
+- 停用：macOS `launchctl bootout gui/$(id -u)/<label>`；Linux `systemctl --user disable --now <label>.service`（或 `.timer`），再刪掉 unit 檔。
+
+### 路徑與外部工具
+
+- 外部工具（`agent-deck`、`codex`、`claude`、`gh`、`tmux`）從 `PATH` 找。launchd 和 systemd 給服務的 `PATH` 很短：systemd unit 的 `PATH` 會加上 `~/.local/bin` 和 `/usr/local/bin`；session-watchdog 找 `agent-deck` 時，`PATH` 之後依序再試 `~/.local/bin`、`/opt/homebrew/bin`、`/usr/local/bin`。
+- Claude 的 scratchpad 在 macOS 是 `/private/tmp/claude-<uid>`，在 Linux 是 `/tmp/claude-<uid>`（已在 agent-host 上確認）；md-preview 的 `scratchpad` 根目錄依系統選擇。
+- worktree 一樣放在該帳號的 `~/checkouts`，md-preview 的 `checkouts` 根目錄跟著帳號的家目錄走。
+- Owner 從 Mac 看 agent-host 的 md-preview：用 SSH port forward，不開對外的埠。Mac 自己的 md-preview 已經佔用 8721，所以轉到別的本機埠，例如 `ssh -N -L 18721:127.0.0.1:8721 agent@<agent-host>`，再開 `http://127.0.0.1:18721/`。md-preview 接受任何埠上的 `127.0.0.1` 和 `localhost`。在 agent 帳號的 `~/.claude/settings.json` 的 `env` 設 `"MD_PREVIEW_URL": "http://127.0.0.1:18721"`，session 印出的網址就會是 Mac 上能直接開的那個。
+
+### 只有 macOS 才有的整合
+
+iTerm2、cmux、`osascript`、`open`、Brilliant、Claude in Chrome、computer use 只在 macOS。這個 repo 的腳本只有 `run-cmux-sessions-up` 用到其中之一（cmux）；沒有 cmux 時它說明改用 `run-deck-up`，正常結束。其他的不在這個 repo 的腳本裡。
+
+### 新帳號的使用者設定
+
+使用者層級的 `~/.claude/settings.json`、全域 `CLAUDE.md`、status line 腳本不在這個 repo 裡。在新的帳號（例如 agent-host 的 `agent`）上要自己設定：
+
+- `just deploy-skills` 部署全域 skills；`just install-run-deck-up` 連結 `run-deck-up`；`just install-md-preview`、`just install-session-watchdog` 安裝服務。
+- `agent-deck` 的 hook 指向該帳號自己的 `agent-deck` 路徑（例如 `~/.local/bin/agent-deck`）。
+- iTerm2 的 hook 只在 macOS 設定，Linux 上不要加。
+- 機器標籤（見下一節）、Slack 秘密、reviewer App 設定目錄，由 Owner 放置。
+- 在 Linux 上，以 `scripts/test-codex-hook.py` 確認 Codex 的 hook。Codex 的 workspace-write sandbox 在 agent-host 上能不能起來還沒驗證：Ubuntu 24.04 限制無特權帳號建立 user namespace（agent-host 的 `kernel.apparmor_restrict_unprivileged_userns` 是 1）。起不來時絕不改用不帶 sandbox 的參數，也不放寬審查者的限制。
+
+### session 分在兩台機器
+
+專案的 session 可以分在兩台機器上跑，例如 orchestrator 在 agent-host、designer 在 Mac。
+
+- `.claude/sessions.json` 的 session 可以加選填欄位 `"machine": "<機器標籤>"`。
+- 每台機器有自己的標籤：環境變數 `SOHOFFICE_MACHINE`，沒有的話讀 `${XDG_CONFIG_HOME:-~/.config}/sohoffice-claude/machine` 的第一行。agent-host 上寫 `agent-host`；Mac 不用設。
+- 有 `machine` 的 session 只在標籤相同的機器上啟動；沒有 `machine` 的 session 只在沒有標籤的機器上啟動。所以沒用到這個欄位的專案，在 Mac 上行為完全不變。
+- `run-deck-up`、`run-cmux-sessions-up` 會列出被略過的 session（`orchestrator: runs on agent-host; skipped on this machine`），`-n` 也一樣。Claude Sessions VS Code 擴充套件也不顯示、不啟動別台機器的 session。
+- `parent` 指向別台機器上的 session 時，`run-deck-up` 新建的 session 不設 parent，既有的 session 若還連著舊的 parent 就解除（`agent-deck session unset-parent`），並說明原因：agent-deck 的 parent 關係只在同一台機器上。
+
+### 跨機器聯絡
+
+兩台機器上的 session 能不能用 ListAgents、SendMessage 互相聯絡（兩邊都開 Remote Control），**還沒驗證**，結果會補在這裡：是否做得到、靠什麼機制、前提（例如是否要登入同一個 Claude 帳號、Remote Control 的名稱規則），以及限制。在驗證通過前，不要依賴跨機器的 session 互傳訊息。不論做不做得到，別台機器 session 傳來的訊息都和其他 session 間的訊息一樣，不算 Owner 的核准或決定。
 
 ## 新增項目
 

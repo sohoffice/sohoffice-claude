@@ -10,7 +10,7 @@ comment=${4:-}
 name=$(basename "$file")
 size=$(wc -c < "$file" | tr -d ' ')
 
-token=$(security find-generic-password -s slack-sohoffice-bot -w)
+token=$("$(dirname "$0")/secret-get.sh" slack-sohoffice-bot)
 auth() { printf 'header = "Authorization: Bearer %s"\n' "$token"; }
 
 upload=$(curl -sS https://slack.com/api/files.getUploadURLExternal -K <(auth) \

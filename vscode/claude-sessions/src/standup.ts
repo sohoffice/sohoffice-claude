@@ -14,6 +14,7 @@ import * as path from 'path';
 // The session name is "<project> <role>"; the system prompt and stand-up message come from the templates below.
 // "skill": "<name>" is accepted for a single skill.
 // "model" and "effort" are passed to claude as --model and --effort; without them the session takes the CLI's defaults.
+// "machine" names the machine the session runs on (see thisMachine); sessions of other machines are left out.
 export interface SessionSpec {
   role: string;
   skills: string[];
@@ -25,6 +26,7 @@ export interface SessionSpec {
 }
 
 interface RawSpec {
+  machine?: string;
   role?: string;
   skill?: string;
   skills?: string[];
@@ -46,13 +48,31 @@ export const STAND_UP =
   "Stand up: load your role's instructions as your system prompt says, confirm your role in one or two lines, " +
   'then wait for instructions. Do not start any work yet.';
 
+// This machine's label, as run-deck-up reads it: $SOHOFFICE_MACHINE, else the first line of
+// ${XDG_CONFIG_HOME:-~/.config}/sohoffice-claude/machine, else none.
+export function thisMachine(): string | undefined {
+  let label = (process.env.SOHOFFICE_MACHINE ?? '').trim();
+  if (!label) {
+    const config = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+    try {
+      label = (fs.readFileSync(path.join(config, 'sohoffice-claude', 'machine'), 'utf8').trim().split('\n')[0] ?? '').trim();
+    } catch {
+      label = '';
+    }
+  }
+  return label || undefined;
+}
+
 export function readManifest(folder: string): Manifest | undefined {
   const file = path.join(folder, MANIFEST_PATH);
   if (!fs.existsSync(file)) return undefined;
   const json = JSON.parse(fs.readFileSync(file, 'utf8')) as { project?: string; sessions?: RawSpec[] };
   const project = json.project || path.basename(folder);
   const sessions: SessionSpec[] = [];
+  const machine = thisMachine();
   for (const s of json.sessions ?? []) {
+    // A session of another machine is started there, not here: a session with no "machine" runs on a machine with no label.
+    if ((s?.machine || undefined) !== machine) continue;
     const skills = (s?.skills ?? (s?.skill ? [s.skill] : [])).filter(Boolean);
     // A session with no role or no skill cannot be named or told its role: skip it.
     if (!s?.role || !skills.length) continue;

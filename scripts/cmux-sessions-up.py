@@ -16,12 +16,13 @@ import argparse
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
 
-from sessions_manifest import STAND_UP, latest_conversation, read_manifest, role_prompt, title_of, transcripts
+from sessions_manifest import STAND_UP, by_machine, latest_conversation, read_manifest, role_prompt, this_machine, title_of, transcripts
 
 ENV = {**os.environ, "CMUX_QUIET": "1"}  # Silence the legacy-command notices.
 
@@ -92,10 +93,18 @@ def main():
     opts = ap.parse_args()
     sys.stdout.reconfigure(line_buffering=True)  # Keep stdout in order with the stderr lines.
 
+    if not shutil.which("cmux"):
+        # cmux is a macOS app; elsewhere there is nothing to stand up, so say so and leave it to run-deck-up.
+        print("cmux is not installed on this machine (it runs on macOS only); use run-deck-up instead")
+        return
     folder = Path(opts.project_dir).resolve()
     if not (folder / ".claude" / "sessions.json").is_file():
         sys.exit(f"no .claude/sessions.json in {folder}")
     project, specs = read_manifest(folder)
+    # Sessions the manifest places on another machine are listed, never started here.
+    specs, elsewhere = by_machine(specs, this_machine())
+    for role, machine in elsewhere.items():
+        print(f"{role}: runs on {machine}; skipped on this machine")
     tab_names = {f"{project} {s['role']}" for s in specs}
     history = {f.stem: f for f in transcripts(folder)}
 
