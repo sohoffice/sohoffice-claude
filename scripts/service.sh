@@ -14,7 +14,9 @@ service_install() {
   esac
 }
 
-_xml() { local s=${1//&/&amp;}; s=${s//</&lt;}; printf '%s' "${s//>/&gt;}"; }
+# The replacements are quoted: Bash 5.2's patsub_replacement would read a bare & in them as the matched text.
+# Bash 3.2 keeps those quotes literally inside "${...}", so each replacement is an assignment.
+_xml() { local s=${1//&/'&amp;'}; s=${s//</'&lt;'}; s=${s//>/'&gt;'}; printf '%s' "$s"; }
 
 _service_launchd() {
   local label=$1 description=$2 schedule=$3 log=$4 a

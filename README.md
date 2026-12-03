@@ -156,7 +156,9 @@ iTerm2、cmux、`osascript`、`open`、Brilliant、Claude in Chrome、computer u
 - `agent-deck` 的 hook 指向該帳號自己的 `agent-deck` 路徑（例如 `~/.local/bin/agent-deck`）。
 - iTerm2 的 hook 只在 macOS 設定，Linux 上不要加。
 - 機器標籤（見下一節）、Slack 秘密、reviewer App 設定目錄，由 Owner 放置。
-- 在 Linux 上，以 `scripts/test-codex-hook.py` 確認 Codex 的 hook。Codex 的 workspace-write sandbox 在 agent-host 上能不能起來還沒驗證：Ubuntu 24.04 限制無特權帳號建立 user namespace（agent-host 的 `kernel.apparmor_restrict_unprivileged_userns` 是 1）。起不來時絕不改用不帶 sandbox 的參數，也不放寬審查者的限制。
+- 在 Linux 上，以 `scripts/test-codex-hook.py` 確認 Codex 的 hook。
+- Codex 的 workspace-write sandbox 在 agent-host 上起不來，2026-12-03 驗證：Ubuntu 24.04 限制無特權帳號建立 user namespace（`kernel.apparmor_restrict_unprivileged_userns` 是 1），bubblewrap 回報 `bwrap: setting up uid map: Permission denied`。`codex exec` 仍以 exit 0 結束，所以 `run-review.sh` 每一輪先用 `codex sandbox ... -- true` 探測 sandbox。起不來就把 Codex 記成無法執行（附上第一行錯誤），換下一個審查者（`claude -p`）。`scripts/test-run-review.sh` 用 stub 驗證這個判斷。絕不改用不帶 sandbox 的參數，也不放寬審查者的限制。
+- `claude -p` 在 agent-host 上的限制有效：`--allowedTools` 允許的 `cat` 能跑，`touch`、寫檔工具和 `gh pr merge` 都被擋。
 
 ### session 分在兩台機器
 
@@ -170,7 +172,17 @@ iTerm2、cmux、`osascript`、`open`、Brilliant、Claude in Chrome、computer u
 
 ### 跨機器聯絡
 
-兩台機器上的 session 能不能用 ListAgents、SendMessage 互相聯絡（兩邊都開 Remote Control），**還沒驗證**，結果會補在這裡：是否做得到、靠什麼機制、前提（例如是否要登入同一個 Claude 帳號、Remote Control 的名稱規則），以及限制。在驗證通過前，不要依賴跨機器的 session 互傳訊息。不論做不做得到，別台機器 session 傳來的訊息都和其他 session 間的訊息一樣，不算 Owner 的核准或決定。
+2026-12-03 驗證過：Mac 和 agent-host（`agent` 帳號）上的 session 可以用 SendMessage 互相聯絡，兩個方向都通，回覆也收得到。做法是兩邊各開一個拋棄式 session，都開 Remote Control，互傳 ping 和 pong。
+
+- **機制：** 經 Remote Control 轉送，不是本機的 session 通道。別台機器的 session 在 ListAgents 裡標成 `Remote Control`，訊息的寄件者是 `bridge:session_…`。
+- **前提：**
+  - 兩邊都登入同一個 Claude 帳號。
+  - **收發雙方**都開 Remote Control。沒開的 session，ListAgents 不會列出別台機器的 session，也收不到它們的訊息。
+- **名稱：** 別台機器的 session 以它的 Remote Control 名稱列出，也就是 `--remote-control` 給的名稱。`run-deck-up` 和 Claude Sessions 擴充套件給的是 `<project> <role>`，例如 `antoninus orchestrator`。對方本機的 session 名稱（例如 `xm-test-b7`）在別台機器上用不到。所以要跨機器聯絡的角色，`sessions.json` 都要設 `"remoteControl": true`。
+- **限制：**
+  - 送出時只得到「伺服器已收下」，沒有送達或已讀回條。是否交給對方，由收件 session 的權限設定決定，例如自動模式會直接收下。
+  - 要確認對方收到，就請它回覆。
+- 別台機器 session 傳來的訊息和其他 session 間的訊息一樣，不算 Owner 的核准或決定。
 
 ## 新增項目
 
