@@ -19,7 +19,7 @@
 | [全域 skills](skills/) | Claude Code skills | 所有專案共用的 skills（checkout、commit-pr、harness、pr-review、requirement-design、task-execution、task-planning、testing-document），以 `just deploy-skills` 部署到 `~/.claude/skills/` |
 | [Claude Sessions](vscode/claude-sessions/README.md) | VS Code 擴充套件 | 在側邊欄列出目前專案所有 Claude Code session 與狀態（busy、需要回應、idle、未執行），點一下就切到該 session 的終端機 |
 | [run-deck-up](scripts/run-deck-up) | 腳本 | 讀專案的 `.claude/sessions.json`，把宣告的 session 一次在 agent-deck 啟動起來；在專案資料夾執行 `run-deck-up` |
-| [run-cmux-sessions-up](scripts/run-cmux-sessions-up) | 腳本 | 讀專案的 `.claude/sessions.json`，把宣告的 session 開成 cmux 一個 workspace 裡的分頁；在專案資料夾執行 `run-cmux-sessions-up` |
+| [run-cmux-up](scripts/run-cmux-up) | 腳本 | 讀專案的 `.claude/sessions.json`，把宣告的 session 開成 cmux 一個 workspace 裡的分頁；在專案資料夾執行 `run-cmux-up` |
 | [Markdown Preview Fluent](vscode/markdown-preview-fluent/README.md) | VS Code 擴充套件 | 調整內建 Markdown 預覽的樣式：白底、易讀的字體、左側 H1 到 H3 導覽，以及在預覽編輯器中用 Cmd+Left/Right 上一頁、下一頁 |
 | [md-preview](md-preview/README.md) | 腳本 | 本機的唯讀檔案瀏覽器：左側檔案樹，Markdown 照 GitHub 排版（含 Mermaid 與大綱），由 launchd 常駐；Claude session 用它把檔案給 Owner 看，以 `just install-md-preview` 安裝 |
 | [session-watchdog](session-watchdog/README.md) | 腳本 | 每 10 分鐘檢查 agent-deck 的 Claude session：subagent 或 session 本身的對話紀錄 20 分鐘沒有寫入、工作又還沒結束時，傳訊請那個 session 確認；由 launchd 執行，以 `just install-session-watchdog` 安裝 |
@@ -28,7 +28,7 @@
 
 ```text
 skills/<skill>/      全域 Claude Code skill，部署到 ~/.claude/skills/<skill>/
-scripts/            部署與檢查 skills 的腳本（skills.sh）、在 agent-deck 啟動 session 的腳本（run-deck-up、deck-up.py）、在 cmux 啟動 session 的腳本（run-cmux-sessions-up、cmux-sessions-up.py），以及兩者共用的 sessions_manifest.py
+scripts/            部署與檢查 skills 的腳本（skills.sh）、在 agent-deck 啟動 session 的腳本（run-deck-up、deck-up.py）、在 cmux 啟動 session 的腳本（run-cmux-up、cmux-up.py），以及兩者共用的 sessions_manifest.py
 vscode/<擴充套件>/   VS Code 擴充套件
 md-preview/         本機檔案瀏覽器 md-preview 與它的 launchd 設定，以 just install-md-preview 安裝
 session-watchdog/   找出停住的 session 與 subagent 並通知該 session 的腳本與它的 launchd 設定，以 just install-session-watchdog 安裝
@@ -77,12 +77,12 @@ run-deck-up -g DK    # 指定 agent-deck group（巢狀 group 可只給最後一
 
 ## 在 cmux 啟動專案 session
 
-在 cmux 裡，一個專案是一個 workspace，每個互動角色是其中一個分頁。先執行一次 `just install-run-cmux-sessions-up`，把 `run-cmux-sessions-up` 連結到 `~/.local/bin`。之後在專案資料夾（或它底下任何子資料夾）執行：
+在 cmux 裡，一個專案是一個 workspace，每個互動角色是其中一個分頁。先執行一次 `just install-run-cmux-up`，把 `run-cmux-up` 連結到 `~/.local/bin`。之後在專案資料夾（或它底下任何子資料夾）執行：
 
 ```sh
-run-cmux-sessions-up             # 往上找最近的 .claude/sessions.json
-run-cmux-sessions-up -n          # 只列出 cmux 指令、不執行
-run-cmux-sessions-up --restart   # 參數不對的分頁也關掉重開，接回原本的對話
+run-cmux-up             # 往上找最近的 .claude/sessions.json
+run-cmux-up -n          # 只列出 cmux 指令、不執行
+run-cmux-up --restart   # 參數不對的分頁也關掉重開，接回原本的對話
 ```
 
 - **workspace：** 用標題是 `sessions.json` 的 `project` 的那個 workspace。沒有的話，找含有某個角色分頁的 workspace，並改名成 `project`；兩者都沒有，就以專案資料夾為 cwd 建一個新的。

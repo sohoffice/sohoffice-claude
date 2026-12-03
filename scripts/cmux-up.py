@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Stand up a project's agent sessions, declared in <project>/.claude/sessions.json, as tabs of one cmux workspace.
 
-Usage: cmux-sessions-up.py (or run-cmux-sessions-up, which finds PROJECT_DIR from the current directory)
+Usage: cmux-up.py (or run-cmux-up, which finds PROJECT_DIR from the current directory)
        [--restart] [--dry-run] [PROJECT_DIR]
 
 The workspace is the one titled with the manifest's "project"; else the one holding a role's tab, which is renamed to

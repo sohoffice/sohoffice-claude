@@ -1,4 +1,4 @@
-"""What run-deck-up and run-cmux-sessions-up share: a project's .claude/sessions.json, its role prompts, and the
+"""What run-deck-up and run-cmux-up share: a project's .claude/sessions.json, its role prompts, and the
 Claude conversations a role can resume."""
 import json
 import re

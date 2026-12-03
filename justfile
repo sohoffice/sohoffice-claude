@@ -19,12 +19,12 @@ install-run-deck-up:
     @mkdir -p ~/.local/bin && ln -sf "{{justfile_directory()}}/scripts/run-deck-up" ~/.local/bin/run-deck-up && echo "linked ~/.local/bin/run-deck-up"
 
 # Stand up the sessions a project declares in .claude/sessions.json as tabs of its cmux workspace (pass "--restart" to reopen tabs started with other arguments)
-run-cmux-sessions-up project=invocation_directory() restart="":
-    @scripts/cmux-sessions-up.py {{restart}} {{quote(project)}}
+run-cmux-up project=invocation_directory() restart="":
+    @scripts/cmux-up.py {{restart}} {{quote(project)}}
 
-# Link scripts/run-cmux-sessions-up into ~/.local/bin, so `run-cmux-sessions-up` in any project folder stands up its sessions in cmux
-install-run-cmux-sessions-up:
-    @mkdir -p ~/.local/bin && ln -sf "{{justfile_directory()}}/scripts/run-cmux-sessions-up" ~/.local/bin/run-cmux-sessions-up && echo "linked ~/.local/bin/run-cmux-sessions-up"
+# Link scripts/run-cmux-up into ~/.local/bin, so `run-cmux-up` in any project folder stands up its sessions in cmux
+install-run-cmux-up:
+    @mkdir -p ~/.local/bin && ln -sf "{{justfile_directory()}}/scripts/run-cmux-up" ~/.local/bin/run-cmux-up && echo "linked ~/.local/bin/run-cmux-up"
 
 # Copy md-preview to ~/.claude/md-preview and (re)start its launchd agent, local.md-preview
 install-md-preview:
