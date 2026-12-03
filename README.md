@@ -157,7 +157,7 @@ iTerm2、cmux、`osascript`、`open`、Brilliant、Claude in Chrome、computer u
 - iTerm2 的 hook 只在 macOS 設定，Linux 上不要加。
 - 機器標籤（見下一節）、Slack 秘密、reviewer App 設定目錄，由 Owner 放置。
 - 在 Linux 上，以 `scripts/test-codex-hook.py` 確認 Codex 的 hook。
-- Codex 的 workspace-write sandbox 在 agent-host 上起不來，2026-12-03 驗證：Ubuntu 24.04 限制無特權帳號建立 user namespace（`kernel.apparmor_restrict_unprivileged_userns` 是 1），bubblewrap 回報 `bwrap: setting up uid map: Permission denied`。`codex exec` 仍以 exit 0 結束，所以 `run-review.sh` 看到 Codex log 裡有 `bwrap:` 開頭的行，就把 Codex 記成無法執行，換下一個審查者（`claude -p`）。絕不改用不帶 sandbox 的參數，也不放寬審查者的限制。
+- Codex 的 workspace-write sandbox 在 agent-host 上起不來，2026-12-03 驗證：Ubuntu 24.04 限制無特權帳號建立 user namespace（`kernel.apparmor_restrict_unprivileged_userns` 是 1），bubblewrap 回報 `bwrap: setting up uid map: Permission denied`。`codex exec` 仍以 exit 0 結束，所以 `run-review.sh` 每一輪先用 `codex sandbox ... -- true` 探測 sandbox。起不來就把 Codex 記成無法執行（附上第一行錯誤），換下一個審查者（`claude -p`）。`scripts/test-run-review.sh` 用 stub 驗證這個判斷。絕不改用不帶 sandbox 的參數，也不放寬審查者的限制。
 - `claude -p` 在 agent-host 上的限制有效：`--allowedTools` 允許的 `cat` 能跑，`touch`、寫檔工具和 `gh pr merge` 都被擋。
 
 ### session 分在兩台機器

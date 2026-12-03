@@ -41,13 +41,20 @@ run_agy() {
   agy --model "$1-$2" --output-format text --settings "$agy_settings" -p="$(cat "$prompt")" > "$out" 2> "$logs.agy.log"
 }
 
-# The line that says a reviewer cannot run the round: a usage limit, not signed in, or, for Codex, a sandbox that
-# cannot start, as on Linux where unprivileged user namespaces are restricted: bwrap's own error lines, which Codex
-# reports and still exits 0. Never run Codex without its sandbox instead. Codex logs the review too, so only those
-# lines count; Claude and agy are checked only when they fail or print nothing.
+# Codex cannot run the round when its sandbox cannot start, as on Linux where unprivileged user namespaces are
+# restricted: codex exec would still exit 0, with a review made of failed commands. Probe it with the run's sandbox
+# settings first, and print the first error line. Never run Codex without its sandbox instead.
+codex_sandbox_fails() {
+  local err
+  err=$(codex sandbox -c sandbox_workspace_write.network_access=true -- true 2>&1) && return 1
+  printf 'sandbox cannot start: %s\n' "${err%%$'\n'*}"
+}
+
+# The line that says a reviewer cannot run the round: a usage limit, or not signed in. Codex logs the review too,
+# so only its own ERROR lines count; Claude and agy are checked only when they fail or print nothing.
 unavailable() {
   case $1 in
-    codex) grep -m1 -E '^ERROR: .*(usage limit|log ?in|sign(ed)? in)|^bwrap: ' "$logs.codex.log" ;;
+    codex) grep -m1 -E '^ERROR: .*(usage limit|log ?in|sign(ed)? in)' "$logs.codex.log" ;;
     claude) grep -h -m1 -i -E 'usage limit|limit reached|hit your limit|/login|not logged in|invalid api key' "$out" "$logs.claude.log" ;;
     agy) grep -h -m1 -i -E 'exhausted your quota|quota|sign in|log ?in|unauthenticated' "$out" "$logs.agy.log" ;;
   esac
@@ -64,6 +71,7 @@ for ((i = 0; i < count; i++)); do
     level=$(jq -r ".reviewers[$i].efforts[-1]" "$config")
   fi
   if ! command -v "$tool" > /dev/null; then reasons+=("$tool: not installed"); continue; fi
+  if [[ $tool == codex ]] && line=$(codex_sandbox_fails); then reasons+=("codex: $line"); continue; fi
   rm -f "$out"
   "run_$tool" "$model" "$level"; rc=$?
   if [[ $tool == codex || $rc -ne 0 || ! -s $out ]] && line=$(unavailable "$tool"); then
