@@ -88,9 +88,9 @@ run-cmux-sessions-up --restart   # 參數不對的分頁也關掉重開，接回
 - **workspace：** 用標題是 `sessions.json` 的 `project` 的那個 workspace。沒有的話，找含有某個角色分頁的 workspace，並改名成 `project`；兩者都沒有，就以專案資料夾為 cwd 建一個新的。
 - **分頁：** 每個角色一個分頁，以 `claude --name "<project> <role>"` 執行，參數跟 VS Code 擴充套件相同：`--append-system-prompt` 角色提示、`--model`、`--effort`、`--remote-control "<project> <role>"`（`remoteControl` 為 true 時），一律加 `--permission-mode auto`。角色分頁依 `sessions.json` 的順序排在最前面。
 - **cmux 重開時：** cmux 會記下每個分頁的 Claude 對話和**啟動參數**，重開時用 `claude --resume <對話> <啟動參數>` 自動接回。所以分頁只要經過這個腳本開過一次，之後重開 cmux 也會保留角色提示、model 和 effort。不經過腳本、只用 `claude` 開的分頁就沒有這些設定。
-- **已經在跑的分頁：** 啟動參數和 `sessions.json` 相符就不動。不相符時列出來，最後以 exit 1 結束；加 `--restart` 會強制關掉它，用同一段對話重開，正在進行的工作會被中斷。執行腳本的那個分頁不會被關，要從別的分頁再跑一次。
+- **已經在跑的分頁：** 啟動參數和 `sessions.json` 相符就不動。不相符時列出來，最後以 exit 1 結束；加 `--restart` 會強制關掉它，用同一段對話重開，正在進行的工作會被中斷。執行腳本的那個分頁不論 claude 是否在跑，都不會被關，要從別的分頁再跑一次。
 - **claude 已結束的分頁：** 關掉後重開，接回同一段對話。
-- **還沒有分頁的角色：** 續用這個資料夾裡名稱是 `<project> <role>` 或 `role` 的最新一段對話。都找不到才建立全新的 session，並送出站立訊息。
+- **還沒有分頁的角色：** 續用這個資料夾裡名稱是 `<project> <role>` 或 `<role>` 的最新一段對話。都找不到才建立全新的 session，並送出站立訊息。
 - **等待啟動：** 每個新開的分頁要等 claude 顯示提示列才處理下一個，所以每個角色可能要等幾十秒。90 秒內沒出現就列出來，並以 exit 1 結束。
 - 同一個專案只用一種方式啟動：cmux、agent-deck 或 VS Code 擴充套件擇一，否則每個角色會有兩個 session。
 

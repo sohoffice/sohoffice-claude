@@ -119,19 +119,25 @@ def main():
     width = max((len(s["role"]) for s in specs), default=0) + 1
     order = []  # The role tabs, in the manifest's order.
 
+    # Each terminal tab once: what cmux recorded for it, and the title of that conversation.
+    tabs = []
+    for s in (ws or {}).get("surfaces", []):
+        if s.get("type") == "terminal":
+            sid, args = restore_record(ws["ref"], s)
+            tabs.append({"surface": s, "sid": sid, "launched": args,
+                         "conversation": title_of(history[sid]) if sid in history else None})
+
     for spec in specs:
         role = spec["role"]
         tag = f"{role}:".ljust(width)
         names = {f"{project} {role}", role}
         wanted = claude_args(project, spec)
 
-        # The role's tab: titled with its name, or recorded by cmux on one of the role's conversations.
-        tab, session, launched = None, None, None
-        for s in (ws or {}).get("surfaces", []):
-            sid, args = restore_record(ws["ref"], s) if s.get("type") == "terminal" else (None, None)
-            if s.get("title") in names or (sid in history and title_of(history[sid]) in names):
-                tab, session, launched = s, sid, args
-                break
+        # The role's tab: titled with its full name, or recorded by cmux on one of the role's conversations.
+        # A tab titled with the bare role alone may run anything, so it never counts.
+        found = next((t for t in tabs if t["surface"].get("title") == f"{project} {role}"
+                      or t["conversation"] in names), None)
+        tab, session, launched = (found["surface"], found["sid"], found["launched"]) if found else (None, None, None)
 
         if tab:
             running = claude_running(tab)
@@ -139,9 +145,9 @@ def main():
                 print(f"{tag} already running ({tab['ref']})")
                 order.append(tab["ref"])
                 continue
-            if running and tab.get("here"):
-                print(f"{tag} runs with other arguments in this tab ({tab['ref']}); run again from another tab "
-                      "to restart it", file=sys.stderr)
+            if tab.get("here"):  # Closing the tab the script runs in would stop the script.
+                print(f"{tag} needs reopening, but this script runs in its tab ({tab['ref']}); run again from "
+                      "another tab", file=sys.stderr)
                 order.append(tab["ref"])
                 failed = True
                 continue
