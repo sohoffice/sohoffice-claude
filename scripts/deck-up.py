@@ -22,46 +22,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-STAND_UP = ("Stand up: load your role's instructions as your system prompt says, confirm your role in one or two "
-            "lines, then wait for instructions. Do not start any work yet.")
-
-
-def read_manifest(folder: Path):
-    data = json.loads((folder / ".claude" / "sessions.json").read_text())
-    project = data.get("project") or folder.name
-    sessions = []
-    for s in data.get("sessions") or []:
-        skills = [k for k in (s.get("skills") or ([s["skill"]] if s.get("skill") else [])) if k]
-        # A session with no role or no skill cannot be named or told its role: skip it, as the extension does.
-        if s.get("role") and skills:
-            sessions.append({**s, "skills": skills})
-    return project, sessions
-
-
-def role_prompt(project, spec):
-    first, *rest = spec["skills"]
-    description = f", {spec['description']}" if spec.get("description") else ""
-    return (f"You are the {spec['role']} of the {project} project{description}. "
-            "At session start, and whenever their content is no longer in your context (for example after a "
-            f"compaction), follow the project CLAUDE.md and invoke the {first} skill, which defines your role"
-            + "".join(f", and the {s} skill" for s in rest) + ".\n")
-
-
-TITLE = re.compile(rb'"type":"custom-title".*?"customTitle":"((?:[^"\\]|\\.)*)"')
-
-
-def latest_conversation(folder: Path, names):
-    """The newest Claude conversation in the folder whose latest title (--name or /rename) is one of the names."""
-    transcripts = Path.home() / ".claude" / "projects" / re.sub(r"[^a-zA-Z0-9]", "-", str(folder))
-    files = sorted(transcripts.glob("*.jsonl"), key=lambda f: f.stat().st_mtime, reverse=True)
-    for f in files:
-        try:
-            titles = TITLE.findall(f.read_bytes())
-        except OSError:
-            continue  # Unreadable transcript: skip it.
-        if titles and json.loads(b'"' + titles[-1] + b'"') in names:
-            return f.stem
-    return None
+from sessions_manifest import STAND_UP, latest_conversation, read_manifest, role_prompt
 
 
 def resolve_group(selector, groups):
