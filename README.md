@@ -166,7 +166,7 @@ iTerm2、cmux、`osascript`、`open`、Brilliant、Claude in Chrome、computer u
 - 每台機器有自己的標籤：環境變數 `SOHOFFICE_MACHINE`，沒有的話讀 `${XDG_CONFIG_HOME:-~/.config}/sohoffice-claude/machine` 的第一行。agent-host 上寫 `agent-host`；Mac 不用設。
 - 有 `machine` 的 session 只在標籤相同的機器上啟動；沒有 `machine` 的 session 只在沒有標籤的機器上啟動。所以沒用到這個欄位的專案，在 Mac 上行為完全不變。
 - `run-deck-up`、`run-cmux-sessions-up` 會列出被略過的 session（`orchestrator: runs on agent-host; skipped on this machine`），`-n` 也一樣。Claude Sessions VS Code 擴充套件也不顯示、不啟動別台機器的 session。
-- `parent` 指向別台機器上的 session 時，`run-deck-up` 不設 parent 並說明原因：agent-deck 的 parent 關係只在同一台機器上。
+- `parent` 指向別台機器上的 session 時，`run-deck-up` 新建的 session 不設 parent，既有的 session 若還連著舊的 parent 就解除（`agent-deck session unset-parent`），並說明原因：agent-deck 的 parent 關係只在同一台機器上。
 
 ### 跨機器聯絡
 

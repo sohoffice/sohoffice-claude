@@ -141,6 +141,15 @@ def main():
                 else:
                     deck(*set_cmd)
                     print(f"{tag} role prompt attached ({current['id']})")
+            # A parent that now runs on another machine is unlinked: agent-deck links parent and child on one machine only.
+            parent = spec.get("parent")
+            if parent in elsewhere and shown.get("parent_session_id"):
+                unset_cmd = ["session", "unset-parent", current["id"]]
+                print(f"{tag} parent '{parent}' runs on {elsewhere[parent]}; unlinking it ({current['id']})")
+                if opts.dry_run:
+                    print(quoted(unset_cmd))
+                else:
+                    deck(*unset_cmd)
             # Permission options are fixed when a session is created, and agent-deck cannot change them afterwards.
             # Skip-permissions takes precedence over auto mode, and nothing here can turn it off: report it, never start it.
             # A session that shows neither option may have none stored, and then takes agent-deck's dangerous_mode.

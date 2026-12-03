@@ -142,7 +142,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        if self.headers.get("Host", "").rpartition(":")[0] not in HOSTS:
+        host, _, port = self.headers.get("Host", "").partition(":")
+        if host not in HOSTS or not (port == "" or port.isdigit()):
             return self.send(403, b"forbidden", "text/plain")
         url = urlsplit(self.path)
         path = unquote(url.path)
