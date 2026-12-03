@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Stand up the sessions declared in the .claude/sessions.json of the project you are in (the nearest folder, from the
+# current directory up, that has one) as tabs of its cmux workspace. Arguments go to cmux-sessions-up.py, e.g. -n for
+# a dry run or --restart. `just install-run-cmux-sessions-up` links this into ~/.local/bin.
+set -euo pipefail
+
+dir=$PWD
+until [ -f "$dir/.claude/sessions.json" ]; do
+  [ "$dir" = / ] && { echo "run-cmux-sessions-up: no .claude/sessions.json in $PWD or above" >&2; exit 1; }
+  dir=$(dirname "$dir")
+done
+
+# Resolve the link back into the repository to find the Python script beside it.
+self=$(readlink -f "${BASH_SOURCE[0]}")
+exec python3 "$(dirname "$self")/cmux-sessions-up.py" "$@" "$dir"
