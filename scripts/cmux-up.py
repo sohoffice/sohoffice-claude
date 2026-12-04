@@ -230,9 +230,10 @@ def main():
                 cmux("send-key", "--workspace", ws["ref"], "--surface", ref, "enter")
         print(f"{tag} {label} ({ref})")
 
+    local_roles = set(placed)  # The local roles, running or just started.
     for machine, mspecs in remote.items():
-        failed |= not remote_machine(machine, mspecs, project, folder, opts, width, run, new_tab, local_tab,
-                                     lambda: ws, placed)
+        failed |= not remote_machine(machine, mspecs, project, folder, opts, width, run, new_tab, local_roles,
+                                     history, lambda: ws, placed)
 
     # Keep the role tabs first, in the manifest's order. A tab in another pane cannot move: leave it.
     order = [placed[s["role"]] for s in all_specs if s["role"] in placed]
@@ -245,7 +246,24 @@ def main():
     sys.exit(1 if failed else 0)
 
 
-def remote_machine(machine, mspecs, project, folder, opts, width, run, new_tab, local_tab, current_ws, placed):
+def live_local_names(history):
+    """The names of claude sessions running in any local cmux tab, in any workspace or window: each tab's title as
+    ("title", <title>), and the title of the conversation cmux recorded for it as ("conversation", <title>)."""
+    names = {}
+    for w in workspaces():
+        for s in w["surfaces"]:
+            if s.get("type") != "terminal" or not claude_running(s):
+                continue
+            if s.get("title"):
+                names.setdefault(("title", s["title"]), s["ref"])
+            sid, _ = restore_record(w["ref"], s)
+            if sid in history:
+                names.setdefault(("conversation", title_of(history[sid])), s["ref"])
+    return names
+
+
+def remote_machine(machine, mspecs, project, folder, opts, width, run, new_tab, local_roles, history, current_ws,
+                   placed):
     """Start the sessions placed on another machine there with its run-deck-up, and give each a tab here that
     attaches to it over SSH. Returns False when something failed; local sessions are handled either way."""
     def fail(message):
@@ -267,56 +285,81 @@ def remote_machine(machine, mspecs, project, folder, opts, width, run, new_tab, 
     if problem:
         return fail(f"cannot reach {dest}; its sessions are left as they are:\n{problem}")
 
-    # A role whose claude runs in a local tab would show twice under one Remote Control name: not started there.
-    skip = []
-    for spec in mspecs:
-        found = local_tab(spec["role"])
-        if found and claude_running(found["surface"]):
-            print(f"{spec['role']}:".ljust(width) + f" runs in a local tab ({found['surface']['ref']}); "
-                  f"not started on {machine}", file=sys.stderr)
-            skip.append(spec["role"])
-    ok = not skip
-
     cd = 'cd "$HOME"/' + shlex.quote(str(rel))
+
+    def remote(command):
+        """Run a read-only command in the project folder there; its output, or None with the error printed."""
+        out = subprocess.run(["ssh", *SSH_OPTIONS, "-o", "BatchMode=yes", dest, login_shell(f"{cd} && {command}")],
+                             capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        if out.returncode != 0:
+            fail(f"reading the project on {dest} failed:\n{out.stderr.strip()}")
+            return None
+        return out.stdout
+
+    # The other machine's sessions.json decides what its run-deck-up starts; a difference, as before a pull
+    # there, is listed.
+    out = remote("printf '%s\\0' \"$PWD\" && cat .claude/sessions.json")
+    if out is None:
+        return False
+    try:
+        remote_dir, manifest = out.split("\0")
+        rproject, rspecs = parse_manifest(manifest, Path(remote_dir).name)
+    except ValueError:
+        return fail(f"cannot read .claude/sessions.json on {dest}")
+    there = [s["role"] for s in by_machine(rspecs, machine)[0]]
+    here = [s["role"] for s in mspecs]
+    if set(there) != set(here) or rproject != project:
+        print(f"{machine}: its sessions.json differs from this one (here: {project}: {', '.join(here) or 'none'}; "
+              f"there: {rproject}: {', '.join(there) or 'none'}); following {machine}'s", file=sys.stderr)
+
+    # A role whose claude runs here, in any tab or started by this run, would show twice under one Remote Control
+    # name: it is not started there.
+    live = live_local_names(history)
+    skip = []
+    for role in there:
+        ref = next((live[k] for k in [("title", f"{project} {role}"), ("conversation", f"{project} {role}"),
+                                       ("conversation", role)] if k in live), None)
+        if role in local_roles or ref:
+            print(f"{role}:".ljust(width) + f" runs in a local tab ({ref or placed.get(role)}); "
+                  f"not started on {machine}", file=sys.stderr)
+            skip.append(role)
+    ok = not skip
+    there = [r for r in there if r not in skip]
+
     deck = ["run-deck-up", *(["-n"] if opts.dry_run else []), *[a for r in skip for a in ("--skip", r)]]
     up = ["ssh", *SSH_OPTIONS, dest, login_shell(f"{cd} && {shlex.join(deck)}")]
     print(f"{machine}: {shlex.join(up)}")
     if subprocess.run(up, stdin=subprocess.DEVNULL).returncode != 0:
         ok = fail(f"run-deck-up on {dest} failed")
 
-    # What is there now: the folder, its sessions.json and agent-deck's sessions.
-    probe = ["ssh", *SSH_OPTIONS, "-o", "BatchMode=yes", dest,
-             login_shell(f"{cd} && printf '%s\\0' \"$PWD\" && cat .claude/sessions.json && printf '\\0' "
-                         "&& agent-deck list --json")]
-    out = subprocess.run(probe, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    listing = remote("agent-deck list --json")
+    if listing is None:
+        return False
     try:
-        remote_dir, manifest, listing = out.stdout.split("\0")
-        rproject, rspecs = parse_manifest(manifest, Path(remote_dir).name)
-        sessions = json.loads(listing)
+        sessions = [s for s in json.loads(listing) if s.get("path") == remote_dir and not s.get("archived")]
     except ValueError:
-        return fail(f"cannot read the project or agent-deck's sessions on {dest}:\n{out.stderr.strip()}")
-
-    # The other machine's sessions.json decides; a difference, as before a pull there, is listed.
-    there = [s["role"] for s in by_machine(rspecs, machine)[0] if s["role"] not in skip]
-    here = [s["role"] for s in mspecs if s["role"] not in skip]
-    if set(there) != set(here) or rproject != project:
-        print(f"{machine}: its sessions.json differs from this one (here: {project}: {', '.join(here) or 'none'}; "
-              f"there: {rproject}: {', '.join(there) or 'none'}); following {machine}'s", file=sys.stderr)
-    by_title = {s["title"]: s for s in sessions
-                if s.get("path") == remote_dir and not s.get("archived") and s.get("tool") == "claude"}
+        return fail(f"cannot read agent-deck's sessions on {dest}")
+    # The group run-deck-up used, chosen as it chooses without -g: the one group of this folder's sessions,
+    # else the project.
+    groups = {s.get("group") for s in sessions}
+    group = groups.pop() if len(groups) == 1 else rproject
 
     ws = current_ws()
     surfaces = [s for s in (ws or {}).get("surfaces", []) if s.get("type") == "terminal"]
     for role in there:
         tag = f"{role}:".ljust(width)
-        session = by_title.get(role)
-        if not session:
+        matches = [s for s in sessions if s.get("group") == group and s.get("title") == role]
+        if not matches:
             if opts.dry_run:
                 print(f"{tag} gets a tab on {machine} once run-deck-up there has launched it")
             else:
-                ok = fail(f"{role} has no agent-deck session in {remote_dir}; no tab opened")
+                ok = fail(f"{role} has no agent-deck session in group {group} of {remote_dir}; no tab opened")
             continue
-        sid = session["id"]
+        if len(matches) > 1 or matches[0].get("tool") != "claude":
+            ok = fail(f"{role}: {len(matches)} agent-deck sessions titled {role} in group {group}, or not claude; "
+                      "no tab opened")
+            continue
+        sid = matches[0]["id"]
         if not SESSION_ID.match(sid):
             ok = fail(f"{role}: unexpected agent-deck session id {sid!r}; no tab opened")
             continue
