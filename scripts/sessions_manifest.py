@@ -10,8 +10,13 @@ STAND_UP = ("Stand up: load your role's instructions as your system prompt says,
 
 
 def read_manifest(folder: Path):
-    data = json.loads((folder / ".claude" / "sessions.json").read_text())
-    project = data.get("project") or folder.name
+    return parse_manifest((folder / ".claude" / "sessions.json").read_text(), folder.name)
+
+
+def parse_manifest(text, folder_name):
+    """The project and its sessions from a sessions.json's text; the project defaults to the folder's name."""
+    data = json.loads(text)
+    project = data.get("project") or folder_name
     sessions = []
     for s in data.get("sessions") or []:
         skills = [k for k in (s.get("skills") or ([s["skill"]] if s.get("skill") else [])) if k]

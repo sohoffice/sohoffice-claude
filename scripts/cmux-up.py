@@ -22,7 +22,9 @@ import sys
 import time
 from pathlib import Path
 
-from sessions_manifest import STAND_UP, by_machine, latest_conversation, read_manifest, role_prompt, this_machine, title_of, transcripts
+from remote_sessions import SESSION_ID, SSH_OPTIONS, connect_problem, destination, key_problem, login_shell
+from sessions_manifest import (STAND_UP, by_machine, latest_conversation, parse_manifest, read_manifest, role_prompt,
+                               this_machine, title_of, transcripts)
 
 ENV = {**os.environ, "CMUX_QUIET": "1"}  # Silence the legacy-command notices.
 
@@ -85,12 +87,21 @@ def wait_ready(ws, surface):
     return False
 
 
+def tty_commands(surface):
+    """The command lines of the processes on the tab's terminal."""
+    tty = surface.get("tty")
+    if not tty:
+        return []
+    return subprocess.run(["ps", "-t", tty, "-o", "args="], capture_output=True, text=True).stdout.splitlines()
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("project_dir", nargs="?", default=".")
     ap.add_argument("-r", "--restart", action="store_true",
-                    help="close and reopen running tabs started with other arguments, on the same conversation")
-    ap.add_argument("-n", "--dry-run", action="store_true", help="print the cmux commands without running them")
+                    help="close and reopen running local tabs started with other arguments, on the same conversation")
+    ap.add_argument("-n", "--dry-run", action="store_true",
+                    help="print the cmux and ssh commands without running them; only read-only checks run")
     opts = ap.parse_args()
     sys.stdout.reconfigure(line_buffering=True)  # Keep stdout in order with the stderr lines.
 
@@ -101,13 +112,20 @@ def main():
     folder = Path(opts.project_dir).resolve()
     if not (folder / ".claude" / "sessions.json").is_file():
         sys.exit(f"no .claude/sessions.json in {folder}")
-    project, specs = read_manifest(folder)
-    # Sessions the manifest places on another machine are listed, never started here.
-    specs, elsewhere = by_machine(specs, this_machine())
-    for role, machine in elsewhere.items():
-        print(f"{role}: runs on {machine}; skipped on this machine")
+    project, all_specs = read_manifest(folder)
+    machine_label = this_machine()
+    specs, elsewhere = by_machine(all_specs, machine_label)
+    # Sessions placed on a named machine run there and get a tab here over SSH; those that run on a machine with
+    # no label, when this one has a label, are listed and left alone.
+    remote = {}
+    for spec in all_specs:
+        if spec["role"] in elsewhere and spec.get("machine"):
+            remote.setdefault(spec["machine"], []).append(spec)
+        elif spec["role"] in elsewhere:
+            print(f"{spec['role']}: runs on {elsewhere[spec['role']]}; skipped on this machine")
     tab_names = {f"{project} {s['role']}" for s in specs}
     history = {f.stem: f for f in transcripts(folder)}
+    width = max((len(s["role"]) for s in all_specs), default=0) + 1
 
     def run(*args):
         if opts.dry_run:
@@ -125,9 +143,26 @@ def main():
             if not opts.dry_run:
                 print(f"workspace {ws['ref']} renamed to {project}")
 
+    def new_tab(role, command):
+        """Open a tab running the command in the project's workspace, creating the workspace if there is none."""
+        nonlocal ws
+        if ws:
+            out = run("new-surface", "--workspace", ws["ref"], "--working-directory", str(folder),
+                      "--command", command, "--focus", "false")
+            return next((w for w in out.split() if w.startswith("surface:")), f"<{role}>")
+        out = run("workspace", "create", "--name", project, "--cwd", str(folder), "--command", command,
+                  "--focus", "false")
+        ws_ref = next((w for w in out.split() if w.startswith("workspace:")), "<workspace>")
+        ws = {"ref": ws_ref, "title": project, "surfaces": []}
+        for _ in range(0 if opts.dry_run else 20):  # The new workspace lists its tab only after a moment.
+            created = next((w for w in workspaces() if w["ref"] == ws_ref), None)
+            if created and created["surfaces"]:
+                return created["surfaces"][0]["ref"]
+            time.sleep(0.5)
+        return f"<{role}>"
+
     failed = False
-    width = max((len(s["role"]) for s in specs), default=0) + 1
-    order = []  # The role tabs, in the manifest's order.
+    placed = {}  # The role tabs, by role, to put in the manifest's order.
 
     # Each terminal tab once: what cmux recorded for it, and the title of that conversation.
     tabs = []
@@ -137,34 +172,38 @@ def main():
             tabs.append({"surface": s, "sid": sid, "launched": args,
                          "conversation": title_of(history[sid]) if sid in history else None})
 
+    def local_tab(role):
+        """The tab of a role's local session: titled with its full name, or recorded by cmux on one of the role's
+        conversations. A tab titled with the bare role alone may run anything, so it never counts."""
+        names = {f"{project} {role}", role}
+        return next((t for t in tabs if t["surface"].get("title") == f"{project} {role}"
+                     or t["conversation"] in names), None)
+
     for spec in specs:
         role = spec["role"]
         tag = f"{role}:".ljust(width)
         names = {f"{project} {role}", role}
         wanted = claude_args(project, spec)
 
-        # The role's tab: titled with its full name, or recorded by cmux on one of the role's conversations.
-        # A tab titled with the bare role alone may run anything, so it never counts.
-        found = next((t for t in tabs if t["surface"].get("title") == f"{project} {role}"
-                      or t["conversation"] in names), None)
+        found = local_tab(role)
         tab, session, launched = (found["surface"], found["sid"], found["launched"]) if found else (None, None, None)
 
         if tab:
             running = claude_running(tab)
             if running and launched == wanted:
                 print(f"{tag} already running ({tab['ref']})")
-                order.append(tab["ref"])
+                placed[role] = tab["ref"]
                 continue
             if tab.get("here"):  # Closing the tab the script runs in would stop the script.
                 print(f"{tag} needs reopening, but this script runs in its tab ({tab['ref']}); run again from "
                       "another tab", file=sys.stderr)
-                order.append(tab["ref"])
+                placed[role] = tab["ref"]
                 failed = True
                 continue
             if running and not opts.restart:
                 print(f"{tag} runs with other arguments ({tab['ref']}); run again with --restart to reopen it "
                       "on the same conversation", file=sys.stderr)
-                order.append(tab["ref"])
+                placed[role] = tab["ref"]
                 failed = True
                 continue
             # Not running, or to be restarted: close the tab and reopen it below, on its conversation.
@@ -174,23 +213,8 @@ def main():
         resume = (session if tab and session in history else None) or latest_conversation(folder, names)
         command = shlex.join(["claude", *(["--resume", resume] if resume else []), *wanted])
         label = ("restarted" if tab else "resumed") + f" conversation {resume}" if resume else "launched"
-        if ws:
-            out = run("new-surface", "--workspace", ws["ref"], "--working-directory", str(folder),
-                      "--command", command, "--focus", "false")
-            ref = next((w for w in out.split() if w.startswith("surface:")), f"<{role}>")
-        else:
-            out = run("workspace", "create", "--name", project, "--cwd", str(folder), "--command", command,
-                      "--focus", "false")
-            ws_ref = next((w for w in out.split() if w.startswith("workspace:")), "<workspace>")
-            ws = {"ref": ws_ref, "title": project, "surfaces": []}
-            ref = f"<{role}>"
-            for _ in range(0 if opts.dry_run else 20):  # The new workspace lists its tab only after a moment.
-                created = next((w for w in workspaces() if w["ref"] == ws_ref), None)
-                if created and created["surfaces"]:
-                    ref = created["surfaces"][0]["ref"]
-                    break
-                time.sleep(0.5)
-        order.append(ref)
+        ref = new_tab(role, command)
+        placed[role] = ref
         if not opts.dry_run:
             if not wait_ready(ws["ref"], ref):
                 print(f"{tag} claude did not show its prompt within 90 seconds ({ref}); check the tab",
@@ -202,7 +226,12 @@ def main():
                 cmux("send-key", "--workspace", ws["ref"], "--surface", ref, "enter")
         print(f"{tag} {label} ({ref})")
 
+    for machine, mspecs in remote.items():
+        failed |= not remote_machine(machine, mspecs, project, folder, opts, width, run, new_tab, local_tab,
+                                     lambda: ws, placed)
+
     # Keep the role tabs first, in the manifest's order. A tab in another pane cannot move: leave it.
+    order = [placed[s["role"]] for s in all_specs if s["role"] in placed]
     for index, ref in enumerate(order):
         args = ["reorder-surface", "--workspace", ws["ref"], "--surface", ref, "--index", str(index)]
         if opts.dry_run:
@@ -210,6 +239,108 @@ def main():
         elif ref.startswith("surface:"):
             cmux(*args, check=False)
     sys.exit(1 if failed else 0)
+
+
+def remote_machine(machine, mspecs, project, folder, opts, width, run, new_tab, local_tab, current_ws, placed):
+    """Start the sessions placed on another machine there with its run-deck-up, and give each a tab here that
+    attaches to it over SSH. Returns False when something failed; local sessions are handled either way."""
+    def fail(message):
+        print(f"{machine}: {message}", file=sys.stderr)
+        return False
+
+    dest = destination(machine)
+    if not dest:
+        return fail(f"'{machine}' or the account '{os.environ.get('SOHOFFICE_REMOTE_USER')}' is not a plain name; "
+                    "not connecting")
+    try:
+        rel = folder.relative_to(Path.home())
+    except ValueError:
+        return fail(f"{folder} is not under your home folder, so its folder on {machine} is unknown")
+    problem = key_problem(dest)
+    if problem:
+        return fail(f"not connecting to {dest}:\n{problem}")
+    problem = connect_problem(dest)
+    if problem:
+        return fail(f"cannot reach {dest}; its sessions are left as they are:\n{problem}")
+
+    # A role whose claude runs in a local tab would show twice under one Remote Control name: not started there.
+    skip = []
+    for spec in mspecs:
+        found = local_tab(spec["role"])
+        if found and claude_running(found["surface"]):
+            print(f"{spec['role']}:".ljust(width) + f" runs in a local tab ({found['surface']['ref']}); "
+                  f"not started on {machine}", file=sys.stderr)
+            skip.append(spec["role"])
+    ok = not skip
+
+    cd = 'cd "$HOME"/' + shlex.quote(str(rel))
+    deck = ["run-deck-up", *(["-n"] if opts.dry_run else []), *[a for r in skip for a in ("--skip", r)]]
+    up = ["ssh", *SSH_OPTIONS, dest, login_shell(f"{cd} && {shlex.join(deck)}")]
+    print(f"{machine}: {shlex.join(up)}")
+    if subprocess.run(up, stdin=subprocess.DEVNULL).returncode != 0:
+        ok = fail(f"run-deck-up on {dest} failed")
+
+    # What is there now: the folder, its sessions.json and agent-deck's sessions.
+    probe = ["ssh", *SSH_OPTIONS, "-o", "BatchMode=yes", dest,
+             login_shell(f"{cd} && printf '%s\\0' \"$PWD\" && cat .claude/sessions.json && printf '\\0' "
+                         "&& agent-deck list --json")]
+    out = subprocess.run(probe, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    try:
+        remote_dir, manifest, listing = out.stdout.split("\0")
+        rproject, rspecs = parse_manifest(manifest, Path(remote_dir).name)
+        sessions = json.loads(listing)
+    except ValueError:
+        return fail(f"cannot read the project or agent-deck's sessions on {dest}:\n{out.stderr.strip()}")
+
+    # The other machine's sessions.json decides; a difference, as before a pull there, is listed.
+    there = [s["role"] for s in by_machine(rspecs, machine)[0] if s["role"] not in skip]
+    here = [s["role"] for s in mspecs if s["role"] not in skip]
+    if set(there) != set(here) or rproject != project:
+        print(f"{machine}: its sessions.json differs from this one (here: {project}: {', '.join(here) or 'none'}; "
+              f"there: {rproject}: {', '.join(there) or 'none'}); following {machine}'s", file=sys.stderr)
+    by_title = {s["title"]: s for s in sessions
+                if s.get("path") == remote_dir and not s.get("archived") and s.get("tool") == "claude"}
+
+    ws = current_ws()
+    surfaces = [s for s in (ws or {}).get("surfaces", []) if s.get("type") == "terminal"]
+    for role in there:
+        tag = f"{role}:".ljust(width)
+        session = by_title.get(role)
+        if not session:
+            if opts.dry_run:
+                print(f"{tag} gets a tab on {machine} once run-deck-up there has launched it")
+            else:
+                ok = fail(f"{role} has no agent-deck session in {remote_dir}; no tab opened")
+            continue
+        sid = session["id"]
+        if not SESSION_ID.match(sid):
+            ok = fail(f"{role}: unexpected agent-deck session id {sid!r}; no tab opened")
+            continue
+        title = f"{rproject} {role} @{machine}"
+        # The role's tab is the one whose processes attach to its session; a title proves nothing.
+        attach_line = " ".join(["session", "attach", sid])
+        tab, connected = None, False
+        for s in surfaces:
+            lines = [l for l in tty_commands(s) if sid in l and dest in l]
+            if lines:
+                tab, connected = s, any(l.split()[0] == "ssh" and attach_line in l for l in lines)
+                break
+        if tab and connected:
+            if tab.get("title") != title:
+                run("rename-tab", "--workspace", ws["ref"], "--surface", tab["ref"], title)
+            print(f"{tag} attached on {machine} ({tab['ref']})")
+            placed[role] = tab["ref"]
+            continue
+        if tab:  # Disconnected: open it again.
+            run("close-surface", "--workspace", ws["ref"], "--surface", tab["ref"], "--force")
+        command = "exec " + shlex.join(["python3", str(Path(__file__).resolve().with_name("remote_sessions.py")),
+                                        "attach", dest, sid])
+        ref = new_tab(role, command)
+        ws = current_ws()
+        run("rename-tab", "--workspace", ws["ref"], "--surface", ref, title)
+        placed[role] = ref
+        print(f"{tag} {'reattached' if tab else 'attached'} to session {sid} on {machine} ({ref})")
+    return ok
 
 
 if __name__ == "__main__":
