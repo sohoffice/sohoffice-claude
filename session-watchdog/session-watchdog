@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """session-watchdog: tell an agent-deck Claude session when its work has gone silent.
 
-Run every 10 minutes by launchd (local.session-watchdog). For each agent-deck Claude session
+Run every 10 minutes by the service local.session-watchdog (launchd on macOS, a systemd timer on Linux). For each agent-deck Claude session
 that is not stopped:
 
 - a live subagent (started or resumed by the session, with no final notification since) whose
@@ -26,7 +26,8 @@ import sys
 HOME = os.path.expanduser("~")
 STATE_DIR = os.path.join(HOME, ".claude", "session-watchdog")
 STATE_FILE = os.path.join(STATE_DIR, "state.json")
-AGENT_DECK_PATHS = ["/opt/homebrew/bin", "/usr/local/bin", os.path.join(HOME, ".local", "bin")]
+# Where agent-deck is looked for after PATH, which is short under launchd and systemd.
+AGENT_DECK_PATHS = [os.path.join(HOME, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin"]
 MAX_AGE = dt.timedelta(hours=24)  # silence longer than this is an abandoned subagent, not a stall
 
 NOTIFY = re.compile(r"<task-id>(a[0-9a-f]{8,})</task-id>(.*?)</task-notification>", re.S)
@@ -160,7 +161,7 @@ def find_stalls(session, threshold, now):
 
 def agent_deck():
     env = dict(os.environ)
-    env["PATH"] = os.pathsep.join(AGENT_DECK_PATHS + [env.get("PATH", "/usr/bin:/bin")])
+    env["PATH"] = os.pathsep.join([env.get("PATH", "/usr/bin:/bin")] + AGENT_DECK_PATHS)
     return env
 
 

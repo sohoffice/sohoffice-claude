@@ -20,7 +20,8 @@ just install-session-watchdog
 ```
 
 - 把 `session-watchdog` 複製到 `~/.claude/session-watchdog/session-watchdog`。不用連結，因為主 clone 常停在別的 branch。
-- 用 `local.session-watchdog.plist` 產生 `~/Library/LaunchAgents/local.session-watchdog.plist`，重新載入 launchd 的 `local.session-watchdog`：登入時執行一次，之後每 10 分鐘一次。
+- 安裝服務 `local.session-watchdog`：載入時執行一次，之後每 10 分鐘一次。macOS 上是 launchd agent（`~/Library/LaunchAgents/local.session-watchdog.plist`），Linux 上是 systemd 使用者 unit 加 timer（`~/.config/systemd/user/local.session-watchdog.{service,timer}`，用 `systemctl --user list-timers` 查看；要在登出後繼續跑，帳號要開 linger）。兩者都由 `scripts/service.sh` 產生，見根目錄 README 的〈[常駐服務](../README.md#常駐服務)〉。
+- `agent-deck` 從 `PATH` 找，找不到再依序試 `~/.local/bin`、`/opt/homebrew/bin`、`/usr/local/bin`。
 - 執行的是 `/usr/bin/python3`，只用標準函式庫。紀錄在 `~/.claude/session-watchdog/watchdog.log`，每送出一則通知記一行。
 - 重複執行沒有問題。
 

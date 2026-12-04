@@ -32,7 +32,7 @@ The reviewers, their order of preference, their models and the default effort ar
 | 2 | Claude Code (`claude -p`) | `opus` | any |
 | 3 | Antigravity CLI (`agy`) | `gemini-3.8-flash` | `low`, `medium`, `high`; the highest of these for `xhigh` or `max` |
 
-A reviewer cannot run a round when its output says a usage limit or quota is reached, or that it is not signed in, or when its tool is not installed; the script knows each tool's wording.
+A reviewer cannot run a round when its output says a usage limit or quota is reached, or that it is not signed in, or when its tool is not installed, or, for Codex, when its sandbox cannot start (as on a Linux host that restricts unprivileged user namespaces; Codex is never run without its sandbox instead); the script knows each tool's wording.
 
 - **Effort.** `reviewers.json`'s, `high`, unless the project's [settings](#project-settings) give another for the PR; the same effort for whichever tool runs the round, within the efforts its model has.
 - **Order.** A round runs with the first reviewer that can run it, and each round starts again from the first. The Owner decided the order on 2026-11-26 (#12, #13): Claude second, since it uses the human's Claude allowance; `agy` last, since the human's Gemini plan allows only a basic model and very little use.

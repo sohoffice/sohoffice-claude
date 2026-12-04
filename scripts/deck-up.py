@@ -11,6 +11,8 @@ such conversation is launched anew, with the stand-up message. The role prompt
 (the same one the Claude Sessions VS Code extension appends as system prompt) is written to a file that
 agent-deck appends at every start, restart and resume, so editing sessions.json and re-running updates it.
 Every session runs in auto mode (claude --permission-mode auto), whatever agent-deck's own default is.
+A session with a "machine" field runs only on the machine of that label ($SOHOFFICE_MACHINE, else
+~/.config/sohoffice-claude/machine); one without runs only on a machine with no label. The others are listed as skipped.
 """
 import argparse
 import hashlib
@@ -22,7 +24,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from sessions_manifest import STAND_UP, latest_conversation, read_manifest, role_prompt
+from sessions_manifest import STAND_UP, by_machine, latest_conversation, read_manifest, role_prompt, this_machine
 
 
 def resolve_group(selector, groups):
@@ -82,6 +84,10 @@ def main():
     if not (folder / ".claude" / "sessions.json").is_file():
         sys.exit(f"no .claude/sessions.json in {folder}")
     project, specs = read_manifest(folder)
+    # Sessions the manifest places on another machine are listed, never started here.
+    specs, elsewhere = by_machine(specs, this_machine())
+    for role, machine in elsewhere.items():
+        print(f"{role}: runs on {machine}; skipped on this machine")
     here = [s for s in json.loads(deck("list", "--json")) if s.get("path") == str(folder) and not s.get("archived")]
     if opts.group:
         known, todo = set(), list(json.loads(deck("group", "list", "--json")).get("groups", []))
@@ -135,6 +141,15 @@ def main():
                 else:
                     deck(*set_cmd)
                     print(f"{tag} role prompt attached ({current['id']})")
+            # A parent that now runs on another machine is unlinked: agent-deck links parent and child on one machine only.
+            parent = spec.get("parent")
+            if parent in elsewhere and shown.get("parent_session_id"):
+                unset_cmd = ["session", "unset-parent", current["id"]]
+                print(f"{tag} parent '{parent}' runs on {elsewhere[parent]}; unlinking it ({current['id']})")
+                if opts.dry_run:
+                    print(quoted(unset_cmd))
+                else:
+                    deck(*unset_cmd)
             # Permission options are fixed when a session is created, and agent-deck cannot change them afterwards.
             # Skip-permissions takes precedence over auto mode, and nothing here can turn it off: report it, never start it.
             # A session that shows neither option may have none stored, and then takes agent-deck's dangerous_mode.
@@ -186,7 +201,11 @@ def main():
             if spec.get("remoteControl"):
                 cmd += ["--extra-arg", "--remote-control", "--extra-arg", f"{project} {role}"]
             parent = spec.get("parent")
-            if parent and parent in existing:
+            if parent in elsewhere:
+                # agent-deck links parent and child on one machine only.
+                print(f"{tag} parent '{parent}' runs on {elsewhere[parent]}; launched without a parent")
+                cmd += ["--no-parent"]
+            elif parent and parent in existing:
                 cmd += ["--parent", existing[parent]["id"]]
             elif parent and not opts.dry_run:
                 sys.exit(f"{role}: parent session '{parent}' not found; list it before {role} in sessions.json")
