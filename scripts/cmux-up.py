@@ -11,6 +11,10 @@ the conversation's id, whenever it restores the tab, so a tab started here keeps
 Remote Control. A running tab started with other arguments is reported, and with --restart closed and reopened on
 the same conversation. A missing tab resumes the role's newest conversation in the folder (titled "<project> <role>"
 or "<role>"); only a role with none starts anew, with the stand-up message.
+
+A role whose "machine" names another host runs there: after checking the ssh key (see remote_sessions.py), the
+script runs that host's run-deck-up over SSH, then gives the role a tab titled "<project> <role> @<machine>" that
+attaches to its agent-deck session. Remote sessions are never stopped or restarted; --restart is for local tabs.
 """
 import argparse
 import json
