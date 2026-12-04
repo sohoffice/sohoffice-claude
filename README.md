@@ -28,7 +28,7 @@
 | [全域 skills](skills/) | Claude Code skills | 所有專案共用的 skills（checkout、commit-pr、harness、pr-review、requirement-design、task-execution、task-planning、testing-document），以 `just deploy-skills` 部署到 `~/.claude/skills/` |
 | [Claude Sessions](vscode/claude-sessions/README.md) | VS Code 擴充套件 | 在側邊欄列出目前專案所有 Claude Code session 與狀態（busy、需要回應、idle、未執行），點一下就切到該 session 的終端機 |
 | [run-deck-up](scripts/run-deck-up) | 腳本 | 讀專案的 `.claude/sessions.json`，把宣告的 session 一次在 agent-deck 啟動起來；在專案資料夾執行 `run-deck-up` |
-| [run-cmux-sessions-up](scripts/run-cmux-sessions-up) | 腳本 | 讀專案的 `.claude/sessions.json`，把宣告的 session 開成 cmux 一個 workspace 裡的分頁；在專案資料夾執行 `run-cmux-sessions-up` |
+| [run-cmux-up](scripts/run-cmux-up) | 腳本 | 讀專案的 `.claude/sessions.json`，把宣告的 session 開成 cmux 一個 workspace 裡的分頁；在專案資料夾執行 `run-cmux-up` |
 | [Markdown Preview Fluent](vscode/markdown-preview-fluent/README.md) | VS Code 擴充套件 | 調整內建 Markdown 預覽的樣式：白底、易讀的字體、左側 H1 到 H3 導覽，以及在預覽編輯器中用 Cmd+Left/Right 上一頁、下一頁 |
 | [outbox-pull](scripts/outbox-pull) | 腳本 | 在 Mac 上把 agent-host 的 session 留給 Owner 的檔案（例如 playtest build）從 `~/outbox/<name>/` 拉到 `~/Desktop/<name>-playtest`；以 `just install-outbox-pull` 安裝 |
 | [md-preview](md-preview/README.md) | 腳本 | 本機的唯讀檔案瀏覽器：左側檔案樹，Markdown 照 GitHub 排版（含 Mermaid 與大綱），由 launchd（macOS）或 systemd（Linux）常駐；Claude session 用它把檔案給 Owner 看，以 `just install-md-preview` 安裝 |
@@ -38,7 +38,7 @@
 
 ```text
 skills/<skill>/      全域 Claude Code skill，部署到 ~/.claude/skills/<skill>/
-scripts/            部署與檢查 skills 的腳本（skills.sh）、在 agent-deck 啟動 session 的腳本（run-deck-up、deck-up.py）、在 cmux 啟動 session 的腳本（run-cmux-sessions-up、cmux-sessions-up.py），以及兩者共用的 sessions_manifest.py；兩個常駐服務共用的安裝程式（service.sh）
+scripts/            部署與檢查 skills 的腳本（skills.sh）、在 agent-deck 啟動 session 的腳本（run-deck-up、deck-up.py）、在 cmux 啟動 session 的腳本（run-cmux-up、cmux-up.py），以及兩者共用的 sessions_manifest.py；兩個常駐服務共用的安裝程式（service.sh）
 vscode/<擴充套件>/   VS Code 擴充套件
 md-preview/         本機檔案瀏覽器 md-preview，以 just install-md-preview 安裝
 session-watchdog/   找出停住的 session 與 subagent 並通知該 session 的腳本，以 just install-session-watchdog 安裝
@@ -88,17 +88,17 @@ run-deck-up -g DK    # 指定 agent-deck group（巢狀 group 可只給最後一
 
 ## 在 cmux 啟動專案 session
 
-在 cmux 裡，一個專案是一個 workspace，每個互動角色是其中一個分頁。先執行一次 `just install-run-cmux-sessions-up`，把 `run-cmux-sessions-up` 連結到 `~/.local/bin`。之後在專案資料夾（或它底下任何子資料夾）執行：
+在 cmux 裡，一個專案是一個 workspace，每個互動角色是其中一個分頁。先執行一次 `just install-run-cmux-up`，把 `run-cmux-up` 連結到 `~/.local/bin`。之後在專案資料夾（或它底下任何子資料夾）執行：
 
 ```sh
-run-cmux-sessions-up             # 往上找最近的 .claude/sessions.json
-run-cmux-sessions-up -n          # 只列出 cmux 指令、不執行
-run-cmux-sessions-up --restart   # 參數不對的分頁也關掉重開，接回原本的對話
+run-cmux-up             # 往上找最近的 .claude/sessions.json
+run-cmux-up -n          # 只列出 cmux 指令、不執行
+run-cmux-up --restart   # 參數不對的分頁也關掉重開，接回原本的對話
 ```
 
 - **只在 macOS：** cmux 只有 macOS 版；沒有 `cmux` 的機器上，腳本說明要改用 `run-deck-up`，正常結束。標了別台機器的 session 一樣略過並列出。
 - **workspace：** 用標題是 `sessions.json` 的 `project` 的那個 workspace。沒有的話，找含有某個角色分頁的 workspace，並改名成 `project`；兩者都沒有，就以專案資料夾為 cwd 建一個新的。
-- **分頁：** 每個角色一個分頁，以 `claude --name "<project> <role>"` 執行，參數跟 VS Code 擴充套件相同：`--append-system-prompt` 角色提示、`--model`、`--effort`、`--remote-control "<project> <role>"`（`remoteControl` 為 true 時），一律加 `--permission-mode auto`。角色分頁依 `sessions.json` 的順序排在最前面。
+- **分頁：** 每個角色一個分頁，以 `claude --name "<project> <role>"` 執行，參數跟 VS Code 擴充套件相同：`--append-system-prompt` 角色提示、`--model`、`--effort`、`--remote-control="<project> <role>"`（`remoteControl` 為 true 時；寫成一個參數，因為分開寫的話 cmux 記錄時會漏掉名稱），一律加 `--permission-mode auto`。角色分頁依 `sessions.json` 的順序排在最前面。
 - **cmux 重開時：** cmux 會記下每個分頁的 Claude 對話和**啟動參數**，重開時用 `claude --resume <對話> <啟動參數>` 自動接回。所以分頁只要經過這個腳本開過一次，之後重開 cmux 也會保留角色提示、model 和 effort。不經過腳本、只用 `claude` 開的分頁就沒有這些設定。
 - **已經在跑的分頁：** 啟動參數和 `sessions.json` 相符就不動。不相符時列出來，最後以 exit 1 結束；加 `--restart` 會強制關掉它，用同一段對話重開，正在進行的工作會被中斷。執行腳本的那個分頁不論 claude 是否在跑，都不會被關，要從別的分頁再跑一次。
 - **claude 已結束的分頁：** 關掉後重開，接回同一段對話。
@@ -148,7 +148,7 @@ run-cmux-sessions-up --restart   # 參數不對的分頁也關掉重開，接回
 
 ### 只有 macOS 才有的整合
 
-iTerm2、cmux、`osascript`、`open`、Brilliant、Claude in Chrome、computer use 只在 macOS。這個 repo 的腳本只有 `run-cmux-sessions-up` 用到其中之一（cmux）；沒有 cmux 時它說明改用 `run-deck-up`，正常結束。其他的不在這個 repo 的腳本裡。
+iTerm2、cmux、`osascript`、`open`、Brilliant、Claude in Chrome、computer use 只在 macOS。這個 repo 的腳本只有 `run-cmux-up` 用到其中之一（cmux）；沒有 cmux 時它說明改用 `run-deck-up`，正常結束。其他的不在這個 repo 的腳本裡。
 
 ### 新帳號的使用者設定
 
@@ -169,7 +169,7 @@ iTerm2、cmux、`osascript`、`open`、Brilliant、Claude in Chrome、computer u
 - `.claude/sessions.json` 的 session 可以加選填欄位 `"machine": "<機器標籤>"`。
 - 每台機器有自己的標籤：環境變數 `SOHOFFICE_MACHINE`，沒有的話讀 `${XDG_CONFIG_HOME:-~/.config}/sohoffice-claude/machine` 的第一行。agent-host 上寫 `agent-host`；Mac 不用設。
 - 有 `machine` 的 session 只在標籤相同的機器上啟動；沒有 `machine` 的 session 只在沒有標籤的機器上啟動。所以沒用到這個欄位的專案，在 Mac 上行為完全不變。
-- `run-deck-up`、`run-cmux-sessions-up` 會列出被略過的 session（`orchestrator: runs on agent-host; skipped on this machine`），`-n` 也一樣。Claude Sessions VS Code 擴充套件也不顯示、不啟動別台機器的 session。
+- `run-deck-up`、`run-cmux-up` 會列出被略過的 session（`orchestrator: runs on agent-host; skipped on this machine`），`-n` 也一樣。Claude Sessions VS Code 擴充套件也不顯示、不啟動別台機器的 session。
 - `parent` 指向別台機器上的 session 時，`run-deck-up` 新建的 session 不設 parent，既有的 session 若還連著舊的 parent 就解除（`agent-deck session unset-parent`），並說明原因：agent-deck 的 parent 關係只在同一台機器上。
 
 ### 跨機器聯絡
