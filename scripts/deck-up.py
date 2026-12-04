@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Stand up a project's agent sessions, declared in <project>/.claude/sessions.json, as agent-deck sessions.
 
-Usage: deck-up.py (or run-deck-up, which finds PROJECT_DIR from the current directory) [--group NAME] [--dry-run] [PROJECT_DIR]
+Usage: deck-up.py (or run-deck-up, which finds PROJECT_DIR from the current directory) [--group NAME] [--skip ROLE]...
+       [--dry-run] [PROJECT_DIR]
 
 Each declared session becomes an agent-deck Claude session titled with its role, in the group named by
 --group (default: the one group this folder's agent-deck sessions are already in, else the manifest's "project"). A session that is already running is left alone; a stopped one is
@@ -77,6 +78,8 @@ def main():
     ap.add_argument("project_dir", nargs="?", default=".")
     ap.add_argument("-g", "--group", help="agent-deck group (default: the one group this folder's sessions are in, else the manifest's project)")
     ap.add_argument("-n", "--dry-run", action="store_true", help="print the agent-deck commands without running them")
+    ap.add_argument("--skip", action="append", default=[], metavar="ROLE",
+                    help="leave this role alone, for example because it runs elsewhere now (repeatable)")
     opts = ap.parse_args()
     sys.stdout.reconfigure(line_buffering=True)  # Keep stdout in order with the stderr lines.
 
@@ -88,6 +91,9 @@ def main():
     specs, elsewhere = by_machine(specs, this_machine())
     for role, machine in elsewhere.items():
         print(f"{role}: runs on {machine}; skipped on this machine")
+    for role in opts.skip:
+        print(f"{role}: skipped (--skip)")
+    specs = [s for s in specs if s["role"] not in opts.skip]
     here = [s for s in json.loads(deck("list", "--json")) if s.get("path") == str(folder) and not s.get("archived")]
     if opts.group:
         known, todo = set(), list(json.loads(deck("group", "list", "--json")).get("groups", []))
@@ -207,6 +213,9 @@ def main():
                 cmd += ["--no-parent"]
             elif parent and parent in existing:
                 cmd += ["--parent", existing[parent]["id"]]
+            elif parent in opts.skip:
+                print(f"{tag} parent '{parent}' is skipped and has no session here; launched without a parent")
+                cmd += ["--no-parent"]
             elif parent and not opts.dry_run:
                 sys.exit(f"{role}: parent session '{parent}' not found; list it before {role} in sessions.json")
             else:

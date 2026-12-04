@@ -6,12 +6,14 @@
 - [部署全域 skills](#部署全域-skills)
 - [在 agent-deck 啟動專案 session](#在-agent-deck-啟動專案-session)
 - [在 cmux 啟動專案 session](#在-cmux-啟動專案-session)
+  - [別台機器上的角色](#別台機器上的角色)
 - [在 macOS 和 Linux 上使用](#在-macos-和-linux-上使用)
   - [秘密](#秘密)
   - [常駐服務](#常駐服務)
   - [路徑與外部工具](#路徑與外部工具)
   - [只有 macOS 才有的整合](#只有-macos-才有的整合)
   - [新帳號的使用者設定](#新帳號的使用者設定)
+  - [從 Mac 連到 agent 帳號](#從-mac-連到-agent-帳號)
   - [session 分在兩台機器](#session-分在兩台機器)
   - [跨機器聯絡](#跨機器聯絡)
   - [把檔案交給 Owner（outbox）](#把檔案交給-owneroutbox)
@@ -28,7 +30,7 @@
 | [全域 skills](skills/) | Claude Code skills | 所有專案共用的 skills（checkout、commit-pr、harness、pr-review、requirement-design、task-execution、task-planning、testing-document），以 `just deploy-skills` 部署到 `~/.claude/skills/` |
 | [Claude Sessions](vscode/claude-sessions/README.md) | VS Code 擴充套件 | 在側邊欄列出目前專案所有 Claude Code session 與狀態（busy、需要回應、idle、未執行），點一下就切到該 session 的終端機 |
 | [run-deck-up](scripts/run-deck-up) | 腳本 | 讀專案的 `.claude/sessions.json`，把宣告的 session 一次在 agent-deck 啟動起來；在專案資料夾執行 `run-deck-up` |
-| [run-cmux-up](scripts/run-cmux-up) | 腳本 | 讀專案的 `.claude/sessions.json`，把宣告的 session 開成 cmux 一個 workspace 裡的分頁；在專案資料夾執行 `run-cmux-up` |
+| [run-cmux-up](scripts/run-cmux-up) | 腳本 | 讀專案的 `.claude/sessions.json`，把宣告的 session 開成 cmux 一個 workspace 裡的分頁，別台機器的角色在那台機器啟動後以 SSH 接上；在專案資料夾執行 `run-cmux-up` |
 | [Markdown Preview Fluent](vscode/markdown-preview-fluent/README.md) | VS Code 擴充套件 | 調整內建 Markdown 預覽的樣式：白底、易讀的字體、左側 H1 到 H3 導覽，以及在預覽編輯器中用 Cmd+Left/Right 上一頁、下一頁 |
 | [outbox-pull](scripts/outbox-pull) | 腳本 | 在 Mac 上把 agent-host 的 session 留給 Owner 的檔案（例如 playtest build）從 `~/outbox/<name>/` 拉到 `~/Desktop/<name>-playtest`；以 `just install-outbox-pull` 安裝 |
 | [md-preview](md-preview/README.md) | 腳本 | 本機的唯讀檔案瀏覽器：左側檔案樹，Markdown 照 GitHub 排版（含 Mermaid 與大綱），由 launchd（macOS）或 systemd（Linux）常駐；Claude session 用它把檔案給 Owner 看，以 `just install-md-preview` 安裝 |
@@ -38,7 +40,7 @@
 
 ```text
 skills/<skill>/      全域 Claude Code skill，部署到 ~/.claude/skills/<skill>/
-scripts/            部署與檢查 skills 的腳本（skills.sh）、在 agent-deck 啟動 session 的腳本（run-deck-up、deck-up.py）、在 cmux 啟動 session 的腳本（run-cmux-up、cmux-up.py），以及兩者共用的 sessions_manifest.py；兩個常駐服務共用的安裝程式（service.sh）
+scripts/            部署與檢查 skills 的腳本（skills.sh）、在 agent-deck 啟動 session 的腳本（run-deck-up、deck-up.py）、在 cmux 啟動 session 的腳本（run-cmux-up、cmux-up.py，以及接上別台機器 session 的 remote_sessions.py），以及兩者共用的 sessions_manifest.py；兩個常駐服務共用的安裝程式（service.sh）
 vscode/<擴充套件>/   VS Code 擴充套件
 md-preview/         本機檔案瀏覽器 md-preview，以 just install-md-preview 安裝
 session-watchdog/   找出停住的 session 與 subagent 並通知該 session 的腳本，以 just install-session-watchdog 安裝
@@ -93,10 +95,11 @@ run-deck-up -g DK    # 指定 agent-deck group（巢狀 group 可只給最後一
 ```sh
 run-cmux-up             # 往上找最近的 .claude/sessions.json
 run-cmux-up -n          # 只列出 cmux 指令、不執行
-run-cmux-up --restart   # 參數不對的分頁也關掉重開，接回原本的對話
+run-cmux-up --restart   # 參數不對的本機分頁也關掉重開，接回原本的對話
 ```
 
-- **只在 macOS：** cmux 只有 macOS 版；沒有 `cmux` 的機器上，腳本說明要改用 `run-deck-up`，正常結束。標了別台機器的 session 一樣略過並列出。
+- **只在 macOS：** cmux 只有 macOS 版；沒有 `cmux` 的機器上，腳本說明要改用 `run-deck-up`，正常結束。
+- **別台機器的角色：** `sessions.json` 標了別台機器（`machine`）的角色，在那台機器上啟動，再在這個 workspace 開分頁接上；見下面的〈[別台機器上的角色](#別台機器上的角色)〉。
 - **workspace：** 用標題是 `sessions.json` 的 `project` 的那個 workspace。沒有的話，找含有某個角色分頁的 workspace，並改名成 `project`；兩者都沒有，就以專案資料夾為 cwd 建一個新的。
 - **分頁：** 每個角色一個分頁，以 `claude --name "<project> <role>"` 執行，參數跟 VS Code 擴充套件相同：`--append-system-prompt` 角色提示、`--model`、`--effort`、`--remote-control="<project> <role>"`（`remoteControl` 為 true 時；寫成一個參數，因為分開寫的話 cmux 記錄時會漏掉名稱），一律加 `--permission-mode auto`。角色分頁依 `sessions.json` 的順序排在最前面。
 - **cmux 重開時：** cmux 會記下每個分頁的 Claude 對話和**啟動參數**，重開時用 `claude --resume <對話> <啟動參數>` 自動接回。所以分頁只要經過這個腳本開過一次，之後重開 cmux 也會保留角色提示、model 和 effort。不經過腳本、只用 `claude` 開的分頁就沒有這些設定。
@@ -105,6 +108,29 @@ run-cmux-up --restart   # 參數不對的分頁也關掉重開，接回原本的
 - **還沒有分頁的角色：** 續用這個資料夾裡名稱是 `<project> <role>` 或 `<role>` 的最新一段對話。都找不到才建立全新的 session，並送出站立訊息。
 - **等待啟動：** 每個新開的分頁要等 claude 顯示提示列才處理下一個，所以每個角色可能要等幾十秒。90 秒內沒出現就列出來，並以 exit 1 結束。
 - 同一個專案只用一種方式啟動：cmux、agent-deck 或 VS Code 擴充套件擇一，否則每個角色會有兩個 session。
+
+### 別台機器上的角色
+
+在 Mac 的專案資料夾執行一次 `run-cmux-up`，就同時處理本機和別台機器的角色。例如 DK 的角色標了 `"machine": "modern-caffeine"`：它們在 modern-caffeine 的 `agent` 帳號裡以 agent-deck 執行，Mac 的 cmux 裡各有一個分頁接上。
+
+- **目的地：** 一律是 `<帳號>@<machine>`，帳號明寫，預設 `agent`，可用環境變數 `SOHOFFICE_REMOTE_USER` 改。不靠 ssh 設定的預設帳號，因為 `modern-caffeine` 在 Owner 的設定裡預設是唯讀的 `claude` 帳號。帳號不寫進 `sessions.json`。帳號和 `machine` 只能是一般的名稱，看起來像 ssh 選項的一律拒絕。
+- **遠端資料夾：** Mac 上專案資料夾相對於家目錄的路徑，例如 `~/workspaces/duck-king-1721`。專案資料夾不在家目錄底下就不處理。
+- **每台別的機器，依序：**
+  1. **金鑰檢查：** 以 `ssh -G` 看實際生效的設定，要有 `identitiesonly yes`、至少一個 `identityfile`，而且沒有任何一個是 `sohoffice-claude_ed25519`（那把只給 `claude` 帳號）。不符合就不連線，說明原因和 `~/.ssh/config` 要怎麼改；設定方法見〈[從 Mac 連到 agent 帳號](#從-mac-連到-agent-帳號)〉。
+  2. **連線測試：** `BatchMode=yes`、10 秒逾時。連不上就列出 ssh 的錯誤，不動那台機器的 session 和分頁。
+  3. **重複檢查：** 本機 cmux 裡已經有分頁在跑某個角色的 claude，那個角色就不在遠端啟動（`run-deck-up --skip <role>`），並列出來。否則 Remote Control 會出現兩個同名的 session。
+  4. **在那台機器啟動：** 以登入 shell 執行 `run-deck-up`，輸出原樣顯示。它用那台機器自己的標籤和 `sessions.json`。
+  5. **查出 session：** 讀那台機器上的 `sessions.json` 和 `agent-deck list`。和 Mac 這份 `sessions.json` 不一致時（例如那邊還沒 pull），列出差異，以那台機器的為準。
+  6. **開分頁：** 每個角色一個分頁，標題 `<project> <role> @<machine>`，執行 `scripts/remote_sessions.py attach`，以 `ssh -t` 在那台機器上執行 `agent-deck session attach <id>`。分頁以裡面跑的 ssh 指令辨認，不靠標題：已經接上的不動；斷線的關掉重開；沒有的才開。Remote Control 名稱不變，仍是 `<project> <role>`。
+- **離開與斷線：**
+  - 按 `Ctrl+Q`（agent-deck 的 detach）離開，分頁就關掉，遠端的 session 照跑。
+  - 連線斷掉時，分頁顯示「Disconnected」，按 Enter 才重新連線，連線前重做金鑰檢查，不會自動一直重試。
+  - 再執行一次 `run-cmux-up` 也會重開斷線的分頁。
+- **ssh 選項：** 一律加 `-o ForwardAgent=no -o ClearAllForwardings=yes`：不轉送 ssh-agent，所以遠端的 session 拿不到 Mac 的金鑰；也不開 port forward。
+- **`-n`：** 只做唯讀的事：金鑰檢查、連線測試、遠端的 `run-deck-up -n`、讀 `agent-deck list`；列出會執行的 cmux 指令，不開分頁、不改遠端的 session。
+- **`--restart`：** 只作用在本機分頁。遠端的 session 一律不停止、也不重啟；要停就 `ssh -t agent@modern-caffeine agent-deck`。
+- 有問題時 exit 1；本機的角色照常處理。
+- `scripts/test-remote-sessions.sh` 以假的 ssh 驗證金鑰檢查和連線測試。
 
 ## 在 macOS 和 Linux 上使用
 
@@ -162,14 +188,52 @@ iTerm2、cmux、`osascript`、`open`、Brilliant、Claude in Chrome、computer u
 - Codex 的 workspace-write sandbox 在 agent-host 上起不來，2026-12-03 驗證：Ubuntu 24.04 限制無特權帳號建立 user namespace（`kernel.apparmor_restrict_unprivileged_userns` 是 1），bubblewrap 回報 `bwrap: setting up uid map: Permission denied`。`codex exec` 仍以 exit 0 結束，所以 `run-review.sh` 每一輪先用 `codex sandbox ... -- true` 探測 sandbox。起不來就把 Codex 記成無法執行（附上第一行錯誤），換下一個審查者（`claude -p`）。`scripts/test-run-review.sh` 用 stub 驗證這個判斷。絕不改用不帶 sandbox 的參數，也不放寬審查者的限制。
 - `claude -p` 在 agent-host 上的限制有效：`--allowedTools` 允許的 `cat` 能跑，`touch`、寫檔工具和 `gh pr merge` 都被擋。
 
+### 從 Mac 連到 agent 帳號
+
+`run-cmux-up` 和 `outbox-pull` 以 `agent@modern-caffeine` 連線。Owner 在 Mac 上設定一次：
+
+- **agent 專用的金鑰**，不用 `sohoffice-claude_ed25519`（那把只給 `claude` 帳號；`run-cmux-up` 會拒絕）。例如：
+
+  ```sh
+  ssh-keygen -t ed25519 -f ~/.ssh/agent-modern-caffeine_ed25519
+  ```
+
+- **`~/.ssh/config`：** 以 `Match` 只設定以 `agent` 連線時的金鑰，不改以其他帳號連這台主機時的設定：
+
+  ```text
+  Match originalhost modern-caffeine user agent
+    IdentityFile ~/.ssh/agent-modern-caffeine_ed25519
+    IdentitiesOnly yes
+    ForwardAgent no
+    ServerAliveInterval 15
+  ```
+
+  `ServerAliveInterval` 讓斷掉的連線在一分鐘內被發現，分頁才會顯示斷線。
+- **設定 `sohoffice-claude_ed25519` 的區塊要限定為 `user claude`**，例如 `Match originalhost modern-caffeine user claude`。`IdentityFile` 會累加：沒有限定帳號的 `Host modern-caffeine` 區塊裡的金鑰，以 `agent` 連線時也會用到。
+- **遠端的 `~/.ssh/authorized_keys`：** 這把公鑰那一行建議加上前綴，只留需要的功能：
+
+  ```text
+  restrict,pty,port-forwarding,permitopen="127.0.0.1:8721" ssh-ed25519 AAAA... mac-to-agent@modern-caffeine
+  ```
+
+  `restrict` 關掉所有轉送和 pty；`pty` 讓分頁能接上 agent-deck；`port-forwarding` 加 `permitopen` 只開放轉到 md-preview（`127.0.0.1:8721`，見〈[路徑與外部工具](#路徑與外部工具)〉）。`authorized_keys` 由 Owner 修改，腳本不會碰。
+- **自己確認：**
+
+  ```sh
+  ssh -G agent@modern-caffeine | grep -iE '^(user|identityfile|identitiesonly|forwardagent) '
+  ```
+
+  要看到 `user agent`、`identitiesonly yes`、`forwardagent no`，以及只有 agent 專用的那把 `identityfile`。
+
 ### session 分在兩台機器
 
-專案的 session 可以分在兩台機器上跑，例如 orchestrator 在 agent-host、designer 在 Mac。
+專案的 session 可以分在兩台機器上跑，例如 orchestrator 在 agent-host（modern-caffeine）、designer 在 Mac。
 
-- `.claude/sessions.json` 的 session 可以加選填欄位 `"machine": "<機器標籤>"`。
-- 每台機器有自己的標籤：環境變數 `SOHOFFICE_MACHINE`，沒有的話讀 `${XDG_CONFIG_HOME:-~/.config}/sohoffice-claude/machine` 的第一行。agent-host 上寫 `agent-host`；Mac 不用設。
+- `.claude/sessions.json` 的 session 可以加選填欄位 `"machine": "<機器標籤>"`。標籤寫具體的主機名稱，例如 `modern-caffeine`，不寫 `agent-host` 這種群組：Mac 上的 `run-cmux-up` 也以它當 ssh 的主機（Owner 2026-12-04 決定，#42）。
+- 每台機器有自己的標籤：環境變數 `SOHOFFICE_MACHINE`，沒有的話讀 `${XDG_CONFIG_HOME:-~/.config}/sohoffice-claude/machine` 的第一行。modern-caffeine 的 `agent` 帳號寫 `modern-caffeine`；Mac 不用設。
 - 有 `machine` 的 session 只在標籤相同的機器上啟動；沒有 `machine` 的 session 只在沒有標籤的機器上啟動。所以沒用到這個欄位的專案，在 Mac 上行為完全不變。
-- `run-deck-up`、`run-cmux-up` 會列出被略過的 session（`orchestrator: runs on agent-host; skipped on this machine`），`-n` 也一樣。Claude Sessions VS Code 擴充套件也不顯示、不啟動別台機器的 session。
+- `run-deck-up` 會列出被略過的 session（`orchestrator: runs on modern-caffeine; skipped on this machine`），`-n` 也一樣。Claude Sessions VS Code 擴充套件也不顯示、不啟動別台機器的 session。
+- Mac 上的 `run-cmux-up` 則在那台機器上啟動它們，並開分頁接上；見〈[別台機器上的角色](#別台機器上的角色)〉。在有標籤的機器上，沒有 `machine` 的 session 仍只列出、略過。
 - `parent` 指向別台機器上的 session 時，`run-deck-up` 新建的 session 不設 parent，既有的 session 若還連著舊的 parent 就解除（`agent-deck session unset-parent`），並說明原因：agent-deck 的 parent 關係只在同一台機器上。
 
 ### 跨機器聯絡
@@ -185,6 +249,7 @@ iTerm2、cmux、`osascript`、`open`、Brilliant、Claude in Chrome、computer u
   - 送出時只得到「伺服器已收下」，沒有送達或已讀回條。是否交給對方，由收件 session 的權限設定決定，例如自動模式會直接收下。
   - 要確認對方收到，就請它回覆。
 - 別台機器 session 傳來的訊息和其他 session 間的訊息一樣，不算 Owner 的核准或決定。
+- Mac 上以 `run-cmux-up` 開的分頁只是接上遠端的 session，Remote Control 名稱不變。同一個角色不要同時在兩台機器上跑，否則會有兩個同名的 Remote Control session；`run-cmux-up` 會擋下這種情況。
 
 ### 把檔案交給 Owner（outbox）
 
@@ -194,13 +259,7 @@ agent-host 上的 session 不能把檔案放到 Owner 的 Mac 上，例如 playt
 - **Owner（Mac）：** 先執行一次 `just install-outbox-pull`。之後 `outbox-pull duck-king` 會把 `~/outbox/duck-king/` 複製到 `~/Desktop/duck-king-playtest`；第二個參數可以指定別的資料夾。
 - `<name>` 只能用英文字母、數字、`_`、`-`，以及不在開頭的 `.`：rsync 會把來源路徑交給主機的 shell，其他字元一律拒絕。`scripts/test-outbox-pull.sh` 驗證這點。
 - 拉的是 outbox 的完整複本：outbox 裡已經沒有的檔案，Mac 上的那份也會刪掉。只有空的、新的，或之前由 `outbox-pull` 建立的資料夾（裡面有 `.outbox-pull`）才會寫入，其他資料夾一律拒絕，以免刪到別的東西。所以已經有內容的舊資料夾（例如手動複製過的 `~/Desktop/duck-king-playtest`），第一次要先清空。
-- 主機預設是 `agent@modern-caffeine`，可用 `OUTBOX_HOST` 改。金鑰由 ssh 自己的設定決定，所以 Owner 的 `~/.ssh/config` 要指定以 `agent` 連線時用哪把金鑰。用 `Match`，不改以其他帳號連這台主機時的設定：
-
-  ```text
-  Match originalhost modern-caffeine user agent
-    IdentityFile ~/.ssh/<可登入 agent 的金鑰>
-    IdentitiesOnly yes
-  ```
+- 主機預設是 `agent@modern-caffeine`，可用 `OUTBOX_HOST` 改。金鑰由 ssh 自己的設定決定，和 `run-cmux-up` 共用同一個 `Match` 區塊；見〈[從 Mac 連到 agent 帳號](#從-mac-連到-agent-帳號)〉。
 
 ## 新增項目
 
