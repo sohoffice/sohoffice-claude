@@ -185,7 +185,23 @@ iTerm2、cmux、`osascript`、`open`、Brilliant、Claude in Chrome、computer u
 - iTerm2 的 hook 只在 macOS 設定，Linux 上不要加。
 - 機器標籤（見下一節）、Slack 秘密、reviewer App 設定目錄，由 Owner 放置。
 - 在 Linux 上，以 `scripts/test-codex-hook.py` 確認 Codex 的 hook。
-- Codex 的 workspace-write sandbox 在 agent-host 上起不來，2026-12-03 驗證：Ubuntu 24.04 限制無特權帳號建立 user namespace（`kernel.apparmor_restrict_unprivileged_userns` 是 1），bubblewrap 回報 `bwrap: setting up uid map: Permission denied`。`codex exec` 仍以 exit 0 結束，所以 `run-review.sh` 每一輪先用 `codex sandbox ... -- true` 探測 sandbox。起不來就把 Codex 記成無法執行（附上第一行錯誤），換下一個審查者（`claude -p`）。`scripts/test-run-review.sh` 用 stub 驗證這個判斷。絕不改用不帶 sandbox 的參數，也不放寬審查者的限制。
+- Codex 的 workspace-write sandbox 靠 bubblewrap，需要 user namespace。Ubuntu 24.04 限制無特權帳號建立 user namespace（`kernel.apparmor_restrict_unprivileged_userns` 是 1），所以要由 Owner 用 sudo 裝系統的 bwrap，並只給它一個允許 `userns` 的 AppArmor profile：
+
+  ```bash
+  sudo apt install bubblewrap
+  sudo tee /etc/apparmor.d/bwrap <<'EOF'
+  abi <abi/4.0>,
+  include <tunables/global>
+  profile bwrap /usr/bin/bwrap flags=(unconfined) {
+    userns,
+    include if exists <local/bwrap>
+  }
+  EOF
+  sudo apparmor_parser -r /etc/apparmor.d/bwrap
+  ```
+
+  Codex 優先用 `PATH` 上的 `bwrap`，找不到才用它自帶的那份。profile 只給 root 擁有的 `/usr/bin/bwrap`：不給 Codex 自帶的 `bwrap`（在 `agent` 帳號自己能改寫的路徑下，等於讓帳號繞過限制），也不把 sysctl 改成 0（整台機器都失去這項保護）。modern-caffeine 在 2026-12-05 設好，以 `agent` 帳號驗證：`codex sandbox -c sandbox_workspace_write.network_access=true -- true` 以 exit 0 結束（設定前是 `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted`，Codex 自帶的 bwrap 直接跑則是 `bwrap: setting up uid map: Permission denied`）；`codex exec --sandbox workspace-write` 能在工作目錄寫檔；sandbox 裡 `touch /home/agent/...` 回報 `Read-only file system`。
+- 沒設好的主機上 Codex 的 sandbox 起不來，`codex exec` 卻仍以 exit 0 結束，所以 `run-review.sh` 每一輪先用 `codex sandbox ... -- true` 探測 sandbox。起不來就把 Codex 記成無法執行（附上第一行錯誤），換下一個審查者（`claude -p`）。`scripts/test-run-review.sh` 用 stub 驗證這個判斷。絕不改用不帶 sandbox 的參數，也不放寬審查者的限制。
 - `claude -p` 在 agent-host 上的限制有效：`--allowedTools` 允許的 `cat` 能跑，`touch`、寫檔工具和 `gh pr merge` 都被擋。
 
 ### 從 Mac 連到 agent 帳號
