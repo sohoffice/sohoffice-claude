@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Keeps this machine's global skills deployed from the latest main of sohoffice-claude.
+# Usage: skills-sync <path of the sohoffice-claude main clone>
+# Run every 10 minutes by the service local.skills-sync (see install.sh). In the clone it skips when the clone is
+# not on main or has changes to tracked files; otherwise it fetches, fast-forwards to origin/main, and, when HEAD is
+# not the commit it last deployed, runs scripts/skills.sh deploy, which still stops on changes made in ~/.claude/skills.
+# The last deployed commit is kept in $SKILLS_SYNC_STATE (default ~/.claude/skills-sync/deployed-commit), so a
+# deploy that stopped is tried again on the next run.
+# Prints one line per action, for the log; exits 1 when the fetch, the fast-forward or the deploy fails.
+set -uo pipefail
+
+repo=${1:?usage: skills-sync <path of the sohoffice-claude main clone>}
+log() { printf '%s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$*"; }
+git() { command git -C "$repo" "$@"; }
+state=${SKILLS_SYNC_STATE:-$HOME/.claude/skills-sync/deployed-commit}
+
+branch=$(git symbolic-ref --quiet --short HEAD) || branch=detached
+if [ "$branch" != main ]; then
+  log "skipped: $repo is on $branch, not main"
+  exit 0
+fi
+if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+  log "skipped: $repo has uncommitted changes to tracked files"
+  exit 0
+fi
+if ! out=$(git fetch --quiet origin main 2>&1); then
+  log "fetch failed: $out"
+  exit 1
+fi
+before=$(git rev-parse HEAD)
+if [ "$before" != "$(git rev-parse origin/main)" ]; then
+  if ! out=$(git merge --ff-only --quiet origin/main 2>&1); then
+    log "fast-forward failed: $out"
+    exit 1
+  fi
+  log "updated ${before:0:7}..$(git rev-parse --short HEAD)"
+fi
+head=$(git rev-parse HEAD)
+[ "$head" = "$(cat "$state" 2>/dev/null)" ] && exit 0
+if out=$("$repo/scripts/skills.sh" deploy 2>&1); then
+  mkdir -p "$(dirname "$state")" && printf '%s\n' "$head" > "$state"
+  log "deployed ${head:0:7}: $(printf '%s' "$out" | grep -c '^deployed ') skills"
+else
+  log "deploy stopped: $out"
+  exit 1
+fi

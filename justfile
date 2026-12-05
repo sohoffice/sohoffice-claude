@@ -42,6 +42,10 @@ install-gh-tickets:
 install-role-context:
     @role-context/install.sh
 
+# Copy skills-sync to ~/.claude/skills-sync and (re)load local.skills-sync, which deploys the global skills from this clone's latest main every 10 minutes
+install-skills-sync:
+    @skills-sync/install.sh
+
 # Copy session-watchdog to ~/.claude/session-watchdog and (re)load its launchd agent, local.session-watchdog
 install-session-watchdog:
     @session-watchdog/install.sh
