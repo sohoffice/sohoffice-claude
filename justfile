@@ -34,6 +34,10 @@ install-outbox-pull:
 install-md-preview:
     @md-preview/install.sh
 
+# Link gh-tickets/gh-tickets into ~/.local/bin, so `gh-tickets --project <owner>/<number>` lists a board's issues by type, label and status
+install-gh-tickets:
+    @mkdir -p ~/.local/bin && ln -sf "{{justfile_directory()}}/gh-tickets/gh-tickets" ~/.local/bin/gh-tickets && echo "linked ~/.local/bin/gh-tickets"
+
 # Copy session-watchdog to ~/.claude/session-watchdog and (re)load its launchd agent, local.session-watchdog
 install-session-watchdog:
     @session-watchdog/install.sh

@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""List the issues on a GitHub project board that match a type, labels and a status.
+
+Usage:
+  gh-tickets --project <owner>/<number> [--type T] [--label L]... [--status S]
+             [--state open|closed|all] [--format json|table]
+
+It reads every item of the board through `gh api graphql`, keeps the issues,
+and filters them case-insensitively: --type by GitHub's issue type, --label by
+labels (every one given must be present), --status by the board's Status field,
+--state by the issue's state (default open). It prints a JSON array, or a table
+with --format table. Exit status: 0 on success, 2 on a usage error or when the
+project cannot be read.
+"""
+
+import argparse
+import json
+import subprocess
+import sys
+
+ITEMS = """
+query($owner: String!, $number: Int!, $cursor: String) {
+  %s(login: $owner) {
+    projectV2(number: $number) {
+      items(first: 100, after: $cursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          status: fieldValueByName(name: "Status") {
+            ... on ProjectV2ItemFieldSingleSelectValue { name }
+          }
+          content {
+            ... on Issue {
+              number title url state
+              repository { nameWithOwner }
+              issueType { name }
+              labels(first: 100) { nodes { name } }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+"""
+
+
+class Failure(Exception):
+    pass
+
+
+def graphql(query, **variables):
+    args = ["gh", "api", "graphql", "-f", "query=" + query]
+    for name, value in variables.items():
+        if value is not None:
+            args += ["-F" if isinstance(value, int) else "-f", f"{name}={value}"]
+    result = subprocess.run(args, capture_output=True, text=True)
+    try:
+        reply = json.loads(result.stdout or "{}")
+    except json.JSONDecodeError:
+        reply = {}
+    if result.returncode != 0 and not reply.get("errors"):
+        raise Failure((result.stderr or result.stdout).strip() or "gh api graphql failed")
+    return reply
+
+
+def not_found(errors, kind):
+    """Whether the errors say only that the owner, as this kind, or its project does not exist."""
+    return bool(errors) and all(
+        error.get("type") == "NOT_FOUND" and error.get("path") in ([kind], [kind, "projectV2"])
+        for error in errors)
+
+
+def project_items(owner, number):
+    """Every item of the board, trying the owner as an organization, then as a user.
+
+    Any GraphQL error other than the owner or project not being found fails the
+    whole read, even with data beside it, so a partial reply is never taken for
+    the full board."""
+    for kind in ("organization", "user"):
+        items, cursor = [], None
+        while True:
+            reply = graphql(ITEMS % kind, owner=owner, number=number, cursor=cursor)
+            errors = reply.get("errors") or []
+            if errors and not not_found(errors, kind):
+                raise Failure("; ".join(error.get("message", "unknown GraphQL error") for error in errors))
+            project = ((reply.get("data") or {}).get(kind) or {}).get("projectV2")
+            if project is None:
+                break
+            page = project["items"]
+            items += page["nodes"]
+            if not page["pageInfo"]["hasNextPage"]:
+                return items
+            cursor = page["pageInfo"]["endCursor"]
+        if items:
+            break
+    raise Failure(f"cannot read project {owner}/{number}: no such project, or no access to it")
+
+
+def issue_of(item):
+    content = item.get("content") or {}
+    if "number" not in content:
+        return None  # a pull request or a draft item
+    return {
+        "number": content["number"],
+        "title": content["title"],
+        "url": content["url"],
+        "repository": content["repository"]["nameWithOwner"],
+        "state": content["state"].lower(),
+        "type": (content.get("issueType") or {}).get("name"),
+        "status": (item.get("status") or {}).get("name"),
+        "labels": [label["name"] for label in content["labels"]["nodes"]],
+    }
+
+
+def matches(issue, kind, labels, status, state):
+    fold = str.casefold
+    if state != "all" and issue["state"] != state:
+        return False
+    if kind is not None and fold(issue["type"] or "") != fold(kind):
+        return False
+    if status is not None and fold(issue["status"] or "") != fold(status):
+        return False
+    have = {fold(name) for name in issue["labels"]}
+    return all(fold(name) in have for name in labels)
+
+
+def table(issues):
+    rows = [["#", "TYPE", "STATUS", "LABELS", "TITLE"]]
+    for issue in issues:
+        rows.append([f"{issue['repository']}#{issue['number']}", issue["type"] or "-",
+                     issue["status"] or "-", ",".join(issue["labels"]) or "-", issue["title"]])
+    widths = [max(len(row[i]) for row in rows) for i in range(4)]
+    return "\n".join("  ".join(cell.ljust(widths[i]) if i < 4 else cell for i, cell in enumerate(row))
+                     for row in rows)
+
+
+def project_ref(text):
+    owner, _, number = text.rpartition("/")
+    if not owner or not number.isdigit():
+        raise argparse.ArgumentTypeError("give the project as <owner>/<number>, such as sohoffice-next/3")
+    return owner, int(number)
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(prog="gh-tickets", description=__doc__.split("\n")[0])
+    parser.add_argument("--project", required=True, type=project_ref, help="<owner>/<number> of the project board")
+    parser.add_argument("--type", help="GitHub issue type, such as Bug")
+    parser.add_argument("--label", action="append", default=[], help="a label the issue must have; repeat for more")
+    parser.add_argument("--status", help="the board's Status, such as Ready")
+    parser.add_argument("--state", type=str.casefold, choices=["open", "closed", "all"], default="open")
+    parser.add_argument("--format", choices=["json", "table"], default="json")
+    args = parser.parse_args(argv)
+
+    owner, number = args.project
+    try:
+        items = project_items(owner, number)
+    except Failure as failure:
+        print(f"gh-tickets: {failure}", file=sys.stderr)
+        return 2
+    issues = [issue for issue in map(issue_of, items) if issue is not None]
+    found = [issue for issue in issues if matches(issue, args.type, args.label, args.status, args.state)]
+    found.sort(key=lambda issue: (issue["repository"], issue["number"]))
+    print(json.dumps(found, indent=2, ensure_ascii=False) if args.format == "json" else table(found))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
