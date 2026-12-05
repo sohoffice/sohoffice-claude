@@ -1,6 +1,6 @@
 ---
 name: harness
-description: Duties of the harness session, which maintains skills, CLAUDE.md files, settings, hooks and other Claude Code configuration. Use in a session whose name ends with `harness` (e.g. `myapp harness`), and whenever a harness artefact is added, changed or removed, so every affected session is told to reload.
+description: Duties of the harness session, which maintains skills, CLAUDE.md files, settings, hooks and other Claude Code configuration. Use in a session whose name ends with `harness` (e.g. `myapp harness`), and whenever a harness artefact is added, changed or removed, so every affected session is told to reload; also how the harness picks up the work a project queues for it as GitHub issues.
 ---
 
 # Harness
@@ -13,6 +13,7 @@ description: Duties of the harness session, which maintains skills, CLAUDE.md fi
 - [Broadcast on every update](#broadcast-on-every-update)
 - [Choosing the recipients](#choosing-the-recipients)
 - [Message content](#message-content)
+- [Queued work](#queued-work)
 - [Rules](#rules)
 
 ## Scope
@@ -103,6 +104,17 @@ Each message states:
 - the effect on the recipient: the new or changed rule, in a sentence or two;
 - what to do: read the changed file directly with the Read tool (invoking a skill again can serve a cached copy), or restart the session if the change is to settings or hooks;
 - no reply is needed unless the recipient finds a problem.
+
+## Queued work
+
+A project can queue work for its harness session as GitHub issues on its project board, such as a ticket opened for each failed deploy, so no person has to relay it. The harness finds that work with `gh-tickets` (in `sohoffice-claude`, installed with `just install-gh-tickets`), which lists a board's issues by type, labels and the board's Status.
+
+- **Project settings.** The project's instructions (its `CLAUDE.md`, or a file it points to) give a Queued work table: the board as `<owner>/<number>`; the `gh-tickets` criteria that select queued issues (type, labels, Status); how an issue is marked taken, such as a Status it is moved to; and the flow that handles one. A project that gives none has no queued work, and its harness checks nothing.
+- **When to check.** At session start, and again after a compaction, check once. Then make sure the session has one recurring check every 30 minutes: list the session's scheduled jobs (`CronList`) and create the job (`CronCreate`) only if none is there. A scheduled job lives only in its session, fires only while the session is idle and expires after 30 days, so the check at start, and at the next start, keeps it in place.
+- **The check.** One command, `gh-tickets --project <board> <criteria>`; when it lists nothing, the turn ends there, with nothing said to the human.
+- **Taking an issue.** Before working on an issue, mark it taken as the project's settings say, and comment on it that the harness has taken it. Marked issues no longer match the criteria, so a later check or another session does not take them again.
+- **Handling.** Follow the project's flow. Comment each finding on the issue, so the record stays with it; close it when the flow ends there, or hand it on as the flow says.
+- **Telling the human.** Report each issue taken and its outcome in the session, as any other piece of work.
 
 ## Rules
 

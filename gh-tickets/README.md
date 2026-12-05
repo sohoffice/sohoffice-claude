@@ -11,6 +11,8 @@
 
 列出 GitHub project board 上符合條件的 issue：依 issue type、label、board 的 Status 欄位和 issue 狀態篩選。讓 session 不必有人轉告，也能找到排隊中的工作，例如某個專案還在 Backlog、帶 `staging-failure` label 的 ticket。
 
+harness skill 的〈Queued work〉一節說明 harness session 怎麼用它定時找出專案排給它的工作。
+
 它用 `gh api graphql` 讀 board，所以需要已登入、看得到該 board 的 `gh`；只用 Python 標準函式庫。
 
 ## 安裝
