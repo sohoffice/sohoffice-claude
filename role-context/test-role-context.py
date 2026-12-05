@@ -8,6 +8,8 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import shlex
+import stat
 import subprocess
 import sys
 import tempfile
@@ -89,20 +91,37 @@ class ArgvTest(unittest.TestCase):
 
 
 class InstallTest(unittest.TestCase):
+    def install(self, home, umask=0o022):
+        env = {**os.environ, "HOME": home}
+        subprocess.run(["bash", "-c", f"umask {umask:03o}; bash {shlex.quote(str(HERE / 'install.sh'))}"],
+                       env=env, check=True, capture_output=True)
+
     def test_registers_once_and_keeps_other_settings(self):
-        with tempfile.TemporaryDirectory() as home:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = os.path.join(tmp, "home with spaces")
             settings = Path(home) / ".claude" / "settings.json"
-            settings.parent.mkdir()
+            settings.parent.mkdir(parents=True)
             settings.write_text(json.dumps({"model": "opus", "hooks": {"SessionStart": [
                 {"matcher": "startup", "hooks": [{"type": "command", "command": "other"}]}]}}))
-            env = {**os.environ, "HOME": home}
+            settings.chmod(0o600)
             for _ in range(2):
-                subprocess.run(["bash", str(HERE / "install.sh")], env=env, check=True, capture_output=True)
+                self.install(home)
             data = json.loads(settings.read_text())
             self.assertEqual(data["model"], "opus")
             commands = [h["command"] for g in data["hooks"]["SessionStart"] for h in g["hooks"]]
-            self.assertEqual(commands, ["other", f"/usr/bin/python3 {home}/.claude/role-context/role-context"])
-            self.assertTrue((Path(home) / ".claude" / "role-context" / "role-context").is_file())
+            script = f"{home}/.claude/role-context/role-context"
+            self.assertEqual(commands, ["other", shlex.join(["/usr/bin/python3", script])])
+            self.assertEqual(stat.S_IMODE(settings.stat().st_mode), 0o600)
+            # The registered command runs as saved, even with a space in the path.
+            run = subprocess.run(["sh", "-c", commands[1]], input="{}", capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0)
+            self.assertNotIn("No such file", run.stderr)
+
+    def test_new_settings_file_is_private(self):
+        with tempfile.TemporaryDirectory() as home:
+            self.install(home)
+            settings = Path(home) / ".claude" / "settings.json"
+            self.assertEqual(stat.S_IMODE(settings.stat().st_mode), 0o600)
 
 
 if __name__ == "__main__":
