@@ -37,6 +37,7 @@
 | [session-watchdog](session-watchdog/README.md) | 腳本 | 每 10 分鐘檢查 agent-deck 的 Claude session：subagent 或 session 本身的對話紀錄 20 分鐘沒有寫入、工作又還沒結束時，傳訊請那個 session 確認；由 launchd（macOS）或 systemd timer（Linux）執行，以 `just install-session-watchdog` 安裝 |
 | [gh-tickets](gh-tickets/README.md) | 腳本 | 列出 GitHub project board 上符合條件的 issue，可依 issue type、label、board 的 Status 和 issue 狀態篩選，輸出 JSON；讓 session 自己找到排隊中的工作，以 `just install-gh-tickets` 安裝 |
 | [role-context](role-context/README.md) | Claude Code hook | SessionStart hook：每次啟動、resume、compact 時，把啟動工具交給 session 的角色提示再送進對話，因為 resume 不會套用新的 `--append-system-prompt`；沒有角色的角色 session 會收到警告。以 `just install-role-context` 安裝 |
+| [skills-sync](skills-sync/README.md) | 腳本 | 每 10 分鐘把主 clone 更新到最新的 `main`，有新的 commit 就部署全域 skills，讓 harness 不在的那台機器也跟得上；由 launchd（macOS）或 systemd timer（Linux）執行，以 `just install-skills-sync` 安裝 |
 
 ## 目錄結構
 
@@ -48,6 +49,7 @@ md-preview/         本機檔案瀏覽器 md-preview，以 just install-md-previ
 session-watchdog/   找出停住的 session 與 subagent 並通知該 session 的腳本，以 just install-session-watchdog 安裝
 gh-tickets/         依 type、label、Status 列出 project board 上 issue 的腳本，以 just install-gh-tickets 安裝
 role-context/       每次 session 啟動都送回角色提示的 SessionStart hook，以 just install-role-context 安裝
+skills-sync/        定時把主 clone 更新到最新 main 並部署全域 skills 的腳本，以 just install-skills-sync 安裝
 ```
 
 ## 部署全域 skills
@@ -63,6 +65,7 @@ just deploy-skills
 - 如果 `~/.claude/skills/` 在上次部署之後被 repo 以外的方式改過，會停下來並顯示差異。這包括部署出去的 skill 被修改或刪除，或多了一個 repo 沒有的 skill 目錄。處理方式：把修改搬回 `skills/` 再部署，或以 `just deploy-skills force` 捨棄那些修改。內容跟 repo 完全相同的 skill（例如別人手動複製過去）不算修改，不會擋下部署，部署時會更新它的紀錄。
 - 只檢查、不部署：`just check-skills`。
 - 執行中的 session 只在啟動時載入 skills，部署後要請它們重讀改過的 `SKILL.md`。
+- 不在 harness 那台機器上的 session：裝了 [skills-sync](skills-sync/README.md) 的機器會在 10 分鐘內自己部署。
 
 ### 每天檢查
 
@@ -156,7 +159,7 @@ run-cmux-up --restart   # 參數不對的本機分頁也關掉重開，接回原
 
 ### 常駐服務
 
-`just install-md-preview`、`just install-session-watchdog` 都用 `scripts/service.sh` 安裝服務：每個服務只描述一次（label、執行檔與參數、常駐或間隔、log），再依系統產生設定。
+`just install-md-preview`、`just install-session-watchdog`、`just install-skills-sync` 都用 `scripts/service.sh` 安裝服務：每個服務只描述一次（label、執行檔與參數、常駐或間隔、log），再依系統產生設定。
 
 | | macOS | Linux |
 |---|---|---|
@@ -184,7 +187,7 @@ iTerm2、cmux、`osascript`、`open`、Brilliant、Claude in Chrome、computer u
 
 使用者層級的 `~/.claude/settings.json`、全域 `CLAUDE.md`、status line 腳本不在這個 repo 裡。在新的帳號（例如 agent-host 的 `agent`）上要自己設定：
 
-- `just deploy-skills` 部署全域 skills；`just install-role-context` 註冊角色提示的 SessionStart hook；`just install-run-deck-up` 連結 `run-deck-up`；`just install-md-preview`、`just install-session-watchdog` 安裝服務。
+- `just deploy-skills` 部署全域 skills；`just install-role-context` 註冊角色提示的 SessionStart hook；`just install-run-deck-up` 連結 `run-deck-up`；`just install-md-preview`、`just install-session-watchdog` 安裝服務；harness 不在這台機器上時，`just install-skills-sync` 讓全域 skills 自動部署。
 - `agent-deck` 的 hook 指向該帳號自己的 `agent-deck` 路徑（例如 `~/.local/bin/agent-deck`）。
 - iTerm2 的 hook 只在 macOS 設定，Linux 上不要加。
 - 機器標籤（見下一節）、Slack 秘密、reviewer App 設定目錄，由 Owner 放置。

@@ -1,5 +1,5 @@
 # Installs a per-user background service from one description, on macOS as a launchd agent and on Linux as a
-# systemd user unit. Sourced by md-preview/install.sh and session-watchdog/install.sh.
+# systemd user unit. Sourced by md-preview/install.sh, session-watchdog/install.sh and skills-sync/install.sh.
 #
 # service_install <label> <description> <keepalive | every:SECONDS> <log file> <program> [args...]
 #   keepalive      start at load and restart whenever it exits (a server)
