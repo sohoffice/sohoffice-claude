@@ -28,12 +28,18 @@ if ! out=$(git fetch --quiet origin main 2>&1); then
   exit 1
 fi
 before=$(git rev-parse HEAD)
-if [ "$before" != "$(git rev-parse origin/main)" ]; then
-  if ! out=$(git merge --ff-only --quiet origin/main 2>&1); then
+remote=$(git rev-parse origin/main)
+if [ "$before" != "$remote" ]; then
+  # Only a fast-forward: a main ahead of or diverged from origin/main holds commits that never reached it.
+  if ! git merge-base --is-ancestor "$before" "$remote"; then
+    log "not deployed: main has commits origin/main does not"
+    exit 1
+  fi
+  if ! out=$(git merge --ff-only --quiet "$remote" 2>&1); then
     log "fast-forward failed: $out"
     exit 1
   fi
-  log "updated ${before:0:7}..$(git rev-parse --short HEAD)"
+  log "updated ${before:0:7}..${remote:0:7}"
 fi
 head=$(git rev-parse HEAD)
 [ "$head" = "$(cat "$state" 2>/dev/null)" ] && exit 0

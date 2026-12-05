@@ -28,7 +28,7 @@ just install-skills-sync
 ## 每次執行做什麼
 
 1. 主 clone 不在 `main`，或有還沒 commit 的追蹤檔案改動：記一行「skipped」就結束，不動 clone。
-2. `git fetch origin main`，落後的話 fast-forward 到 `origin/main`。不能 fast-forward（本機有 `main` 沒有的 commit）就記下原因、結束。
+2. `git fetch origin main`，落後的話 fast-forward 到 `origin/main`。本機的 `main` 有 `origin/main` 沒有的 commit（超前或分岔）時不部署，記下原因、結束，所以只會部署已經在遠端 `main` 上的內容。
 3. HEAD 不是上次成功部署的 commit 時，執行 `scripts/skills.sh deploy`，跟 `just deploy-skills` 一樣：`~/.claude/skills` 在上次部署後被 repo 以外的方式改過時會停下來，不會用 `force`。成功才記下這個 commit（`~/.claude/skills-sync/deployed-commit`），所以停下來的部署，下次執行會再試，直到有人處理那些改動。
 
 執行中的 session 不會自己重讀 skill；harness 廣播時要說明，另一台機器上的部署會在 10 分鐘內完成（harness skill 的〈Message content〉）。

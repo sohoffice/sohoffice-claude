@@ -50,9 +50,12 @@ rm "$tmp/refuse"
 out=$("$sync" "$tmp/clone"); rc=$?
 check "then deploys once it can" '[ $rc = 0 ] && [ "$(deploys)" = 3 ]'
 
-push four
 echo local > "$tmp/clone/g"; git -C "$tmp/clone" add g; git -C "$tmp/clone" commit -qm local
 out=$("$sync" "$tmp/clone") && rc=0 || rc=$?
-check "diverged: exits 1, no deploy" '[ $rc = 1 ] && grep -q "fast-forward failed" <<<"$out" && [ "$(deploys)" = 3 ]'
+check "ahead of origin/main: exits 1, no deploy" '[ $rc = 1 ] && grep -q "not deployed: main has commits" <<<"$out" && [ "$(deploys)" = 3 ]'
+
+push four
+out=$("$sync" "$tmp/clone") && rc=0 || rc=$?
+check "diverged: exits 1, no deploy" '[ $rc = 1 ] && grep -q "not deployed: main has commits" <<<"$out" && [ "$(deploys)" = 3 ]'
 
 exit $failed
