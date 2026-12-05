@@ -36,6 +36,7 @@
 | [md-preview](md-preview/README.md) | 腳本 | 本機的唯讀檔案瀏覽器：左側檔案樹，Markdown 照 GitHub 排版（含 Mermaid 與大綱），由 launchd（macOS）或 systemd（Linux）常駐；Claude session 用它把檔案給 Owner 看，以 `just install-md-preview` 安裝 |
 | [session-watchdog](session-watchdog/README.md) | 腳本 | 每 10 分鐘檢查 agent-deck 的 Claude session：subagent 或 session 本身的對話紀錄 20 分鐘沒有寫入、工作又還沒結束時，傳訊請那個 session 確認；由 launchd（macOS）或 systemd timer（Linux）執行，以 `just install-session-watchdog` 安裝 |
 | [gh-tickets](gh-tickets/README.md) | 腳本 | 列出 GitHub project board 上符合條件的 issue，可依 issue type、label、board 的 Status 和 issue 狀態篩選，輸出 JSON；讓 session 自己找到排隊中的工作，以 `just install-gh-tickets` 安裝 |
+| [role-context](role-context/README.md) | Claude Code hook | SessionStart hook：每次啟動、resume、compact 時，把啟動工具交給 session 的角色提示再送進對話，因為 resume 不會套用新的 `--append-system-prompt`；沒有角色的角色 session 會收到警告。以 `just install-role-context` 安裝 |
 
 ## 目錄結構
 
@@ -46,6 +47,7 @@ vscode/<擴充套件>/   VS Code 擴充套件
 md-preview/         本機檔案瀏覽器 md-preview，以 just install-md-preview 安裝
 session-watchdog/   找出停住的 session 與 subagent 並通知該 session 的腳本，以 just install-session-watchdog 安裝
 gh-tickets/         依 type、label、Status 列出 project board 上 issue 的腳本，以 just install-gh-tickets 安裝
+role-context/       每次 session 啟動都送回角色提示的 SessionStart hook，以 just install-role-context 安裝
 ```
 
 ## 部署全域 skills
@@ -104,7 +106,7 @@ run-cmux-up --restart   # 參數不對的本機分頁也關掉重開，接回原
 - **別台機器的角色：** `sessions.json` 標了別台機器（`machine`）的角色，在那台機器上啟動，再在這個 workspace 開分頁接上；見下面的〈[別台機器上的角色](#別台機器上的角色)〉。
 - **workspace：** 用標題是 `sessions.json` 的 `project` 的那個 workspace。沒有的話，找含有某個角色分頁的 workspace，並改名成 `project`；兩者都沒有，就以專案資料夾為 cwd 建一個新的。
 - **分頁：** 每個角色一個分頁，以 `claude --name "<project> <role>"` 執行，參數跟 VS Code 擴充套件相同：`--append-system-prompt` 角色提示、`--model`、`--effort`、`--remote-control="<project> <role>"`（`remoteControl` 為 true 時；寫成一個參數，因為分開寫的話 cmux 記錄時會漏掉名稱），一律加 `--permission-mode auto`。角色分頁依 `sessions.json` 的順序排在最前面。
-- **cmux 重開時：** cmux 會記下每個分頁的 Claude 對話和**啟動參數**，重開時用 `claude --resume <對話> <啟動參數>` 自動接回。所以分頁只要經過這個腳本開過一次，之後重開 cmux 也會保留角色提示、model 和 effort。不經過腳本、只用 `claude` 開的分頁就沒有這些設定。
+- **cmux 重開時：** cmux 會記下每個分頁的 Claude 對話和**啟動參數**，重開時用 `claude --resume <對話> <啟動參數>` 自動接回。所以分頁只要經過這個腳本開過一次，之後重開 cmux 也會保留角色提示、model 和 effort。不經過腳本、只用 `claude` 開的分頁就沒有這些設定。注意：`--append-system-prompt` 只在對話建立時生效，`--resume` 接回的對話沿用建立時的系統提示；所以角色提示要靠 [role-context](role-context/README.md) hook 在每次啟動時再送一次。
 - **已經在跑的分頁：** 啟動參數和 `sessions.json` 相符就不動。不相符時列出來，最後以 exit 1 結束；加 `--restart` 會強制關掉它，用同一段對話重開，正在進行的工作會被中斷。執行腳本的那個分頁不論 claude 是否在跑，都不會被關，要從別的分頁再跑一次。
 - **claude 已結束的分頁：** 關掉後重開，接回同一段對話。
 - **還沒有分頁的角色：** 續用這個資料夾裡名稱是 `<project> <role>` 或 `<role>` 的最新一段對話。都找不到才建立全新的 session，並送出站立訊息。
@@ -182,7 +184,7 @@ iTerm2、cmux、`osascript`、`open`、Brilliant、Claude in Chrome、computer u
 
 使用者層級的 `~/.claude/settings.json`、全域 `CLAUDE.md`、status line 腳本不在這個 repo 裡。在新的帳號（例如 agent-host 的 `agent`）上要自己設定：
 
-- `just deploy-skills` 部署全域 skills；`just install-run-deck-up` 連結 `run-deck-up`；`just install-md-preview`、`just install-session-watchdog` 安裝服務。
+- `just deploy-skills` 部署全域 skills；`just install-role-context` 註冊角色提示的 SessionStart hook；`just install-run-deck-up` 連結 `run-deck-up`；`just install-md-preview`、`just install-session-watchdog` 安裝服務。
 - `agent-deck` 的 hook 指向該帳號自己的 `agent-deck` 路徑（例如 `~/.local/bin/agent-deck`）。
 - iTerm2 的 hook 只在 macOS 設定，Linux 上不要加。
 - 機器標籤（見下一節）、Slack 秘密、reviewer App 設定目錄，由 Owner 放置。

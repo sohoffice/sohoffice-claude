@@ -38,6 +38,10 @@ install-md-preview:
 install-gh-tickets:
     @mkdir -p ~/.local/bin && ln -sf "{{justfile_directory()}}/gh-tickets/gh-tickets" ~/.local/bin/gh-tickets && echo "linked ~/.local/bin/gh-tickets"
 
+# Copy role-context to ~/.claude/role-context and register it as a SessionStart hook, so every session gets its role prompt again on each start, resume and compact
+install-role-context:
+    @role-context/install.sh
+
 # Copy session-watchdog to ~/.claude/session-watchdog and (re)load its launchd agent, local.session-watchdog
 install-session-watchdog:
     @session-watchdog/install.sh
