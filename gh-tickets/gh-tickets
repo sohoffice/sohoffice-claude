@@ -63,12 +63,26 @@ def graphql(query, **variables):
     return reply
 
 
+def not_found(errors, kind):
+    """Whether the errors say only that the owner, as this kind, or its project does not exist."""
+    return bool(errors) and all(
+        error.get("type") == "NOT_FOUND" and error.get("path") in ([kind], [kind, "projectV2"])
+        for error in errors)
+
+
 def project_items(owner, number):
-    """Every item of the board, trying the owner as an organization, then as a user."""
+    """Every item of the board, trying the owner as an organization, then as a user.
+
+    Any GraphQL error other than the owner or project not being found fails the
+    whole read, even with data beside it, so a partial reply is never taken for
+    the full board."""
     for kind in ("organization", "user"):
         items, cursor = [], None
         while True:
             reply = graphql(ITEMS % kind, owner=owner, number=number, cursor=cursor)
+            errors = reply.get("errors") or []
+            if errors and not not_found(errors, kind):
+                raise Failure("; ".join(error.get("message", "unknown GraphQL error") for error in errors))
             project = ((reply.get("data") or {}).get(kind) or {}).get("projectV2")
             if project is None:
                 break
@@ -133,7 +147,7 @@ def main(argv):
     parser.add_argument("--type", help="GitHub issue type, such as Bug")
     parser.add_argument("--label", action="append", default=[], help="a label the issue must have; repeat for more")
     parser.add_argument("--status", help="the board's Status, such as Ready")
-    parser.add_argument("--state", choices=["open", "closed", "all"], default="open")
+    parser.add_argument("--state", type=str.casefold, choices=["open", "closed", "all"], default="open")
     parser.add_argument("--format", choices=["json", "table"], default="json")
     args = parser.parse_args(argv)
 

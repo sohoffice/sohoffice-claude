@@ -50,12 +50,19 @@ STUB = textwrap.dedent("""\
     cursor = next((a[7:] for a in args if a.startswith("cursor=")), None)
     pages = json.loads(os.environ["STUB_PAGES"])
     if kind != os.environ["STUB_KIND"]:
-        print(json.dumps({"data": {kind: None}, "errors": [{"message": "Could not resolve"}]}))
+        print(json.dumps({"data": {kind: None}, "errors": [
+            {"type": "NOT_FOUND", "path": [kind], "message": "Could not resolve to an owner"}]}))
         sys.exit(1)
     if not pages:
-        print(json.dumps({"data": {kind: {"projectV2": None}}}))
-        sys.exit(0)
+        print(json.dumps({"data": {kind: {"projectV2": None}}, "errors": [
+            {"type": "NOT_FOUND", "path": [kind, "projectV2"], "message": "Could not resolve to a ProjectV2"}]}))
+        sys.exit(1)
     index = 0 if cursor is None else int(cursor)
+    if os.environ.get("STUB_PARTIAL") and index == 0:
+        page = {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": pages[0]}
+        print(json.dumps({"data": {kind: {"projectV2": {"items": page}}}, "errors": [
+            {"type": "MAX_NODE_LIMIT_EXCEEDED", "path": [kind, "projectV2", "items"], "message": "resource limit"}]}))
+        sys.exit(1)
     more = index + 1 < len(pages)
     page = {"pageInfo": {"hasNextPage": more, "endCursor": str(index + 1) if more else None}, "nodes": pages[index]}
     print(json.dumps({"data": {kind: {"projectV2": {"items": page}}}}))
@@ -96,6 +103,17 @@ class GhTickets(unittest.TestCase):
     def test_state_all_and_closed(self):
         self.assertEqual(self.numbers("--state", "all"), [1, 2, 3, 4])
         self.assertEqual(self.numbers("--state", "closed"), [2])
+
+    def test_state_ignores_case(self):
+        self.assertEqual(self.numbers("--state", "ALL"), [1, 2, 3, 4])
+        self.assertEqual(self.numbers("--state", "Closed"), [2])
+        self.assertEqual(self.numbers("--state", "OPEN"), [1, 3, 4])
+
+    def test_a_partial_reply_with_errors_fails(self):
+        result = self.run_tool("--project", "o/3", STUB_PARTIAL="1")
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("resource limit", result.stderr)
 
     def test_type_ignores_case_and_never_reads_labels(self):
         self.assertEqual(self.numbers("--type", "BUG"), [3, 4])
