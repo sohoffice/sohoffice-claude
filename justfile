@@ -49,3 +49,7 @@ install-skills-sync:
 # Copy session-watchdog to ~/.claude/session-watchdog and (re)load its launchd agent, local.session-watchdog
 install-session-watchdog:
     @session-watchdog/install.sh
+
+# Copy the agents-tree custom sidebar to ~/.config/cmux/sidebars; pick it from the sidebar button's right-click menu
+install-cmux-sidebar:
+    @cmux-sidebar/install.sh

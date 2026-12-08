@@ -37,6 +37,7 @@
 | [session-watchdog](session-watchdog/README.md) | 腳本 | 每 10 分鐘檢查 agent-deck 的 Claude session：subagent 或 session 本身的對話紀錄 20 分鐘沒有寫入、工作又還沒結束時，傳訊請那個 session 確認；由 launchd（macOS）或 systemd timer（Linux）執行，以 `just install-session-watchdog` 安裝 |
 | [gh-tickets](gh-tickets/README.md) | 腳本 | 列出 GitHub project board 上符合條件的 issue，可依 issue type、label、board 的 Status 和 issue 狀態篩選，輸出 JSON；讓 session 自己找到排隊中的工作，以 `just install-gh-tickets` 安裝 |
 | [role-context](role-context/README.md) | Claude Code hook | SessionStart hook：每次啟動、resume、compact 時，把啟動工具交給 session 的角色提示再送進對話，因為 resume 不會套用新的 `--append-system-prompt`；沒有角色的角色 session 會收到警告。以 `just install-role-context` 安裝 |
+| [cmux 側邊欄](cmux-sidebar/README.md) | cmux 自訂側邊欄 | 依群組列出 cmux 工作區，每個工作區底下列出它的 agent session 和狀態（Running、Idle 等），別台機器上的 session 也有；點 session 就切到它的分頁。以 `just install-cmux-sidebar` 安裝 |
 | [skills-sync](skills-sync/README.md) | 腳本 | 每 10 分鐘把主 clone 更新到最新的 `main`，有新的 commit 就部署全域 skills，讓 harness 不在的那台機器也跟得上；由 launchd（macOS）或 systemd timer（Linux）執行，以 `just install-skills-sync` 安裝 |
 
 ## 目錄結構
@@ -50,6 +51,7 @@ session-watchdog/   找出停住的 session 與 subagent 並通知該 session �
 gh-tickets/         依 type、label、Status 列出 project board 上 issue 的腳本，以 just install-gh-tickets 安裝
 role-context/       每次 session 啟動都送回角色提示的 SessionStart hook，以 just install-role-context 安裝
 skills-sync/        定時把主 clone 更新到最新 main 並部署全域 skills 的腳本，以 just install-skills-sync 安裝
+cmux-sidebar/       cmux 的自訂側邊欄 agents-tree，以 just install-cmux-sidebar 安裝
 ```
 
 ## 部署全域 skills
@@ -133,11 +135,18 @@ run-cmux-up --restart   # 參數不對的本機分頁也關掉重開，接回原
   - 按 `Ctrl+Q`（agent-deck 的 detach）離開，分頁就關掉，遠端的 session 照跑。
   - 連線斷掉時，分頁顯示「Disconnected」，按 Enter 才重新連線，連線前重做金鑰檢查，不會自動一直重試。
   - 再執行一次 `run-cmux-up` 也會重開斷線的分頁。
+- **狀態：** cmux 的 hook 看不到別台機器上的 session，所以分頁裡的 `remote_sessions.py` 在連線期間每 10 秒讀一次 agent-deck 的狀態，接在自己分頁標題的後面，例如 `duck-king harness @modern-caffeine · idle`，給 [cmux 側邊欄](cmux-sidebar/README.md)顯示。
+  - 狀態是 agent-deck 的 `running`、`waiting`、`idle`、`stopped`、`error`；agent-deck 沒列出這個 session 時是 `not running`，連不上或讀不到時是 `offline`，agent-deck 之後新增的狀態是 `unknown`。
+  - 以同一組金鑰檢查和 ssh 選項，加上 `BatchMode=yes`、5 秒連線逾時，不會跳出提示、也不會卡住；`offline` 時改成每 60 秒讀一次。
+  - 同一台機器的分頁共用一條 SSH 連線（`~/.local/state/sohoffice-claude/ssh/` 下的 ControlPath，閒置 60 秒後關閉），不會每 10 秒重新登入一次。在遠端只執行 `agent-deck list --json`。
+  - 由分頁自己的程式改名，是因為 cmux 預設（`cmuxOnly`）只讓從 cmux 終端機啟動的程式操作它；背景服務做不到。
+  - `run-cmux-up` 以分頁裡跑的指令辨認分頁，不看標題，所以狀態不影響它；它把標題改回 `<project> <role> @<machine>` 後，下一次讀取會再接上狀態。
+  - 這個功能加入前開的分頁沒有狀態；關掉分頁再執行一次 `run-cmux-up` 就會有。
 - **ssh 選項：** 一律加 `-o ForwardAgent=no -o ClearAllForwardings=yes`：不轉送 ssh-agent，所以遠端的 session 拿不到 Mac 的金鑰；也不開 port forward。
 - **`-n`：** 只做唯讀的事：金鑰檢查、連線測試、遠端的 `run-deck-up -n`、讀 `agent-deck list`；列出會執行的 cmux 指令，不開分頁、不改遠端的 session。
 - **`--restart`：** 只作用在本機分頁。遠端的 session 一律不停止、也不重啟；要停就 `ssh -t agent@modern-caffeine agent-deck`。
 - 有問題時 exit 1；本機的角色照常處理。
-- `scripts/test-remote-sessions.sh` 以假的 ssh 驗證金鑰檢查和連線測試。
+- `scripts/test-remote-sessions.sh` 以假的 ssh 驗證金鑰檢查和連線測試；`scripts/test-remote-status.sh` 以假的 ssh 和 cmux 驗證狀態的讀取與分頁改名。
 
 ## 在 macOS 和 Linux 上使用
 

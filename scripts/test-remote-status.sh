@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Checks how scripts/remote_sessions.py reads a remote session's agent-deck status and shows it on its cmux tab's
+# title, with a stub ssh and a stub cmux; nothing connects and no tab is renamed.
+# Usage: scripts/test-remote-status.sh
+set -euo pipefail
+
+scripts=$(cd "$(dirname "$0")" && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+mkdir "$tmp/bin" "$tmp/home"
+# The stub ssh: `ssh -G` prints a good config; `-O check` and the shared connection succeed; a command prints
+# $DECK, or fails as an unreachable host does when UNREACHABLE is set.
+cat > "$tmp/bin/ssh" <<'EOF'
+#!/usr/bin/env bash
+[ "$1" = -G ] && { printf 'user agent\nidentitiesonly yes\nidentityfile ~/.ssh/agent-modern-caffeine_ed25519\n'; exit 0; }
+[ -n "${UNREACHABLE:-}" ] && { echo "ssh: connect to host modern-caffeine port 22: Operation timed out" >&2; exit 255; }
+for a in "$@"; do case $a in -O|-N) exit 0 ;; esac; done
+printf '%s' "$DECK"
+EOF
+# The stub cmux: `tree` prints one workspace holding this tab, titled $TITLE; `rename-tab` records its arguments.
+cat > "$tmp/bin/cmux" <<'EOF'
+#!/usr/bin/env bash
+case " $* " in
+  *" tree "*) printf '{"windows":[{"workspaces":[{"id":"WS","panes":[{"surfaces":[{"id":"SURF","title":"%s"}]}]}]}]}' "$TITLE" ;;
+  *" rename-tab "*) printf '%s\n' "$*" >> "$RENAMES" ;;
+esac
+EOF
+chmod +x "$tmp/bin/ssh" "$tmp/bin/cmux"
+
+failed=0
+run() {
+  PATH="$tmp/bin:$PATH" HOME="$tmp/home" PYTHONPATH="$scripts" CMUX_SURFACE_ID=SURF RENAMES="$tmp/renames" \
+    python3 -c "$1"
+}
+expect() {
+  local name=$1 want=$2 got=$3
+  if [ "$got" = "$want" ]; then echo "ok: $name"; else echo "FAIL: $name: got '$got', want '$want'"; failed=1; fi
+}
+
+# status <agent-deck listing> [unreachable]: the status read for session abc-123.
+status() {
+  DECK=$1 UNREACHABLE=${2:-} run 'from remote_sessions import deck_status; print(deck_status("agent@modern-caffeine", "abc-123"))'
+}
+expect "running session" running "$(status '[{"id":"abc-123","status":"running"},{"id":"other","status":"idle"}]')"
+expect "waiting session" waiting "$(status '[{"id":"abc-123","status":"waiting"}]')"
+expect "stopped session" stopped "$(status '[{"id":"abc-123","status":"stopped"}]')"
+expect "session not listed" "not running" "$(status '[{"id":"other","status":"idle"}]')"
+expect "archived session" "not running" "$(status '[{"id":"abc-123","status":"idle","archived":true}]')"
+expect "a status agent-deck adds later" unknown "$(status '[{"id":"abc-123","status":"hibernating"}]')"
+expect "unreadable listing" offline "$(status 'not json')"
+expect "unreachable machine" offline "$(status '[]' 1)"
+
+# show <tab title> <python state>: the rename-tab call show_status makes, if any.
+show() {
+  rm -f "$tmp/renames"
+  TITLE=$1 run "from remote_sessions import show_status; show_status($2)"
+  cat "$tmp/renames" 2>/dev/null || true
+}
+expect "adds the status" \
+  "rename-tab --workspace WS --surface SURF duck-king harness @modern-caffeine · idle" "$(show 'duck-king harness @modern-caffeine' '"idle"')"
+expect "replaces the status" \
+  "rename-tab --workspace WS --surface SURF duck-king harness @modern-caffeine · not running" "$(show 'duck-king harness @modern-caffeine · running' '"not running"')"
+expect "leaves an unchanged title alone" "" "$(show 'duck-king harness @modern-caffeine · idle' '"idle"')"
+expect "takes the status off" \
+  "rename-tab --workspace WS --surface SURF duck-king harness @modern-caffeine" "$(show 'duck-king harness @modern-caffeine · offline' None)"
+expect "leaves an untitled tab alone" "" "$(show '' '"idle"')"
+
+exit $failed
