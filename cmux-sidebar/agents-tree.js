@@ -604,7 +604,10 @@ function groupHeader(groupId) {
   const anchor = () => (data.workspaces() ?? []).find((w) => w.id === g().anchorId);
   const groupAct = (action) => () =>
     cmux("workspace.group.action", { group_id: groupId, action });
-  return HStack({ spacing: 6 }, [
+  // The anchor workspace IS the header, so its sessions are listed under the
+  // header (while the group is expanded), not under a row of their own.
+  return VStack({ spacing: 3 }, [
+  HStack({ spacing: 6 }, [
     // The chevron toggles collapse; clicking anywhere else selects the
     // group's anchor workspace (built-in sidebar behavior). Chevron only,
     // no folder icon. One glyph that ROTATES (right -> down on expand):
@@ -619,6 +622,14 @@ function groupHeader(groupId) {
       .color(() => (isSelected(anchor()) ? "primary" : "secondary")),
     Spacer(),
   ])
+    .frame({ maxWidth: "infinity" })
+    .onTap(() => selectWorkspace(anchor()?.id))
+    .onDoubleTap(() => setEditingId("h:" + groupId)),
+  ForEach(
+    { items: () => (isCollapsed(g()) ? [] : sessionsOf(anchor())), key: (s) => s.id },
+    (s) => agentRow(anchor, s)
+  ),
+  ])
     .paddingLeading(8)
     .paddingTrailing(10)
     .paddingVertical(5)
@@ -628,8 +639,6 @@ function groupHeader(groupId) {
     .frame({ maxWidth: "infinity" })
     .fixed()
     .block("h:" + groupId)
-    .onTap(() => selectWorkspace(anchor()?.id))
-    .onDoubleTap(() => setEditingId("h:" + groupId))
     .contextMenu([
       Button("Rename Group", () => setEditingId("h:" + groupId)),
       Button(() => (isCollapsed(g()) ? "Expand" : "Collapse"), () => toggleCollapse(g())),

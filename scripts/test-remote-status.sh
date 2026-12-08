@@ -50,6 +50,14 @@ expect "a status agent-deck adds later" unknown "$(status '[{"id":"abc-123","sta
 expect "unreadable listing" offline "$(status 'not json')"
 expect "unreachable machine" offline "$(status '[]' 1)"
 
+# folder <home>: where the shared connections' sockets go for that home, or None when a socket would not fit.
+folder() {
+  HOME=$1 PYTHONPATH="$scripts" python3 -c 'from remote_sessions import control_folder; print(control_folder())'
+}
+expect "a usual macOS home shares the connection" "/Users/some-long-user-name/.ssh/sohoffice-cm" \
+  "$(folder /Users/some-long-user-name)"
+expect "a home too long for a socket does not" None "$(folder "/Users/$(printf 'x%.0s' {1..50})")"
+
 # show <tab title> <python state>: the rename-tab call show_status makes, if any.
 show() {
   rm -f "$tmp/renames"

@@ -90,9 +90,23 @@ OFFLINE_POLL_SECONDS = 60
 CMUX_ENV = {**os.environ, "CMUX_QUIET": "1"}  # Silence the legacy-command notices.
 
 
+# A Unix socket path holds at most 103 bytes on macOS (107 on Linux). OpenSSH binds the shared connection's socket
+# at "<ControlPath>.<16 random characters>" first, and %C is a 40-character hash.
+SOCKET_PATH_MAX = 103
+
+
+def control_folder():
+    """The folder of the shared connections' sockets, or None when a socket in it would be too long to bind."""
+    folder = Path.home() / ".ssh" / "sohoffice-cm"
+    return folder if len(os.fsencode(f"{folder}/")) + 40 + 17 <= SOCKET_PATH_MAX else None
+
+
 def control_options():
-    """SSH options that share one connection to a machine between the status reads of all its tabs."""
-    folder = Path.home() / ".local" / "state" / "sohoffice-claude" / "ssh"
+    """SSH options that share one connection to a machine between the status reads of all its tabs, or none when
+    the socket path would be too long, so each read then logs in on its own."""
+    folder = control_folder()
+    if not folder:
+        return []
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     return ["-o", f"ControlPath={folder}/%C"]
 
@@ -102,12 +116,14 @@ def deck_status(dest, session_id):
     5 seconds."""
     if key_problem(dest):
         return "offline"
-    options = [*SSH_OPTIONS, "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", *control_options()]
+    control = control_options()
+    options = [*SSH_OPTIONS, "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", *control]
     quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
     try:
         # A shared connection is started on its own, with no pipes: one started by a command whose output is
-        # captured keeps the pipe open after the command ends.
-        if subprocess.run(["ssh", *options, "-O", "check", dest], timeout=15, **quiet).returncode != 0:
+        # captured keeps the pipe open after the command ends. When it cannot start, the read below logs in on
+        # its own (ControlMaster=no falls back to a direct connection).
+        if control and subprocess.run(["ssh", *options, "-O", "check", dest], timeout=15, **quiet).returncode != 0:
             subprocess.run(["ssh", *options, "-o", "ControlMaster=yes", "-o", "ControlPersist=60", "-f", "-N", dest],
                            timeout=15, **quiet)
         out = subprocess.run(["ssh", *options, "-o", "ControlMaster=no", dest, login_shell("agent-deck list --json")],

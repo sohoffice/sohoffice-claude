@@ -25,6 +25,7 @@ just install-cmux-sidebar
 以 cmux 內建的 workspaces 範本為基礎，保留它的群組、拖曳排序、右鍵選單和重新命名，另外在每個工作區底下列出 session：
 
 - **哪些分頁算 session：** 有 cmux agent 紀錄（Claude Code、Codex 等，cmux 的 hook 回報的）的終端機分頁，以及 `run-cmux-up` 替別台機器上的角色開的分頁（標題 `<project> <role> @<machine>`）。同一個分頁有好幾筆紀錄時只取最新的一筆；已結束的不列。
+- **群組：** 群組標題就是它的錨點工作區（建立群組時選的第一個），所以那個工作區的 session 列在群組標題底下；群組收合時不列。
 - **名稱：** 分頁的標題，也就是 session 的名稱，例如 `sohoffice-lab harness`。
 - **狀態：**
 

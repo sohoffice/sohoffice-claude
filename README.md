@@ -138,7 +138,7 @@ run-cmux-up --restart   # 參數不對的本機分頁也關掉重開，接回原
 - **狀態：** cmux 的 hook 看不到別台機器上的 session，所以分頁裡的 `remote_sessions.py` 在連線期間每 10 秒讀一次 agent-deck 的狀態，接在自己分頁標題的後面，例如 `duck-king harness @modern-caffeine · idle`，給 [cmux 側邊欄](cmux-sidebar/README.md)顯示。
   - 狀態是 agent-deck 的 `running`、`waiting`、`idle`、`stopped`、`error`；agent-deck 沒列出這個 session 時是 `not running`，連不上或讀不到時是 `offline`，agent-deck 之後新增的狀態是 `unknown`。
   - 以同一組金鑰檢查和 ssh 選項，加上 `BatchMode=yes`、5 秒連線逾時，不會跳出提示、也不會卡住；`offline` 時改成每 60 秒讀一次。
-  - 同一台機器的分頁共用一條 SSH 連線（`~/.local/state/sohoffice-claude/ssh/` 下的 ControlPath，閒置 60 秒後關閉），不會每 10 秒重新登入一次。在遠端只執行 `agent-deck list --json`。
+  - 同一台機器的分頁共用一條 SSH 連線（`~/.ssh/sohoffice-cm/` 下的 ControlPath，閒置 60 秒後關閉；家目錄路徑長到 socket 放不下時不共用，每次各自登入），不會每 10 秒重新登入一次。在遠端只執行 `agent-deck list --json`。
   - 由分頁自己的程式改名，是因為 cmux 預設（`cmuxOnly`）只讓從 cmux 終端機啟動的程式操作它；背景服務做不到。
   - `run-cmux-up` 以分頁裡跑的指令辨認分頁，不看標題，所以狀態不影響它；它把標題改回 `<project> <role> @<machine>` 後，下一次讀取會再接上狀態。
   - 這個功能加入前開的分頁沒有狀態；關掉分頁再執行一次 `run-cmux-up` 就會有。
