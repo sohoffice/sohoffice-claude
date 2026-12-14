@@ -27,12 +27,15 @@ just install-session-watchdog
 
 ## 怎樣算停住
 
-每次執行時，看 `agent-deck list --json` 裡每個 Claude session（停止或出錯的除外），讀它的對話紀錄（`transcript_path`）：
+每次執行時，看 `agent-deck list --json` 裡每個 Claude session（停止或出錯的除外），讀它現在這段對話的紀錄：
+
+- 先找 agent-deck 為這個 session 啟動的 claude 程序（`/proc` 裡名稱是 `claude`、環境變數有 `AGENTDECK_INSTANCE_ID=<session id>` 的那個），再讀 Claude Code 對這個程序的紀錄 `~/.claude/sessions/<pid>.json`：它的 `sessionId` 和 `cwd` 指出對話紀錄 `~/.claude/projects/<cwd 的資料夾名>/<sessionId>.jsonl`。`/clear` 之後這份紀錄跟著換到新對話。
+- agent-deck 的 `transcript_path` 在 `/clear` 之後還指著舊對話，所以只在找不到程序或紀錄時才用它，例如 macOS 沒有 `/proc`。
 
 | 對象 | 條件 |
 |---|---|
 | subagent | 這個 session 啟動或恢復了它，之後沒有收到它「完成」或「失敗」的通知（通知寫著「在等自己的背景工作」的不算完成），而且它的對話紀錄 20 分鐘以上沒有寫入 |
-| session 本身 | agent-deck 顯示它 `running`，而且它和所有 subagent 的對話紀錄都 20 分鐘以上沒有寫入 |
+| session 本身 | agent-deck 顯示它 `running`，Claude 自己的紀錄沒有說它 `idle`（在等輸入），而且它和所有 subagent 的對話紀錄都 20 分鐘以上沒有寫入 |
 
 - 沒寫入超過 24 小時的 subagent 當作已經放棄，不再通知。
 - 同一個 session 有 subagent 停住時，只送 subagent 的通知，不另外送 session 本身的。
@@ -61,4 +64,5 @@ session-watchdog/session-watchdog --now 2026-12-01T02:15:00Z --session 1fcb97e5 
 - 只看 Claude session；Codex 等其他工具的 session 略過。
 - session 本身停在一個不會結束的工具呼叫裡時，訊息送不進去。
 - 合理的長時間等待（例如等一個要跑一小時的背景工作）也會收到一次通知；收到的 session 確認還在進行即可。
-- 重播（`--now`）時，session 的狀態用的是現在的狀態，不是當時的。
+- 重播（`--now`）時，session 的狀態用的是現在的狀態，不是當時的；對話紀錄用 agent-deck 的 `transcript_path`，因為不知道當時是哪一段對話。
+- 在沒有 `/proc` 的系統（macOS）上，仍然用 agent-deck 的 `transcript_path`，`/clear` 之後可能看著舊對話。

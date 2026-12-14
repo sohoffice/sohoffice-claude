@@ -12,6 +12,12 @@ that is not stopped:
 each get one message sent to the session, asking it to check whether the work is really in
 progress. One notice per silence: a stall is noticed again only after new activity.
 
+The session's transcript is its current conversation, which Claude Code records in
+~/.claude/sessions/<pid>.json for the session's claude process; agent-deck's transcript_path
+can still name the conversation before a /clear. Where that record cannot be found (no /proc, as
+on macOS, or no claude process), agent-deck's path is used. A session whose record says Claude
+is idle is waiting for input, not stalled, so it gets no notice of its own.
+
 Usage: session-watchdog [--minutes N] [--dry-run] [--now ISO-TIME] [--session ID-OR-TITLE]
 --now replays a past moment from the transcripts (for testing); it implies --dry-run.
 """
@@ -24,6 +30,8 @@ import subprocess
 import sys
 
 HOME = os.path.expanduser("~")
+CLAUDE_SESSIONS = os.path.join(HOME, ".claude", "sessions")
+CLAUDE_PROJECTS = os.path.join(HOME, ".claude", "projects")
 STATE_DIR = os.path.join(HOME, ".claude", "session-watchdog")
 STATE_FILE = os.path.join(STATE_DIR, "state.json")
 # Where agent-deck is looked for after PATH, which is short under launchd and systemd.
@@ -101,6 +109,45 @@ def subagents(transcript, now):
     return state
 
 
+def claude_process(session_id):
+    """The pid of the claude process agent-deck started for the session, found through /proc."""
+    want = f"AGENTDECK_INSTANCE_ID={session_id}".encode()
+    try:
+        pids = [p for p in os.listdir("/proc") if p.isdigit()]
+    except OSError:
+        return None
+    for pid in pids:
+        try:
+            with open(f"/proc/{pid}/comm") as f:
+                if f.read().strip() != "claude":
+                    continue
+            with open(f"/proc/{pid}/environ", "rb") as f:
+                if want in f.read().split(b"\0"):
+                    return pid
+        except OSError:
+            continue
+    return None
+
+
+def current_conversation(session):
+    """(transcript path, Claude's own status) of the session's current conversation.
+
+    Claude Code's record of the process follows /clear, which agent-deck's transcript_path does
+    not; without the record, agent-deck's path and no status.
+    """
+    pid = claude_process(session.get("id", ""))
+    try:
+        with open(os.path.join(CLAUDE_SESSIONS, f"{pid}.json")) as f:
+            record = json.load(f)
+        folder = re.sub(r"[^A-Za-z0-9]", "-", record["cwd"])
+        path = os.path.join(CLAUDE_PROJECTS, folder, f"{record['sessionId']}.jsonl")
+        if os.path.exists(path):
+            return path, record.get("status")
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return session.get("transcript_path") or "", None
+
+
 def describe(meta_path):
     try:
         meta = json.load(open(meta_path))
@@ -121,7 +168,11 @@ def minutes(delta):
 
 def find_stalls(session, threshold, now):
     """Return [(key, last activity, message)] for the session's stalls."""
-    transcript = session.get("transcript_path") or ""
+    if now is None:
+        transcript, claude_status = current_conversation(session)
+    else:
+        # A replay reads the conversation agent-deck recorded; which one ran then is not known.
+        transcript, claude_status = session.get("transcript_path") or "", None
     if not transcript.endswith(".jsonl") or not os.path.exists(transcript):
         return []
     clock = now or dt.datetime.now(dt.timezone.utc)
@@ -147,7 +198,9 @@ def find_stalls(session, threshold, now):
             "SendMessage, or stop it and redo the work, and tell the Owner what you found. "
             "This notice is sent once for this silence; no reply is needed.")))
     # A session whose subagent is reported stalled gets that notice alone.
-    if not stalls and session.get("status") == "running" and newest and clock - newest >= threshold:
+    # A session Claude itself calls idle is waiting for input, whatever agent-deck shows.
+    if not stalls and session.get("status") == "running" and claude_status != "idle" \
+            and newest and clock - newest >= threshold:
         silence = clock - newest
         stalls.append(("main", newest, (
             f"[session-watchdog] agent-deck shows this session running, but neither its "
