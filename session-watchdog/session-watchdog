@@ -133,18 +133,20 @@ def current_conversation(session):
     """(transcript path, Claude's own status) of the session's current conversation.
 
     Claude Code's record of the process follows /clear, which agent-deck's transcript_path does
-    not; without the record, agent-deck's path and no status.
+    not; without the record, agent-deck's path and no status. The record's path is kept even
+    before its transcript is written, as just after /clear: there is nothing to watch yet, and
+    the conversation before the /clear is not the session's work any more.
     """
     pid = claude_process(session.get("id", ""))
-    try:
-        with open(os.path.join(CLAUDE_SESSIONS, f"{pid}.json")) as f:
-            record = json.load(f)
-        folder = re.sub(r"[^A-Za-z0-9]", "-", record["cwd"])
-        path = os.path.join(CLAUDE_PROJECTS, folder, f"{record['sessionId']}.jsonl")
-        if os.path.exists(path):
-            return path, record.get("status")
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
+    if pid is not None:
+        try:
+            with open(os.path.join(CLAUDE_SESSIONS, f"{pid}.json")) as f:
+                record = json.load(f)
+            folder = re.sub(r"[^A-Za-z0-9]", "-", record["cwd"])
+            return (os.path.join(CLAUDE_PROJECTS, folder, f"{record['sessionId']}.jsonl"),
+                    record.get("status"))
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
     return session.get("transcript_path") or "", None
 
 
