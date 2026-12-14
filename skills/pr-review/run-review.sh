@@ -1,17 +1,45 @@
 #!/usr/bin/env bash
 # Runs one review round with the first reviewer in reviewers.json that can run it, in the file's order.
 # Usage: ~/.claude/skills/pr-review/run-review.sh <prompt file> <output file> [effort]
-# Run it from the repository root. The effort defaults to reviewers.json's; PR_REVIEW_REVIEWERS names another file.
+# Run it from the repository; the reviewer runs in a copy of its committed files (#62).
+# The effort defaults to reviewers.json's; PR_REVIEW_REVIEWERS names another file.
 # Prints "reviewer: <tool> <model> <effort>" for the reviewer that ran the round.
 # Exit 0: a reviewer ran the round. 2: it started but failed. 3: no reviewer could run it; the reasons follow.
 set -uo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 config=${PR_REVIEW_REVIEWERS:-$here/reviewers.json}
-prompt=${1:?usage: run-review.sh <prompt file> <output file> [effort]}
-out=${2:?usage: run-review.sh <prompt file> <output file> [effort]}
+abs() { case $1 in /*) printf '%s\n' "$1" ;; *) printf '%s\n' "$PWD/$1" ;; esac; }
+prompt=$(abs "${1:?usage: run-review.sh <prompt file> <output file> [effort]}")
+out=$(abs "${2:?usage: run-review.sh <prompt file> <output file> [effort]}")
 effort=${3:-$(jq -r '.effort' "$config")}
 logs=${out%.md}
+
+# The reviewer runs in a copy that holds only the checkout's committed, tracked files, with its origin branches and
+# tags, so nothing the checkout ignores or does not track, such as backups or keys, is in the reviewer's working
+# directory (#62). The copy is removed when the round ends.
+src=$(git rev-parse --show-toplevel) || { echo "run-review.sh: run it from a git checkout"; exit 2; }
+copy=$(mktemp -d "${TMPDIR:-/tmp}/pr-review.XXXXXX") || exit 2
+trap 'rm -rf "$copy"' EXIT
+{ git -C "$copy" init -q && git -C "$copy" fetch -q --tags "$src" '+refs/remotes/origin/*:refs/remotes/origin/*' &&
+  git -C "$copy" fetch -q "$src" HEAD && git -C "$copy" checkout -q --detach FETCH_HEAD; } ||
+  { echo "run-review.sh: could not copy $src for the reviewer"; exit 2; }
+if url=$(git -C "$src" remote get-url origin 2> /dev/null); then git -C "$copy" remote add origin "$url"; fi
+
+# What no reviewer may read, by path: every working tree of this repository, where the untracked files are; the
+# user's keys and the reviewer tools' own sign-ins; and the paths in PR_REVIEW_DENY_READ, separated by colons (#62).
+# The rest of the disk stays readable, since gh, git and the review scripts need their configuration and the login
+# keychain. Codex gets them as a permission profile, Claude as Read deny rules, which Claude Code also applies to
+# the paths a shell command names.
+deny=()
+while read -r key path; do [[ $key == worktree ]] && deny+=("$path"); done < <(git -C "$src" worktree list --porcelain)
+deny+=("$HOME/.ssh" "$HOME/.gnupg" "$HOME/.aws" "$HOME/.claude/.credentials.json" "$HOME/.codex/auth.json")
+if [[ -n ${PR_REVIEW_DENY_READ:-} ]]; then IFS=: read -r -a extra <<< "$PR_REVIEW_DENY_READ"; deny+=("${extra[@]}"); fi
+toml() { local s=${1//\\/\\\\}; printf '"%s"' "${s//\"/\\\"}"; }
+fs='":root"="read"'
+for path in "${deny[@]}"; do fs+=", $(toml "$path")=\"deny\""; done
+codex_permissions=(-c 'default_permissions="review"' -c "permissions.review.filesystem={$fs}"
+  -c permissions.review.network.enabled=true)
 
 # Each reviewer may read, run gh and read-only git, post as the App and reply in Slack; none may write files or merge.
 # Only the two scripts the review prompt uses are allowed, never the directory: this script is in it too.
@@ -20,6 +48,7 @@ claude_allow=("Bash(gh *)" "Bash(git diff *)" "Bash(git log *)" "Bash(git show *
   "Bash(git rev-parse *)" "Bash(git cat-file *)" "Bash(jq *)" "Bash(cat *)"
   "Bash(~/.claude/skills/pr-review/reviewer-gh.sh *)" "Bash(~/.claude/skills/pr-review/slack-post.sh *)" Read Grep Glob)
 claude_deny=("Bash(gh pr merge *)" "Bash(gh * pr merge *)" "Bash(~/.claude/skills/pr-review/reviewer-gh.sh * pr merge *)")
+for path in "${deny[@]}"; do claude_deny+=("Read(/$path)" "Read(/$path/**)"); done
 agy_settings='{"permissions":{
   "allow":["command(gh)","command(git diff)","command(git log)","command(git show)","command(git merge-base)",
     "command(git rev-parse)","command(git cat-file)","command(jq)","command(~/.claude/skills/pr-review/reviewer-gh.sh)",
@@ -27,11 +56,14 @@ agy_settings='{"permissions":{
   "deny":["command(gh pr merge)","command(~/.claude/skills/pr-review/reviewer-gh.sh .* .* pr merge)","write_file(*)"]}}'
 
 # Codex gets codex-hook.py as a PreToolUse hook for this run alone, which denies file edits and merging (#19);
-# --dangerously-bypass-hook-trust runs a hook given with -c without a trust record.
+# --dangerously-bypass-hook-trust runs a hook given with -c without a trust record. Its sandbox follows the review
+# permission profile: read all but the denied paths, write nothing, network on. --ignore-user-config leaves out the
+# user's config.toml, whose sandbox_mode would otherwise take the place of the profile.
 run_codex() {
-  codex exec -m "$1" -c model_reasoning_effort="\"$2\"" --approve-for-me --dangerously-bypass-hook-trust \
+  codex exec --ignore-user-config -m "$1" -c model_reasoning_effort="\"$2\"" --approve-for-me \
+    --dangerously-bypass-hook-trust "${codex_permissions[@]}" \
     -c "hooks.PreToolUse=[{matcher=\"^(Bash|apply_patch)\$\",hooks=[{type=\"command\",command=\"$here/codex-hook.py\"}]}]" \
-    -c sandbox_workspace_write.network_access=true -o "$out" - < "$prompt" > "$logs.codex.log" 2>&1
+    -o "$out" - < "$prompt" > "$logs.codex.log" 2>&1
 }
 run_claude() {
   claude -p --model "$1" --effort "$2" --setting-sources user --allowedTools "${claude_allow[@]}" \
@@ -42,11 +74,11 @@ run_agy() {
 }
 
 # Codex cannot run the round when its sandbox cannot start, as on Linux where unprivileged user namespaces are
-# restricted: codex exec would still exit 0, with a review made of failed commands. Probe it with the run's sandbox
-# settings first, and print the first error line. Never run Codex without its sandbox instead.
+# restricted: codex exec would still exit 0, with a review made of failed commands. Probe it with the run's
+# permission profile first, and print the first error line. Never run Codex without its sandbox instead.
 codex_sandbox_fails() {
   local err
-  err=$(codex sandbox -c sandbox_workspace_write.network_access=true -- true 2>&1) && return 1
+  err=$(codex sandbox "${codex_permissions[@]}" -P review -- true 2>&1) && return 1
   printf 'sandbox cannot start: %s\n' "${err%%$'\n'*}"
 }
 
@@ -60,6 +92,7 @@ unavailable() {
   esac
 }
 
+cd "$copy" || exit 2
 reasons=()
 count=$(jq '.reviewers | length' "$config")
 for ((i = 0; i < count; i++)); do
@@ -71,6 +104,8 @@ for ((i = 0; i < count; i++)); do
     level=$(jq -r ".reviewers[$i].efforts[-1]" "$config")
   fi
   if ! command -v "$tool" > /dev/null; then reasons+=("$tool: not installed"); continue; fi
+  # agy's permission rules did not keep it from reading a denied path (#62), so it does not run until they do.
+  if [[ $tool == agy ]]; then reasons+=("agy: cannot be kept from reading the denied paths (#62)"); continue; fi
   if [[ $tool == codex ]] && line=$(codex_sandbox_fails); then reasons+=("codex: $line"); continue; fi
   rm -f "$out"
   "run_$tool" "$model" "$level"; rc=$?
