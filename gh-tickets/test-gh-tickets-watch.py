@@ -127,6 +127,36 @@ class WatchTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("not running", result.stdout)
 
+    def test_same_folder_name_elsewhere_is_another_watcher(self):
+        self.answers("o/1", [])
+        a, b = self.dir / "a" / "shared", self.dir / "b" / "shared"
+        a.mkdir(parents=True)
+        b.mkdir(parents=True)
+        first = subprocess.Popen([sys.executable, str(SCRIPT), "--every", "60", "--", "--project", "o/1"],
+                                 cwd=a, stdout=subprocess.PIPE, text=True, env=self.env)
+        time.sleep(1)
+        second = subprocess.Popen([sys.executable, str(SCRIPT), "--every", "60", "--", "--project", "o/1"],
+                                  cwd=b, stdout=subprocess.PIPE, text=True, env=self.env)
+        time.sleep(1)
+        self.assertIsNone(first.poll())
+        self.assertIsNone(second.poll())
+        self.assertEqual(len(list((self.dir / "pids").glob("shared-*.pid"))), 2)
+        for process in (first, second):
+            process.terminate()
+            process.communicate(timeout=10)
+
+    def test_watchers_started_together_leave_one(self):
+        self.answers("o/1", [])
+        processes = [self.start("--every", "60", "--name", "t", "--", "--project", "o/1") for _ in range(4)]
+        time.sleep(3)
+        alive = [process for process in processes if process.poll() is None]
+        self.assertEqual(len(alive), 1)
+        self.assertIn(f"pid {alive[0].pid}", self.watch("--status", "--name", "t").stdout)
+        for process in processes:
+            if process.poll() is None:
+                process.terminate()
+            process.communicate(timeout=10)
+
     def test_other_names_are_left_alone(self):
         self.answers("o/1", [])
         first = self.start("--every", "60", "--name", "a", "--", "--project", "o/1")

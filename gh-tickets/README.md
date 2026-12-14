@@ -89,7 +89,7 @@ gh-tickets-watch --status [--name NAME]
 - 啟動時先檢查一次，之後每 `--every` 秒（預設 7200，即 2 小時）再檢查。
 - 任何一組列出 issue 時，印出這些 issue（去除重複）並結束，結束碼 0。
 - 任何一組出錯時（網路、權杖、讀不到 board），印出錯誤並結束，結束碼 2，不會默默一直重試。
-- 同一個 `--name`（預設是目前資料夾的名稱）只跑一個：新的會停掉舊的，舊的印出「replaced by a newer watcher」並以 3 結束。程序 ID 記在 `~/.cache/gh-tickets-watch/<NAME>.pid`。
+- 同一個 `--name`（預設是目前資料夾的名稱加上完整路徑的雜湊，兩個同名但不同位置的資料夾不會共用）只跑一個：新的會停掉舊的，舊的印出「replaced by a newer watcher」並以 3 結束。程序 ID 記在 `~/.cache/gh-tickets-watch/<NAME>.pid`。
 - `--status` 印出該名稱的監看是否在跑，在跑是 0，沒有是 1。
 
 例如：

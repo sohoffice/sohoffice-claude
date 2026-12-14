@@ -13,13 +13,16 @@ lists an issue, it prints the issues as a table and exits 0; when a check
 fails, it prints the error and exits 2, so a broken check is reported, never
 retried in silence.
 
-Only one watcher runs per NAME (default: the current folder's name): a new one
-stops the one before it, which prints that it was replaced and exits 3. Its
-process ID is kept in ~/.cache/gh-tickets-watch/<NAME>.pid. `--status` prints
+Only one watcher runs per NAME (default: the current folder's name and a hash
+of its full path, so two folders with the same name do not share one): a new
+one stops the one before it, which prints that it was replaced and exits 3.
+Its process ID is kept in ~/.cache/gh-tickets-watch/<NAME>.pid. `--status` prints
 whether a watcher of that NAME is running and exits 0 if so, 1 if not.
 """
 
 import argparse
+import fcntl
+import hashlib
 import json
 import os
 import signal
@@ -43,14 +46,25 @@ def running(pid_file):
 
 
 def take_over(pid_file):
-    previous = running(pid_file)
-    if previous and previous != os.getpid():
-        try:
-            os.kill(previous, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
+    """Stop the watcher of this name, if any, and record this one, under a lock so two
+    watchers starting together cannot both survive."""
     pid_file.parent.mkdir(parents=True, exist_ok=True)
-    pid_file.write_text(f"{os.getpid()}\n")
+    with open(pid_file.with_suffix(".lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        previous = running(pid_file)
+        if previous and previous != os.getpid():
+            try:
+                os.kill(previous, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        temporary = pid_file.with_suffix(f".{os.getpid()}.tmp")
+        temporary.write_text(f"{os.getpid()}\n")
+        temporary.replace(pid_file)
+
+
+def default_name():
+    folder = Path.cwd().resolve()
+    return f"{folder.name}-{hashlib.sha256(str(folder).encode()).hexdigest()[:8]}"
 
 
 def check(args):
@@ -81,7 +95,7 @@ def main(argv):
     options, checks = split_checks(argv)
     parser = argparse.ArgumentParser(prog="gh-tickets-watch", description=__doc__.split("\n")[0])
     parser.add_argument("--every", type=int, default=7200, help="seconds between checks (default 7200)")
-    parser.add_argument("--name", default=Path.cwd().name, help="one watcher per name (default: this folder's name)")
+    parser.add_argument("--name", default=default_name(), help="one watcher per name (default: this folder's name and path hash)")
     parser.add_argument("--status", action="store_true", help="say whether a watcher of this name is running")
     args = parser.parse_args(options)
     pid_file = PID_DIR / f"{args.name}.pid"

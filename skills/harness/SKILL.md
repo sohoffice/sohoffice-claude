@@ -119,6 +119,7 @@ A project can queue work for its harness session as GitHub issues on its project
   ```
 
   Run it from the project folder with the Bash tool's `run_in_background`, never in the foreground. Only one watcher runs per folder: a new one stops the one before.
+- **Retire the old scheduled check.** An earlier version of this section had the harness create a recurring 2-hour check with `CronCreate`. When the watcher is started, list the session's scheduled jobs (`CronList`) and delete any job that runs the queued-work check (`CronDelete`); leave other jobs alone.
 - **When to start it.** At session start, start it, which replaces any watcher left from an earlier run of the session. After a compaction, run `gh-tickets-watch --status` in the project folder, and start it only if none is running. Start it again after handling what it found, and after fixing what made it fail.
 - **When it ends.** Exit 0: it printed the queued issues; take them as below. Exit 2: a check failed; tell the human the error, since it no longer watches. Exit 3: a newer watcher replaced it; nothing to do.
 - **Taking an issue.** Before working on an issue, mark it taken as the project's settings say, and comment on it that the harness has taken it. Marked issues no longer match the criteria, so the watcher or another session does not find them again.
