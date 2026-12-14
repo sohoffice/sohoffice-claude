@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""Wait until a gh-tickets check finds queued work, then print it and exit.
+
+Usage:
+  gh-tickets-watch [--every SECONDS] [--name NAME] -- <gh-tickets args> [-- <gh-tickets args>]...
+  gh-tickets-watch --status [--name NAME]
+
+A session runs it in the background, so it costs the session nothing while it
+waits and wakes the session only when it exits. Each `--` starts one check,
+given as gh-tickets' own arguments, such as one Queued work table. It runs
+every check at once and then every SECONDS (default 7200): when any check
+lists an issue, it prints the issues as a table and exits 0; when a check
+fails, it prints the error and exits 2, so a broken check is reported, never
+retried in silence.
+
+Only one watcher runs per NAME (default: the current folder's name): a new one
+stops the one before it, which prints that it was replaced and exits 3. Its
+process ID is kept in ~/.cache/gh-tickets-watch/<NAME>.pid. `--status` prints
+whether a watcher of that NAME is running and exits 0 if so, 1 if not.
+"""
+
+import argparse
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+GH_TICKETS = os.environ.get("GH_TICKETS") or str(Path(__file__).resolve().parent / "gh-tickets")
+PID_DIR = Path(os.environ.get("GH_TICKETS_WATCH_DIR") or Path.home() / ".cache" / "gh-tickets-watch")
+
+
+def running(pid_file):
+    """The process ID in pid_file, if that process is still a gh-tickets-watch."""
+    try:
+        pid = int(pid_file.read_text().strip())
+    except (OSError, ValueError):
+        return None
+    command = subprocess.run(["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True).stdout
+    return pid if "gh-tickets-watch" in command else None
+
+
+def take_over(pid_file):
+    previous = running(pid_file)
+    if previous and previous != os.getpid():
+        try:
+            os.kill(previous, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    pid_file.parent.mkdir(parents=True, exist_ok=True)
+    pid_file.write_text(f"{os.getpid()}\n")
+
+
+def check(args):
+    """Return (issues, error) for one gh-tickets check."""
+    result = subprocess.run([GH_TICKETS, *args, "--format", "json"], capture_output=True, text=True)
+    if result.returncode != 0:
+        return None, (result.stderr or result.stdout).strip() or f"gh-tickets exited {result.returncode}"
+    try:
+        return json.loads(result.stdout), None
+    except json.JSONDecodeError:
+        return None, "gh-tickets printed no JSON"
+
+
+def split_checks(argv):
+    """Options before the first `--`, then the arguments of each check."""
+    parts, current = [], []
+    for arg in argv:
+        if arg == "--":
+            parts.append(current)
+            current = []
+        else:
+            current.append(arg)
+    parts.append(current)
+    return parts[0], [part for part in parts[1:] if part]
+
+
+def main(argv):
+    options, checks = split_checks(argv)
+    parser = argparse.ArgumentParser(prog="gh-tickets-watch", description=__doc__.split("\n")[0])
+    parser.add_argument("--every", type=int, default=7200, help="seconds between checks (default 7200)")
+    parser.add_argument("--name", default=Path.cwd().name, help="one watcher per name (default: this folder's name)")
+    parser.add_argument("--status", action="store_true", help="say whether a watcher of this name is running")
+    args = parser.parse_args(options)
+    pid_file = PID_DIR / f"{args.name}.pid"
+
+    if args.status:
+        pid = running(pid_file)
+        print(f"gh-tickets-watch {args.name}: running, pid {pid}" if pid else f"gh-tickets-watch {args.name}: not running")
+        return 0 if pid else 1
+    if not checks:
+        parser.error("give at least one check after --, such as -- --project sohoffice-next/3 --label harness")
+
+    def replaced(*_):
+        print(f"gh-tickets-watch {args.name}: replaced by a newer watcher", flush=True)
+        sys.exit(3)
+
+    signal.signal(signal.SIGTERM, replaced)
+    take_over(pid_file)
+    while True:
+        found = {}
+        for one in checks:
+            issues, error = check(one)
+            if error:
+                print(f"gh-tickets-watch {args.name}: check failed: {' '.join(one)}\n{error}", flush=True)
+                return 2
+            for issue in issues:
+                found[(issue["repository"], issue["number"])] = issue
+        if found:
+            for issue in sorted(found.values(), key=lambda issue: (issue["repository"], issue["number"])):
+                print(f"{issue['repository']}#{issue['number']}  {issue['status'] or '-'}  {issue['title']}  {issue['url']}")
+            return 0
+        time.sleep(args.every)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

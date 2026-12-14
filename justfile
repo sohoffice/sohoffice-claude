@@ -34,9 +34,9 @@ install-outbox-pull:
 install-md-preview:
     @md-preview/install.sh
 
-# Link gh-tickets/gh-tickets into ~/.local/bin, so `gh-tickets --project <owner>/<number>` lists a board's issues by type, label and status
+# Link gh-tickets and gh-tickets-watch into ~/.local/bin: `gh-tickets --project <owner>/<number>` lists a board's issues by type, label and status; gh-tickets-watch waits in the background until such a check finds one
 install-gh-tickets:
-    @mkdir -p ~/.local/bin && ln -sf "{{justfile_directory()}}/gh-tickets/gh-tickets" ~/.local/bin/gh-tickets && echo "linked ~/.local/bin/gh-tickets"
+    @mkdir -p ~/.local/bin && for f in gh-tickets gh-tickets-watch; do ln -sf "{{justfile_directory()}}/gh-tickets/$f" ~/.local/bin/$f && echo "linked ~/.local/bin/$f"; done
 
 # Copy role-context to ~/.claude/role-context and register it as a SessionStart hook, so every session gets its role prompt again on each start, resume and compact
 install-role-context:

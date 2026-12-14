@@ -109,13 +109,21 @@ Each message states:
 
 ## Queued work
 
-A project can queue work for its harness session as GitHub issues on its project board, such as a ticket opened for each failed deploy, so no person has to relay it. The harness finds that work with `gh-tickets` (in `sohoffice-claude`, installed with `just install-gh-tickets`), which lists a board's issues by type, labels and the board's Status.
+A project can queue work for its harness session as GitHub issues on its project board, such as a ticket opened for each failed deploy, so no person has to relay it. The harness finds that work with `gh-tickets-watch` (in `sohoffice-claude`, installed with `just install-gh-tickets`): it runs `gh-tickets` checks, which list a board's issues by type, labels and the board's Status, in the background, and ends only when one finds an issue or fails. A background command costs the session nothing while it waits, and its end wakes the session, so a session with no queued work is never woken.
 
-- **Project settings.** The project's instructions (its `CLAUDE.md`, or a file it points to) give a Queued work table: the board as `<owner>/<number>`; the `gh-tickets` criteria that select queued issues (type, labels, Status); how an issue is marked taken, such as a Status it is moved to; and the flow that handles one. A project that gives none has no queued work, and its harness checks nothing.
-- **When to check.** At session start, and again after a compaction, check once. Then make sure the session has one recurring check every 2 hours: list the session's scheduled jobs (`CronList`) and create the job (`CronCreate`) only if none is there. A scheduled job lives only in its session, fires only while the session is idle and expires after 30 days, so the check at start, and at the next start, keeps it in place.
-- **The check.** One command, `gh-tickets --project <board> <criteria>`; when it lists nothing, the turn ends there, with nothing said to the human.
-- **Taking an issue.** Before working on an issue, mark it taken as the project's settings say, and comment on it that the harness has taken it. Marked issues no longer match the criteria, so a later check or another session does not take them again.
+- **Project settings.** The project's instructions (its `CLAUDE.md`, or a file it points to) give one or more Queued work tables, each with: the board as `<owner>/<number>`; the `gh-tickets` criteria that select queued issues (type, labels, Status); how an issue is marked taken, such as a Status it is moved to; and the flow that handles one. A project that gives none has no queued work, and its harness checks nothing.
+- **The watcher.** One command covers every table, one `--` group per table's criteria, checked at once and then every 2 hours:
+
+  ```bash
+  gh-tickets-watch -- --project <board> <criteria> [-- --project <board> <criteria>]...
+  ```
+
+  Run it from the project folder with the Bash tool's `run_in_background`, never in the foreground. Only one watcher runs per folder: a new one stops the one before.
+- **When to start it.** At session start, start it, which replaces any watcher left from an earlier run of the session. After a compaction, run `gh-tickets-watch --status` in the project folder, and start it only if none is running. Start it again after handling what it found, and after fixing what made it fail.
+- **When it ends.** Exit 0: it printed the queued issues; take them as below. Exit 2: a check failed; tell the human the error, since it no longer watches. Exit 3: a newer watcher replaced it; nothing to do.
+- **Taking an issue.** Before working on an issue, mark it taken as the project's settings say, and comment on it that the harness has taken it. Marked issues no longer match the criteria, so the watcher or another session does not find them again.
 - **Handling.** Follow the project's flow. Comment each finding on the issue, so the record stays with it; close it when the flow ends there, or hand it on as the flow says.
+- **Decisions only the human can make.** Ask on the issue, in the session too, and go on to the next issue instead of waiting. The issue stays marked taken while it waits. The answer counts only where the project's rules accept the human's decisions, such as the session's conversation; a comment on a shared account's issue does not.
 - **Telling the human.** Report each issue taken and its outcome in the session, as any other piece of work.
 
 ## Rules
