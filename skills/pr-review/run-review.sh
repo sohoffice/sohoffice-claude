@@ -8,8 +8,8 @@
 set -uo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-config=${PR_REVIEW_REVIEWERS:-$here/reviewers.json}
 abs() { case $1 in /*) printf '%s\n' "$1" ;; *) printf '%s\n' "$PWD/$1" ;; esac; }
+config=$(abs "${PR_REVIEW_REVIEWERS:-$here/reviewers.json}")
 prompt=$(abs "${1:?usage: run-review.sh <prompt file> <output file> [effort]}")
 out=$(abs "${2:?usage: run-review.sh <prompt file> <output file> [effort]}")
 effort=${3:-$(jq -r '.effort' "$config")}
@@ -34,7 +34,17 @@ if url=$(git -C "$src" remote get-url origin 2> /dev/null); then git -C "$copy" 
 deny=()
 while read -r key path; do [[ $key == worktree ]] && deny+=("$path"); done < <(git -C "$src" worktree list --porcelain)
 deny+=("$HOME/.ssh" "$HOME/.gnupg" "$HOME/.aws" "$HOME/.claude/.credentials.json" "$HOME/.codex/auth.json")
-if [[ -n ${PR_REVIEW_DENY_READ:-} ]]; then IFS=: read -r -a extra <<< "$PR_REVIEW_DENY_READ"; deny+=("${extra[@]}"); fi
+# Each added path is absolute, or starts with ~/ for the home directory; anything else stops the round, as a path
+# the reviewer could still read.
+if [[ -n ${PR_REVIEW_DENY_READ:-} ]]; then
+  IFS=: read -r -a extra <<< "$PR_REVIEW_DENY_READ"
+  for path in "${extra[@]}"; do
+    # shellcheck disable=SC2088 # a literal ~/ in the value
+    [[ $path == "~/"* ]] && path=$HOME/${path#"~/"}
+    [[ $path == /* ]] || { echo "run-review.sh: PR_REVIEW_DENY_READ: not an absolute path: $path"; exit 2; }
+    deny+=("$path")
+  done
+fi
 toml() { local s=${1//\\/\\\\}; printf '"%s"' "${s//\"/\\\"}"; }
 fs='":root"="read"'
 for path in "${deny[@]}"; do fs+=", $(toml "$path")=\"deny\""; done

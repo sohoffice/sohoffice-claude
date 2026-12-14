@@ -82,6 +82,21 @@ for rule in "Read(/$repo)" "Read(/$repo/**)" "Read(/$HOME/.ssh/**)" "Read(/$tmp/
     fail "Claude does not deny $rule"; fi
 done
 
+# A relative reviewers file and a ~/ deny path are taken as the caller means them, from the checkout.
+cp "$tmp/reviewers.json" "$repo/local-reviewers.json"
+# shellcheck disable=SC2088 # the literal ~/ is what the script must expand
+SANDBOX=ok PR_REVIEW_REVIEWERS=local-reviewers.json PR_REVIEW_DENY_READ="~/private-canary" \
+  check "a relative reviewers file is read from the checkout" "reviewer: codex m high"
+if grep -qF "\"$HOME/private-canary\"=\"deny\"" "$args"; then ok "Codex denies a ~/ path in the home directory"; else
+  fail "Codex does not deny ~/private-canary"; fi
+# shellcheck disable=SC2088
+SANDBOX=broken PR_REVIEW_DENY_READ="~/private-canary" check "Claude runs" "reviewer: claude m high"
+if grep -qxF "Read(/$HOME/private-canary/**)" "$tmp/scratch/claude.args"; then
+  ok "Claude denies a ~/ path in the home directory"; else fail "Claude does not deny ~/private-canary"; fi
+got=$(PR_REVIEW_DENY_READ=../private run; echo "exit $?")
+if grep -q "not an absolute path: ../private" <<< "$got" && grep -q "exit 2" <<< "$got"; then
+  ok "a relative deny path stops the round"; else fail "relative deny path: $got"; fi
+
 got=$(PR_REVIEW_REVIEWERS=$tmp/agy.json run; echo "exit $?")
 if grep -q "agy: cannot be kept from reading" <<< "$got" && grep -q "exit 3" <<< "$got"; then ok "agy does not run"; else
   fail "agy: $got"; fi
