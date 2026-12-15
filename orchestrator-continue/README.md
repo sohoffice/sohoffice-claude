@@ -25,7 +25,7 @@
 可以在兩種環境使用：
 
 - **cmux 分頁：** 有 `CMUX_SURFACE_ID`，而且 `CMUX_CLAUDE_PID` 是這個工作階段的 Claude 程序時，用 `cmux send` 和 `cmux paste`。
-- **agent-deck 的工作階段：** 不符合上面的條件、但有 `AGENTDECK_INSTANCE_ID` 時，用 `agent-deck session command` 和 `agent-deck session send`。
+- **agent-deck 的工作階段：** 不符合上面的條件、但有 `AGENTDECK_INSTANCE_ID`，而且這個 Claude 程序在該工作階段的 tmux 窗格裡時，用 `agent-deck session command` 和 `agent-deck session send`。
 
 macOS 和 Linux 都能用。只用 Python 標準函式庫和 `ps`。
 
@@ -87,7 +87,7 @@ orchestrator-continue --cancel
    等這一輪結束和緩衝期間，剛好讀不到 Claude Code 的紀錄時（例如它正在改寫），那一次不算數，下一次再讀；連續 4 次都讀不到才取消。
 3. **夜間停工時段。** 時段內一樣持續檢查，有動作就取消。
 4. **清空。**
-   - 送出 `/clear`，再確認 Claude Code 紀錄裡的 `sessionId` 換成一個新的值。60 秒內沒換，或讀不到紀錄，就什麼都不送，並寫進記錄。`/clear` 回報失敗時也會看一下 `sessionId`，因為 agent-deck 有時是已經送出、只是逾時沒看到結果。
+   - 送出 `/clear`，再確認 Claude Code 紀錄裡的 `sessionId` 換成一個新的值。60 秒內沒換，或讀不到紀錄，就什麼都不送，並寫進記錄。cmux 的 `/clear` 回報失敗時，就此結束，什麼都不送：這時對話若換了，是人自己清空的。agent-deck 回報失敗時會再看 10 秒的 `sessionId`，因為它有時是已經送出、只是逾時沒看到結果。
    - 確認後送出訊息。訊息開頭說明它是怎麼來的，也說明它不是 Owner 傳的；接著是專案的 `instructions`，最後是協調者寫的下一件事。
    - 每次送出之前，都確認 Claude 程序還在、對話沒有再換，而且新對話裡除了 `/clear` 之外還沒有任何訊息或回覆；不符合就停下，不再送。
    - 讀不到 Claude Code 的紀錄時（例如它剛好在改寫），先不送，隔一下再讀，最多等 120 秒。
@@ -98,7 +98,7 @@ cmux 遇到輸入框裡有草稿、或有問題對話框開著時，會拒絕送
 
 Claude 程序的找法：從自己往上找 `ps` 裡第一個 `claude` 程序。不需要用 agent-deck 的 ID 去 `/proc` 裡找，所以沒有用到 session-watchdog 的那段查法。
 
-要用 cmux 還是 agent-deck：環境變數會往下繼承，所以從 cmux 分頁裡啟動的 agent-deck 工作階段，也會帶著那個分頁的 `CMUX_SURFACE_ID`。因此只有 `CMUX_CLAUDE_PID` 正好是上面找到的 Claude 程序時才用 cmux；否則有 `AGENTDECK_INSTANCE_ID` 就用 agent-deck，都沒有就拒絕執行。
+要用 cmux 還是 agent-deck：環境變數會往下繼承，所以從 cmux 分頁裡啟動的 agent-deck 工作階段，也會帶著那個分頁的 `CMUX_SURFACE_ID`。因此只有 `CMUX_CLAUDE_PID` 正好是上面找到的 Claude 程序時才用 cmux。`AGENTDECK_INSTANCE_ID` 也會繼承，所以用 agent-deck 之前，先用 `agent-deck session show --json` 找到工作階段的 tmux，再用 `tmux list-panes` 確認這個 Claude 程序在它的窗格裡。都不符合就拒絕執行。
 
 對話紀錄的位置：啟動時從 Claude Code 的紀錄取得 `sessionId` 和 `cwd`，在 `~/.claude/projects/` 下用 `cwd` 推算的資料夾裡找；找不到就在所有專案資料夾裡找，還是沒有就拒絕執行，因為看不到對話紀錄就無法發現有人說話。session-watchdog 也從同一份紀錄推算路徑，但兩支腳本分開安裝，找不到時的做法也不同（它改用 agent-deck 記下的路徑），所以這十幾行不共用。
 
@@ -125,7 +125,7 @@ python3 orchestrator-continue/test-orchestrator-continue.py
 用假的 `cmux`、假的 `agent-deck` 和一個代替 Claude 的程序，測試以下各項：
 
 - 時段判斷，包含跨過午夜。
-- 找 Claude 程序和 Bash 命令，以及選 cmux 或 agent-deck。
+- 找 Claude 程序和 Bash 命令，以及選 cmux 或 agent-deck（含 Claude 程序不在該 agent-deck 工作階段時拒絕）。
 - 設定檔的檢查。
 - 判斷對話紀錄裡的哪些項目算是動作、傳訊息，或新對話已經用過。
 - 完整流程：

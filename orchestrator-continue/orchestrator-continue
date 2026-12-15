@@ -192,6 +192,7 @@ def bash_commands(pid, procs):
 class Cmux:
     name = "cmux"
     resend = True  # cmux refuses a send over a draft, so a failed send left nothing behind
+    clear_may_take = False  # nor a failed /clear: a conversation that changes after it was cleared by someone else
 
     def __init__(self, target):
         self.target = target
@@ -216,6 +217,7 @@ class AgentDeck:
     name = "agent-deck"
     # agent-deck can fail after the message was queued or typed: never send it twice, nor the one-line fallback.
     resend = False
+    clear_may_take = True  # `session command` can time out after the /clear took
 
     def __init__(self, target):
         self.target = target
@@ -232,6 +234,25 @@ class AgentDeck:
         except ValueError:
             substate = ""
         return None if substate == "idle-at-empty-prompt" else f"agent-deck sees {substate!r}"
+
+    def pane_pids(self):
+        """The pids of the processes the session's tmux panes run, or an empty set when they cannot be read."""
+        out = subprocess.run(["agent-deck", "session", "show", self.target, "--json"], capture_output=True, text=True)
+        try:
+            shown = json.loads(out.stdout)
+        except ValueError:
+            return set()
+        if not shown.get("tmux_session"):
+            return set()
+        # Ask the same tmux server, with the same client, that agent-deck runs the session on.
+        socket = ["-L", shown["tmux_socket_name"]] if shown.get("tmux_socket_name") else []
+        tmux = shown.get("tmux_binary") or "tmux"
+        try:
+            r = subprocess.run([tmux, *socket, "list-panes", "-s", "-t", f"={shown['tmux_session']}",
+                                "-F", "#{pane_pid}"], capture_output=True, text=True)
+        except OSError:
+            return set()
+        return {int(p) for p in r.stdout.split() if p.isdigit()} if r.returncode == 0 else set()
 
     def clear(self):
         return subprocess.run(["agent-deck", "session", "command", self.target, "/clear", "--json"],
@@ -437,6 +458,9 @@ def run(args):
     #    times out waiting to see it), so look briefly even then.
     r = backend.clear()
     log(f"/clear exit {r.returncode}: {(r.stdout + r.stderr).strip()[:500]}")
+    if r.returncode != 0 and not backend.clear_may_take:
+        log("gave up: /clear was not sent, for example because someone is typing in the prompt; nothing sent")
+        return 1
     deadline = time.time() + (CLEAR_WAIT if r.returncode == 0 else min(CLEAR_WAIT, 10))
     while True:
         if not alive(pid):
@@ -507,17 +531,33 @@ def stop_earlier(pidfile):
     return None
 
 
+def runs_under(pid, ancestors, procs):
+    """Whether `pid` is one of `ancestors` or runs under one of them."""
+    seen = set()
+    while pid and pid not in seen:
+        if pid in ancestors:
+            return True
+        seen.add(pid)
+        pid = procs.get(pid, (0, ""))[0]
+    return False
+
+
 def where(claude):
     """(backend, target) for the session of the claude process `claude`, or (None, why not).
 
     Environment variables are inherited, so an agent-deck session started from a cmux tab carries that tab's
-    CMUX_SURFACE_ID: cmux is used only when CMUX_CLAUDE_PID names this very claude process.
+    CMUX_SURFACE_ID: cmux is used only when CMUX_CLAUDE_PID names this very claude process. AGENTDECK_INSTANCE_ID
+    is inherited too, so agent-deck is used only when the claude process runs in that session's tmux panes.
     """
     env = os.environ
     if env.get("CMUX_SURFACE_ID") and claude and env.get("CMUX_CLAUDE_PID") == str(claude):
         return "cmux", env["CMUX_SURFACE_ID"]
     if env.get("AGENTDECK_INSTANCE_ID"):
-        return "agent-deck", env["AGENTDECK_INSTANCE_ID"]
+        target = env["AGENTDECK_INSTANCE_ID"]
+        if claude and runs_under(claude, AgentDeck(target).pane_pids(), processes()):
+            return "agent-deck", target
+        return None, (f"the claude process this runs under is not in the tmux panes of agent-deck session {target}"
+                      " (AGENTDECK_INSTANCE_ID is inherited), or they could not be read")
     if env.get("CMUX_SURFACE_ID"):
         return None, "CMUX_CLAUDE_PID does not name the claude process this runs under, so the cmux tab is not known"
     return None, "not in a cmux tab (CMUX_SURFACE_ID) or an agent-deck session (AGENTDECK_INSTANCE_ID)"

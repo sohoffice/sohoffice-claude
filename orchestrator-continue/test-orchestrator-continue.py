@@ -25,7 +25,8 @@ SCRIPT = Path(__file__).resolve().parent / "orchestrator-continue"
 # flag files in $STUB_DIR: `draft` makes the /clear fail, as both refuse it over a draft; the /clear moves the
 # session record to the conversation "after-clear" unless `no-clear` exists, or deletes the record if `record-gone`
 # exists; `clear-times-out` makes it fail after it took; `send-fails` makes a send fail, after writing a message to
-# the new conversation if `send-delivers` exists; `substate` holds what agent-deck sees.
+# the new conversation if `send-delivers` exists; `hand-clear` makes a refused /clear be followed by one the human
+# sends; `substate` holds what agent-deck sees. As tmux, it lists $STUB_PANE_PID as the agent-deck session's pane.
 STUB = textwrap.dedent("""\
     #!/usr/bin/env python3
     import json, os, sys
@@ -34,7 +35,11 @@ STUB = textwrap.dedent("""\
     args = sys.argv[1:]
     if args[:2] == ["session", "show"]:
         sub = (stub / "substate").read_text().strip() if (stub / "substate").exists() else "idle-at-empty-prompt"
-        print(json.dumps({"substate": sub}))
+        print(json.dumps({"substate": sub, "tmux_session": "agentdeck_deck-1"}))
+        sys.exit(0)
+    if args[:1] == ["list-panes"]:
+        assert args[args.index("-t") + 1] == "=agentdeck_deck-1", args
+        print(os.environ["STUB_PANE_PID"])
         sys.exit(0)
     stdin = sys.stdin.read() if "-" in args else ""
     with open(stub / "calls.jsonl", "a") as f:
@@ -44,6 +49,9 @@ STUB = textwrap.dedent("""\
         sys.exit(1)
     if args[:1] == ["send"] and args[-1] == "/clear\\\\n" or args[:2] == ["session", "command"]:
         if (stub / "draft").exists():
+            if (stub / "hand-clear").exists():
+                record = Path(os.environ["STUB_RECORD"])
+                record.write_text(json.dumps({**json.loads(record.read_text()), "sessionId": "cleared-by-hand"}))
             fail("the agent prompt holds text someone is typing, so nothing was sent")
         record = Path(os.environ["STUB_RECORD"])
         if (stub / "record-gone").exists():
@@ -106,8 +114,11 @@ class Units(unittest.TestCase):
         with unittest.mock.patch.dict(os.environ, env, clear=True):
             self.assertEqual(self.m.where(500), ("cmux", "surface-1"))
             self.assertIsNone(self.m.where(600)[0])
+        self.m.AgentDeck.pane_pids = lambda self: {550}
+        self.m.processes = lambda: {600: (550, "claude"), 700: (1, "claude")}
         with unittest.mock.patch.dict(os.environ, {**env, "AGENTDECK_INSTANCE_ID": "deck-1"}, clear=True):
             self.assertEqual(self.m.where(600), ("agent-deck", "deck-1"))  # an agent-deck session started from a tab
+            self.assertIn("not in the tmux panes", self.m.where(700)[1])  # a claude that inherited the ID
         with unittest.mock.patch.dict(os.environ, {"CMUX_SURFACE_ID": "surface-1"}, clear=True):
             self.assertIn("CMUX_CLAUDE_PID", self.m.where(500)[1])
 
@@ -179,7 +190,7 @@ class EndToEnd(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self.stub = self.tmp / "stub"
         (self.stub / "bin").mkdir(parents=True)
-        for tool in ("cmux", "agent-deck"):
+        for tool in ("cmux", "agent-deck", "tmux"):
             (self.stub / "bin" / tool).write_text(STUB)
             (self.stub / "bin" / tool).chmod(0o755)
         self.repo = self.tmp / "repo"
@@ -200,6 +211,7 @@ class EndToEnd(unittest.TestCase):
                     "STUB_RECORD": str(self.record), "STUB_PROJECT": str(self.project),
                     "CLAUDE_CONFIG_DIR": str(claude_dir), "ORCHESTRATOR_CONTINUE_CLAUDE_PID": str(self.claude.pid),
                     "CMUX_SURFACE_ID": "surface-1", "CMUX_CLAUDE_PID": str(self.claude.pid),
+                    "STUB_PANE_PID": str(self.claude.pid),
                     "ORCHESTRATOR_CONTINUE_POLL": "0.2", "ORCHESTRATOR_CONTINUE_SEND_RETRY": "1",
                     "ORCHESTRATOR_CONTINUE_CLEAR_WAIT": "1"}
         self.env.pop("AGENTDECK_INSTANCE_ID", None)
@@ -401,6 +413,22 @@ class EndToEnd(unittest.TestCase):
         self.wait_for("cancelled: the session record could not be read")
         self.assertEqual(self.calls(), [])
 
+    def test_a_clear_by_hand_after_a_refused_clear_gets_nothing(self):
+        (self.stub / "draft").touch()
+        (self.stub / "hand-clear").touch()
+        self.start("--next-file", str(self.proposal), "--now")
+        self.finished()
+        self.assertIn("gave up: /clear was not sent", self.log())
+        self.assertEqual([c["args"][0] for c in self.calls()], ["send"])
+
+    def test_the_grace_period_never_ends_on_an_unreadable_record(self):
+        self.start("--next-file", str(self.proposal), "--grace", "1")
+        self.wait_for("grace period starts")
+        time.sleep(0.7)
+        self.record.write_text("{")
+        self.wait_for("cancelled: the session record could not be read")
+        self.assertEqual(self.calls(), [])
+
     def test_a_failed_send_that_arrived_is_not_sent_again(self):
         (self.stub / "send-fails").touch()
         (self.stub / "send-delivers").touch()
@@ -436,6 +464,14 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(calls[1][:5], ["session", "send", "deck-1", "--no-tag", "--require-input-prompt"])
         self.assertEqual(calls[1][5], "--message-file")
         self.assertTrue(calls[1][6].endswith("/.git/claude-continue/deck-1.md"), calls[1])
+
+    def test_agent_deck_refuses_a_claude_outside_the_session(self):
+        self.use_agent_deck()
+        self.env["STUB_PANE_PID"] = "99999999"  # the inherited ID names a session this claude does not run in
+        r = self.start("--next-file", str(self.proposal), "--now")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("not in the tmux panes of agent-deck session deck-1", r.stderr)
+        self.assertEqual(self.calls(), [])
 
     def test_agent_deck_substate_cancels(self):
         self.use_agent_deck()
