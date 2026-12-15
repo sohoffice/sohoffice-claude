@@ -12,23 +12,28 @@ It detaches at once and then, in the background:
 1. Waits up to --settle seconds for the turn to end: Claude Code reports the
    session idle (~/.claude/sessions/<pid>.json), no command of its Bash tool
    is running and nothing is written to its conversation. If that does not
-   happen, it gives up: the session is still working.
+   happen, it gives up: the session is still working. A message to the
+   session (a user entry that is not a tool result, or a queue entry) or a
+   new conversation since the start cancels the run.
 2. Gives the human the grace period (default 600 seconds) to step in. Any
    change cancels the run: Claude Code reporting the session busy, a user,
    assistant or queue entry written to the conversation or a subagent's
    transcript, a transcript appearing, disappearing or shrinking, a Bash
-   command running, or, under agent-deck, a composer that is no longer empty.
-   Entries Claude Code writes on its own between turns, such as the idle
-   recap, do not.
+   command running, or, under agent-deck, a substate other than an idle
+   prompt. Entries Claude Code writes on its own between turns, such as the
+   idle recap, do not. A draft in the prompt does not cancel it: cmux and
+   agent-deck refuse the /clear over a draft, which ends the run.
 3. Waits out the project's quiet hours, with the same checks.
 4. Runs /clear in the session, checks that the conversation changed, and
-   sends the next piece of work with a preamble saying where it comes from;
-   if that fails, it sends one line naming the file that holds it.
+   sends the next piece of work with a preamble saying where it comes from.
+   Under cmux, a failed send is retried while the new conversation stays
+   untouched, and then one line naming the file is sent; under agent-deck,
+   a failed send may still have arrived, so it is not sent again.
 
 --now skips steps 2 and 3, for when the human has just said to go on.
 
-It works in a cmux tab (CMUX_SURFACE_ID) or an agent-deck session
-(AGENTDECK_INSTANCE_ID). A project may set its grace period, quiet hours and
+It works in a cmux tab (CMUX_SURFACE_ID, with CMUX_CLAUDE_PID naming the claude
+process it runs under) or an agent-deck session (AGENTDECK_INSTANCE_ID). A project may set its grace period, quiet hours and
 extra instructions in <repository>/.claude/orchestrator-continue.json:
 
     {"grace": 600, "quietHours": ["22:00", "08:00"], "timezone": "Asia/Taipei",
@@ -112,7 +117,7 @@ def in_quiet_hours(window, now=None):
 
 def processes():
     """{pid: (ppid, command)} for every process, read from ps, which macOS and Linux both have."""
-    out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,command="], capture_output=True, text=True).stdout
+    out = subprocess.run(["ps", "-A", "-ww", "-o", "pid=,ppid=,command="], capture_output=True, text=True).stdout
     found = {}
     for line in out.splitlines():
         parts = line.split(None, 2)
@@ -122,7 +127,12 @@ def processes():
 
 
 def claude_ancestor(procs=None):
-    """The pid of the claude process this script runs under."""
+    """The pid of the claude process this script runs under.
+
+    ORCHESTRATOR_CONTINUE_CLAUDE_PID stands in for it in the tests, which have no claude.
+    """
+    if os.environ.get("ORCHESTRATOR_CONTINUE_CLAUDE_PID"):
+        return int(os.environ["ORCHESTRATOR_CONTINUE_CLAUDE_PID"])
     procs = procs if procs is not None else processes()
     pid = os.getppid()
     while pid > 1 and pid in procs:
@@ -149,12 +159,23 @@ def claude_state(pid):
         return {}
 
 
-def conversation_files(state):
-    """The session's transcript and its subagents' transcripts."""
+def find_transcript(state):
+    """The session's transcript: under the project folder named after its cwd, else any project folder."""
     sid, cwd = state.get("sessionId"), state.get("cwd")
-    if not sid or not cwd:
+    if not sid:
+        return None
+    if cwd:
+        path = PROJECTS_DIR / re.sub(r"[^A-Za-z0-9]", "-", cwd) / f"{sid}.jsonl"
+        if path.exists():
+            return path
+    return next(iter(sorted(PROJECTS_DIR.glob(f"*/{sid}.jsonl"))), None)
+
+
+def conversation_files(state, project):
+    """The session's transcript and its subagents' transcripts, in the project folder found at the start."""
+    sid = state.get("sessionId")
+    if not sid:
         return []
-    project = PROJECTS_DIR / re.sub(r"[^A-Za-z0-9]", "-", cwd)
     files = [project / f"{sid}.jsonl"]
     sub = project / sid / "subagents"
     if sub.is_dir():
@@ -169,6 +190,7 @@ def bash_commands(pid, procs):
 
 class Cmux:
     name = "cmux"
+    resend = True  # cmux refuses a send over a draft, so a failed send left nothing behind
 
     def __init__(self, target):
         self.target = target
@@ -191,12 +213,17 @@ class Cmux:
 
 class AgentDeck:
     name = "agent-deck"
+    resend = False  # agent-deck can fail after the message was queued or typed: never send it twice
 
     def __init__(self, target):
         self.target = target
 
     def composer(self):
-        """None when the composer is empty and idle, else what agent-deck sees."""
+        """None when agent-deck sees the idle prompt, else what it sees.
+
+        The idle prompt is reported with or without a draft in it: a draft is caught when
+        `session command` refuses the /clear over it, as cmux does.
+        """
         out = subprocess.run(["agent-deck", "session", "show", self.target, "--json"], capture_output=True, text=True)
         try:
             substate = json.loads(out.stdout).get("substate", "")
@@ -213,18 +240,18 @@ class AgentDeck:
                                "--message-file", str(path)], capture_output=True, text=True)
 
     def send_line(self, line):
-        return subprocess.run(["agent-deck", "session", "send", self.target, "--no-tag", line],
+        return subprocess.run(["agent-deck", "session", "send", self.target, "--no-tag", "--require-input-prompt", line],
                               capture_output=True, text=True)
 
 
 BACKENDS = {"cmux": Cmux, "agent-deck": AgentDeck}
 
 
-def snapshot(pid, backend):
+def snapshot(pid, backend, project):
     """Everything that must stay still while the run waits."""
     state = claude_state(pid)
     files = {}
-    for f in conversation_files(state):
+    for f in conversation_files(state, project):
         try:
             st = f.stat()
             files[str(f)] = st.st_size
@@ -244,11 +271,39 @@ def snapshot(pid, backend):
 ACTIVITY = {"user", "assistant", "queue-operation"}
 
 
-def acted_since(path, start, end):
-    """Whether a complete line written to `path` between byte offsets start and end is activity.
+def is_activity(entry):
+    return entry.get("type") in ACTIVITY
+
+
+def content(entry):
+    message = entry.get("message")
+    return message.get("content") if isinstance(message, dict) else None
+
+
+def is_message(entry):
+    """A message to the session while its turn runs: anything but the turn's own tool results and replies."""
+    if entry.get("type") == "queue-operation":
+        return True
+    if entry.get("type") != "user":
+        return False
+    blocks = content(entry)
+    return not (isinstance(blocks, list) and blocks
+                and all(isinstance(b, dict) and b.get("type") == "tool_result" for b in blocks))
+
+
+def is_used(entry):
+    """Activity in the cleared conversation other than the /clear itself, which Claude Code records there."""
+    if not is_activity(entry) or entry.get("isMeta"):
+        return False
+    text = content(entry)
+    return not (isinstance(text, str) and "<command-name>/clear</command-name>" in text)
+
+
+def acted_since(path, start, end, matches=is_activity):
+    """Whether a complete line written to `path` between byte offsets start and end matches.
 
     A line still being written (no newline yet) is left for a later poll; a line that does not
-    parse, or a read that fails, counts as activity.
+    parse, or a read that fails, counts as a match.
     """
     try:
         with open(path, "rb") as f:
@@ -263,9 +318,29 @@ def acted_since(path, start, end):
             entry = json.loads(line)
         except ValueError:
             return True
-        if not isinstance(entry, dict) or entry.get("type") in ACTIVITY:
+        if not isinstance(entry, dict) or matches(entry):
             return True
     return False
+
+
+def size(path):
+    try:
+        return path.stat().st_size
+    except OSError:
+        return None
+
+
+def why_not_send(pid, sid, project):
+    """Why nothing more may go to the cleared conversation `sid`, or None."""
+    if not alive(pid):
+        return "the claude process ended"
+    if claude_state(pid).get("sessionId") != sid:
+        return "the conversation changed again"
+    transcript = project / f"{sid}.jsonl"
+    end = size(transcript)
+    if end and acted_since(transcript, 0, end, is_used):
+        return "the cleared conversation already has a message or a reply"
+    return None
 
 
 def why_not_quiet(snap, base=None):
@@ -289,6 +364,8 @@ def why_not_quiet(snap, base=None):
 
 def run(args):
     pid, backend = args.pid, BACKENDS[args.backend](args.target)
+    transcript = Path(args.transcript)
+    project = transcript.parent
     if args.quiet:
         start, end, zone = json.loads(args.quiet)
         window = quiet_window({"quietHours": [start, end], "timezone": zone})
@@ -298,13 +375,21 @@ def run(args):
         f"{', quiet hours ' + args.quiet if window else ''}{' (--now)' if args.now else ''}")
 
     # 1. The turn that started the run ends: two quiet polls in a row, with nothing written between.
+    #    A message to the session, or a new conversation, since the start cancels the run.
     deadline = time.time() + args.settle
     base = None
     while True:
         if not alive(pid):
             log("cancelled: the claude process ended")
             return 1
-        snap = snapshot(pid, backend)
+        snap = snapshot(pid, backend, project)
+        if snap["sessionId"] != args.session:
+            log("cancelled: the session's conversation changed")
+            return 0
+        written = size(transcript)
+        if written is None or written < args.start or acted_since(transcript, args.start, written, is_message):
+            log("cancelled: the session received a message")
+            return 0
         reason = why_not_quiet(snap, base)
         if reason is None and base is not None:
             break
@@ -323,33 +408,51 @@ def run(args):
             if not alive(pid):
                 log("cancelled: the claude process ended")
                 return 1
-            reason = why_not_quiet(snapshot(pid, backend), base)
+            reason = why_not_quiet(snapshot(pid, backend, project), base)
             if reason:
                 log(f"cancelled: {reason}")
                 return 0
 
-    # 4. Clear, check the conversation changed, and send.
+    # 4. Clear and check the conversation changed. A failed /clear may still have taken (agent-deck
+    #    times out waiting to see it), so look briefly even then.
     r = backend.clear()
     log(f"/clear exit {r.returncode}: {(r.stdout + r.stderr).strip()[:500]}")
-    if r.returncode != 0:
-        log("gave up: /clear was not sent, for example because someone is typing in the prompt; nothing sent")
-        return 1
-    deadline = time.time() + CLEAR_WAIT
-    while claude_state(pid).get("sessionId") == base["sessionId"]:
+    deadline = time.time() + (CLEAR_WAIT if r.returncode == 0 else min(CLEAR_WAIT, 10))
+    while True:
+        if not alive(pid):
+            log("cancelled: the claude process ended; nothing sent")
+            return 1
+        cleared = claude_state(pid).get("sessionId")
+        if cleared and cleared != base["sessionId"]:
+            break
         if time.time() > deadline:
-            log(f"gave up: the conversation did not change within {CLEAR_WAIT:.0f}s of /clear; nothing sent")
+            log("gave up: /clear was not sent, for example because someone is typing in the prompt; nothing sent"
+                if r.returncode != 0 else
+                f"gave up: the conversation did not change within {CLEAR_WAIT:.0f}s of /clear; nothing sent")
             return 1
         time.sleep(min(POLL, 2))
     log("the conversation was cleared")
-    # The cleared session may take a moment to show its input prompt: retry.
+
+    # 5. Send. The cleared session may take a moment to show its input prompt, so cmux retries, but only
+    #    while the new conversation has nothing in it; agent-deck sends once.
     deadline = time.time() + SEND_RETRY
+    sent = False
     while True:
+        reason = why_not_send(pid, cleared, project)
+        if reason:
+            log(f"gave up: {reason}; {'nothing more' if sent else 'nothing'} sent")
+            return 1
+        if sent and not backend.resend:
+            log(f"gave up: {backend.name} may have delivered it anyway, so it is not sent again;"
+                f" the next piece of work is in {args.message}")
+            return 1
+        if sent and time.time() > deadline:
+            break
         r = backend.send_file(args.message)
+        sent = True
         log(f"send exit {r.returncode}: {(r.stdout + r.stderr).strip()[:500]}")
         if r.returncode == 0:
             return 0
-        if time.time() > deadline:
-            break
         time.sleep(min(POLL, 5))
     # Last resort: one line, which the composer takes more easily.
     r = backend.send_line(f"[orchestrator-continue] Your context was cleared, but the next piece of work could not"
@@ -378,13 +481,43 @@ def stop_earlier(pidfile):
     return None
 
 
-def where():
-    """(backend, target) for the session this runs in."""
-    if os.environ.get("CMUX_SURFACE_ID"):
-        return "cmux", os.environ["CMUX_SURFACE_ID"]
-    if os.environ.get("AGENTDECK_INSTANCE_ID"):
-        return "agent-deck", os.environ["AGENTDECK_INSTANCE_ID"]
-    return None, None
+def where(claude):
+    """(backend, target) for the session of the claude process `claude`, or (None, why not).
+
+    Environment variables are inherited, so an agent-deck session started from a cmux tab carries that tab's
+    CMUX_SURFACE_ID: cmux is used only when CMUX_CLAUDE_PID names this very claude process.
+    """
+    env = os.environ
+    if env.get("CMUX_SURFACE_ID") and claude and env.get("CMUX_CLAUDE_PID") == str(claude):
+        return "cmux", env["CMUX_SURFACE_ID"]
+    if env.get("AGENTDECK_INSTANCE_ID"):
+        return "agent-deck", env["AGENTDECK_INSTANCE_ID"]
+    if env.get("CMUX_SURFACE_ID"):
+        return None, "CMUX_CLAUDE_PID does not name the claude process this runs under, so the cmux tab is not known"
+    return None, "not in a cmux tab (CMUX_SURFACE_ID) or an agent-deck session (AGENTDECK_INSTANCE_ID)"
+
+
+def check_config(config):
+    """Raise ValueError naming the first setting that is not valid."""
+    grace = config.get("grace", 600)
+    if not isinstance(grace, int) or isinstance(grace, bool) or grace < 0:
+        raise ValueError("grace: a whole number of seconds")
+    hours = config.get("quietHours")
+    if hours is not None:
+        times = [re.fullmatch(r"(\d{1,2}):(\d{2})", t) if isinstance(t, str) else None
+                 for t in (hours if isinstance(hours, list) else [])]
+        if len(times) != 2 or not all(t and int(t[1]) < 24 and int(t[2]) < 60 for t in times):
+            raise ValueError('quietHours: a start and an end time, such as ["22:00", "08:00"]')
+    zone = config.get("timezone")
+    if zone is not None:
+        if not isinstance(zone, str):
+            raise ValueError("timezone: an IANA name, such as Asia/Taipei")
+        try:
+            ZoneInfo(zone)
+        except (ValueError, KeyError, OSError):
+            raise ValueError(f"timezone: unknown zone {zone!r}") from None
+    if not isinstance(config.get("instructions", ""), str):
+        raise ValueError("instructions: text")
 
 
 def main():
@@ -399,7 +532,8 @@ def main():
     # What the detached run gets from the start.
     p.add_argument("--run", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--pid", type=int, help=argparse.SUPPRESS)
-    for hidden in ("--backend", "--target", "--message", "--quiet"):
+    p.add_argument("--start", type=int, help=argparse.SUPPRESS)
+    for hidden in ("--backend", "--target", "--message", "--quiet", "--session", "--transcript"):
         p.add_argument(hidden, help=argparse.SUPPRESS)
     args = p.parse_args()
 
@@ -416,9 +550,10 @@ def main():
             except (OSError, IndexError):
                 pass
 
-    backend, target = where()
+    claude = claude_ancestor()
+    backend, target = where(claude)
     if not backend:
-        p.error("not in a cmux tab (CMUX_SURFACE_ID) or an agent-deck session (AGENTDECK_INSTANCE_ID)")
+        p.error(target)
     common = git("rev-parse", "--path-format=absolute", "--git-common-dir")
     if not common:
         p.error("run it from the project's git checkout")
@@ -448,16 +583,17 @@ def main():
         p.error("the proposal is empty")
     try:
         config = load_config()
-        window = quiet_window(config)
-        if window and window[2]:
-            ZoneInfo(window[2])
-    except (OSError, ValueError, KeyError, ArithmeticError) as e:
+        check_config(config)
+    except (OSError, ValueError) as e:
         p.error(f"{CONFIG}: {e}")
-    grace = args.grace if args.grace is not None else int(config.get("grace", 600))
-    claude = int(os.environ["CMUX_CLAUDE_PID"]) if backend == "cmux" and os.environ.get("CMUX_CLAUDE_PID") \
-        else claude_ancestor()
+    window = quiet_window(config)
+    grace = args.grace if args.grace is not None else config.get("grace", 600)
     if not claude or not alive(claude):
         p.error("no claude process found: the orchestrator runs this with its Bash tool")
+    session = claude_state(claude)
+    transcript = find_transcript(session)
+    if not transcript:
+        p.error(f"no transcript found for the session's conversation {session.get('sessionId')!r}")
 
     stopped = stop_earlier(pidfile)
     if stopped:
@@ -472,6 +608,7 @@ def main():
         child = subprocess.Popen(
             [sys.executable, os.path.abspath(__file__), "--run", "--backend", backend, "--target", target,
              "--pid", str(claude), "--message", str(msgfile), "--grace", str(grace), "--settle", str(args.settle),
+             "--session", session["sessionId"], "--transcript", str(transcript), "--start", str(size(transcript)),
              *(["--quiet", quiet] if quiet else []), *(["--now"] if args.now else [])],
             stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True,
         )
