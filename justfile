@@ -38,6 +38,10 @@ install-md-preview:
 install-gh-tickets:
     @mkdir -p ~/.local/bin && for f in gh-tickets gh-tickets-watch; do ln -sf "{{justfile_directory()}}/gh-tickets/$f" ~/.local/bin/$f && echo "linked ~/.local/bin/$f"; done
 
+# Link orchestrator-continue into ~/.local/bin
+install-orchestrator-continue:
+    @mkdir -p ~/.local/bin && ln -sf "{{justfile_directory()}}/orchestrator-continue/orchestrator-continue" ~/.local/bin/orchestrator-continue && echo "linked ~/.local/bin/orchestrator-continue"
+
 # Copy role-context to ~/.claude/role-context and register it as a SessionStart hook, so every session gets its role prompt again on each start, resume and compact
 install-role-context:
     @role-context/install.sh
