@@ -62,6 +62,7 @@ from zoneinfo import ZoneInfo
 POLL = float(os.environ.get("ORCHESTRATOR_CONTINUE_POLL", "15"))
 SEND_RETRY = float(os.environ.get("ORCHESTRATOR_CONTINUE_SEND_RETRY", "120"))
 CLEAR_WAIT = float(os.environ.get("ORCHESTRATOR_CONTINUE_CLEAR_WAIT", "60"))
+UNREAD_POLLS = 4  # polls in a row that cannot read the session record before the run is cancelled
 CLAUDE_DIR = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
 SESSIONS_DIR = CLAUDE_DIR / "sessions"
 PROJECTS_DIR = CLAUDE_DIR / "projects"
@@ -379,21 +380,27 @@ def run(args):
 
     # 1. The turn that started the run ends: two quiet polls in a row, with nothing written between.
     #    A message to the session, or a new conversation, since the start cancels the run.
+    #    A record that cannot be read, as while Claude Code rewrites it, says nothing: read it again.
     deadline = time.time() + args.settle
     base = None
+    unread = 0
     while True:
         if not alive(pid):
             log("cancelled: the claude process ended")
             return 1
         snap = snapshot(pid, backend, project)
-        if snap["sessionId"] != args.session:
+        unread = 0 if snap["sessionId"] else unread + 1
+        if unread >= UNREAD_POLLS:
+            log(f"cancelled: {UNREAD}")
+            return 0
+        if snap["sessionId"] and snap["sessionId"] != args.session:
             log("cancelled: the session's conversation changed")
             return 0
         written = size(transcript)
         if written is None or written < args.start or acted_since(transcript, args.start, written, is_message):
             log("cancelled: the session received a message")
             return 0
-        reason = why_not_quiet(snap, base)
+        reason = UNREAD if unread else why_not_quiet(snap, base)
         if reason is None and base is not None:
             break
         base = snap if reason is None else None
@@ -403,15 +410,25 @@ def run(args):
         time.sleep(POLL)
     log("the session is idle" + ("" if args.now else "; grace period starts"))
 
-    # 2. The grace period, then 3. the quiet hours.
+    # 2. The grace period, then 3. the quiet hours. The grace period runs on the monotonic clock, which stops
+    #    while the machine sleeps, so the human gets all of it after a lid is opened. It never ends on a poll
+    #    that could not read the session record.
     if not args.now:
-        grace_end = time.time() + args.grace
-        while time.time() < grace_end or in_quiet_hours(window):
+        grace_end = time.monotonic() + args.grace
+        unread = 0
+        while time.monotonic() < grace_end or in_quiet_hours(window) or unread:
             time.sleep(POLL)
             if not alive(pid):
                 log("cancelled: the claude process ended")
                 return 1
-            reason = why_not_quiet(snapshot(pid, backend, project), base)
+            snap = snapshot(pid, backend, project)
+            unread = 0 if snap["sessionId"] else unread + 1
+            if unread >= UNREAD_POLLS:
+                log(f"cancelled: {UNREAD}")
+                return 0
+            if unread:
+                continue
+            reason = why_not_quiet(snap, base)
             if reason:
                 log(f"cancelled: {reason}")
                 return 0
@@ -435,9 +452,12 @@ def run(args):
             return 1
         time.sleep(min(POLL, 2))
     log("the conversation was cleared")
+    return send(pid, backend, cleared, project, args.message)
 
-    # 5. Send. The cleared session may take a moment to show its input prompt, so cmux retries, but only
-    #    while the new conversation has nothing in it; agent-deck sends once.
+
+def send(pid, backend, cleared, project, message):
+    """5. Send. The cleared session may take a moment to show its input prompt, so cmux retries, but only
+    while the new conversation has nothing in it; agent-deck sends once."""
     deadline = time.time() + SEND_RETRY
     sent = False
     while True:
@@ -450,11 +470,11 @@ def run(args):
             return 1
         if sent and not backend.resend:
             log(f"gave up: {backend.name} may have delivered it anyway, so it is not sent again;"
-                f" the next piece of work is in {args.message}")
+                f" the next piece of work is in {message}")
             return 1
         if sent and time.time() > deadline:
             break
-        r = backend.send_file(args.message)
+        r = backend.send_file(message)
         sent = True
         log(f"send exit {r.returncode}: {(r.stdout + r.stderr).strip()[:500]}")
         if r.returncode == 0:
@@ -462,7 +482,7 @@ def run(args):
         time.sleep(min(POLL, 5))
     # Last resort: one line, which the composer takes more easily.
     r = backend.send_line(f"[orchestrator-continue] Your context was cleared, but the next piece of work could not"
-                          f" be sent. Read {args.message} and act on it.")
+                          f" be sent. Read {message} and act on it.")
     log(f"fallback send exit {r.returncode}: {(r.stdout + r.stderr).strip()[:500]}")
     return r.returncode
 

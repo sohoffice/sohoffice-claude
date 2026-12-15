@@ -59,7 +59,7 @@ orchestrator-continue --next-file <scratch>/next.md          # after a merge or 
 orchestrator-continue --next-file <scratch>/next.md --now    # the human just said to go on
 ```
 
-Then end the turn with a short report to the human: what was done, what comes next, and that the session clears itself in the grace period unless they type anything. `orchestrator-continue --status` shows the pending run and its log, and `orchestrator-continue --cancel` stops it. A new run replaces the pending one.
+Then end the turn with a short report to the human: what was done, what comes next, and that the session clears itself after the grace period (with `--now`, as soon as this turn ends) unless they send a message first; text left in the prompt only stops the clear if it is still there when the clear is sent. `orchestrator-continue --status` shows the pending run and its log, and `orchestrator-continue --cancel` stops it. A new run replaces the pending one.
 
 Anything that happens in the session before the clear cancels the run: a message from the human or another session, a subagent or command starting. When that turn ends with nothing running and no stop point reached, run it again.
 

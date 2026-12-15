@@ -143,6 +143,26 @@ class Units(unittest.TestCase):
             record.write_text('{"sessionId": "another"}')
             self.assertIn("changed again", self.m.why_not_send(me, "after-clear", project))
 
+    def fake_send(self, reasons, resend=True):
+        """Run send() with why_not_send answering `reasons` in turn; returns its result and the sends made."""
+        answers, sent = iter(reasons), []
+        class Backend:
+            name = "fake"
+            def send_file(self, message):
+                sent.append(message)
+                return subprocess.CompletedProcess([], 0, "", "")
+        Backend.resend = resend
+        self.m.why_not_send = lambda *a: next(answers, None)
+        self.m.POLL, self.m.SEND_RETRY = 0.01, 0.2
+        self.m.log = lambda line: None
+        return self.m.send(1, Backend(), "after-clear", Path("/nowhere"), "next.md"), sent
+
+    def test_send_reads_an_unreadable_record_again(self):
+        self.assertEqual(self.fake_send([self.m.UNREAD, self.m.UNREAD, None]), (0, ["next.md"]))
+
+    def test_send_gives_up_when_the_record_stays_unreadable(self):
+        self.assertEqual(self.fake_send(iter(lambda: self.m.UNREAD, None)), (1, []))
+
     def test_acted_since(self):
         with tempfile.NamedTemporaryFile("wb", delete=False) as f:
             f.write(b'{"type":"system","subtype":"away_summary"}\n{"type":"user"}\n{"type":"assi')
@@ -351,6 +371,35 @@ class EndToEnd(unittest.TestCase):
         self.assertNotIn("the conversation was cleared", self.log())
         self.assertIn("nothing sent", self.log())
         self.assertEqual([c["args"][0] for c in self.calls()], ["send"])
+
+    def test_an_unreadable_record_while_the_turn_ends_is_read_again(self):
+        self.set_record(status="busy")
+        good = self.record.read_text()
+        self.start("--next-file", str(self.proposal), "--now")
+        self.record.write_text(good[:10])
+        time.sleep(0.3)
+        self.record.write_text(good)
+        self.set_record(status="idle")
+        self.finished()
+        self.assertIn("the conversation was cleared", self.log())
+        self.assertEqual([c["args"][0] for c in self.calls()], ["send", "paste"])
+
+    def test_an_unreadable_record_in_the_grace_period_is_read_again(self):
+        good = self.record.read_text()
+        self.start("--next-file", str(self.proposal), "--grace", "1")
+        self.wait_for("grace period starts")
+        self.record.write_text(good[:10])
+        time.sleep(0.3)
+        self.record.write_text(good)
+        self.finished()
+        self.assertEqual([c["args"][0] for c in self.calls()], ["send", "paste"])
+
+    def test_a_record_that_stays_unreadable_cancels(self):
+        self.set_record(status="busy")
+        self.start("--next-file", str(self.proposal), "--now")
+        self.record.write_text("{")
+        self.wait_for("cancelled: the session record could not be read")
+        self.assertEqual(self.calls(), [])
 
     def test_a_failed_send_that_arrived_is_not_sent_again(self):
         (self.stub / "send-fails").touch()
