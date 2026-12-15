@@ -130,6 +130,19 @@ class Units(unittest.TestCase):
         self.assertFalse(self.m.is_used({"type": "user", "isMeta": True, "message": {"content": "caveat"}}))
         self.assertTrue(self.m.is_used({"type": "user", "message": {"content": "next"}}))
 
+    def test_why_not_send_waits_out_an_unreadable_record(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.m.SESSIONS_DIR = Path(tmp)
+            record, project, me = Path(tmp) / f"{os.getpid()}.json", Path(tmp), os.getpid()
+            record.write_text('{"sessionId": "after-cl')  # being rewritten
+            self.assertEqual(self.m.why_not_send(me, "after-clear", project), self.m.UNREAD)
+            record.write_text('{"sessionId": "after-clear"}')
+            self.assertIsNone(self.m.why_not_send(me, "after-clear", project))
+            (project / "after-clear.jsonl").write_text('{"type":"user","message":{"content":"next"}}\n')
+            self.assertIn("already has a message", self.m.why_not_send(me, "after-clear", project))
+            record.write_text('{"sessionId": "another"}')
+            self.assertIn("changed again", self.m.why_not_send(me, "after-clear", project))
+
     def test_acted_since(self):
         with tempfile.NamedTemporaryFile("wb", delete=False) as f:
             f.write(b'{"type":"system","subtype":"away_summary"}\n{"type":"user"}\n{"type":"assi')

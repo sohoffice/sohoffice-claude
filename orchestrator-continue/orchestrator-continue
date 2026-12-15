@@ -213,7 +213,8 @@ class Cmux:
 
 class AgentDeck:
     name = "agent-deck"
-    resend = False  # agent-deck can fail after the message was queued or typed: never send it twice
+    # agent-deck can fail after the message was queued or typed: never send it twice, nor the one-line fallback.
+    resend = False
 
     def __init__(self, target):
         self.target = target
@@ -238,10 +239,6 @@ class AgentDeck:
     def send_file(self, path):
         return subprocess.run(["agent-deck", "session", "send", self.target, "--no-tag", "--require-input-prompt",
                                "--message-file", str(path)], capture_output=True, text=True)
-
-    def send_line(self, line):
-        return subprocess.run(["agent-deck", "session", "send", self.target, "--no-tag", "--require-input-prompt", line],
-                              capture_output=True, text=True)
 
 
 BACKENDS = {"cmux": Cmux, "agent-deck": AgentDeck}
@@ -330,11 +327,17 @@ def size(path):
         return None
 
 
+UNREAD = "the session record could not be read"
+
+
 def why_not_send(pid, sid, project):
-    """Why nothing more may go to the cleared conversation `sid`, or None."""
+    """Why nothing more may go to the cleared conversation `sid`, or None; UNREAD while the record cannot be read."""
     if not alive(pid):
         return "the claude process ended"
-    if claude_state(pid).get("sessionId") != sid:
+    current = claude_state(pid).get("sessionId")
+    if not current:
+        return UNREAD  # Claude Code may be rewriting it just after the clear: read it again
+    if current != sid:
         return "the conversation changed again"
     transcript = project / f"{sid}.jsonl"
     end = size(transcript)
@@ -439,6 +442,9 @@ def run(args):
     sent = False
     while True:
         reason = why_not_send(pid, cleared, project)
+        if reason == UNREAD and time.time() < deadline:
+            time.sleep(min(POLL, 2))
+            continue
         if reason:
             log(f"gave up: {reason}; {'nothing more' if sent else 'nothing'} sent")
             return 1

@@ -24,8 +24,8 @@
 
 可以在兩種環境使用：
 
-- **cmux 分頁：** 有 `CMUX_SURFACE_ID` 時，用 `cmux send` 和 `cmux paste`。
-- **agent-deck 的工作階段：** 有 `AGENTDECK_INSTANCE_ID` 時，用 `agent-deck session command` 和 `agent-deck session send`。
+- **cmux 分頁：** 有 `CMUX_SURFACE_ID`，而且 `CMUX_CLAUDE_PID` 是這個工作階段的 Claude 程序時，用 `cmux send` 和 `cmux paste`。
+- **agent-deck 的工作階段：** 不符合上面的條件、但有 `AGENTDECK_INSTANCE_ID` 時，用 `agent-deck session command` 和 `agent-deck session send`。
 
 macOS 和 Linux 都能用。只用 Python 標準函式庫和 `ps`。
 
@@ -88,8 +88,9 @@ orchestrator-continue --cancel
    - 送出 `/clear`，再確認 Claude Code 紀錄裡的 `sessionId` 換成一個新的值。60 秒內沒換，或讀不到紀錄，就什麼都不送，並寫進記錄。`/clear` 回報失敗時也會看一下 `sessionId`，因為 agent-deck 有時是已經送出、只是逾時沒看到結果。
    - 確認後送出訊息。訊息開頭說明它是怎麼來的，也說明它不是 Owner 傳的；接著是專案的 `instructions`，最後是協調者寫的下一件事。
    - 每次送出之前，都確認 Claude 程序還在、對話沒有再換，而且新對話裡除了 `/clear` 之外還沒有任何訊息或回覆；不符合就停下，不再送。
+   - 讀不到 Claude Code 的紀錄時（例如它剛好在改寫），先不送，隔一下再讀，最多等 120 秒。
    - cmux 送不出去時，在上面的條件下重試 120 秒；還是不行，就改送一行，指向存著訊息的檔案。cmux 遇到草稿會拒絕送出，所以失敗代表沒有留下東西。
-   - agent-deck 送出失敗時不重試：它的失敗可能是訊息其實已經進了佇列或打進輸入框，重送會送兩次。記錄裡會寫明訊息檔案在哪。
+   - agent-deck 送出失敗時不重試，也不改送一行：它的失敗可能是訊息其實已經進了佇列或打進輸入框，重送會送兩次。記錄裡會寫明訊息檔案在哪。
 
 cmux 遇到輸入框裡有草稿、或有問題對話框開著時，會拒絕送出；agent-deck 的 `session command` 遇到草稿也會拒絕 `/clear`。所以 Owner 正在打字時，`/clear` 不會送出去，這一次就此結束，什麼都不送，記錄裡會寫明。緩衝期間的草稿不會取消它：agent-deck 有草稿時回報的也是閒置的輸入框，cmux 則看不到草稿。
 
