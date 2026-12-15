@@ -1,0 +1,522 @@
+#!/usr/bin/env python3
+"""Tests for orchestrator-continue, run against a stub cmux and a stand-in claude process.
+
+Run: python3 orchestrator-continue/test-orchestrator-continue.py
+"""
+
+import datetime
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import textwrap
+import time
+import unittest
+import unittest.mock
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parent / "orchestrator-continue"
+
+# Installed as both cmux and agent-deck. Logs each call but `session show` to $STUB_DIR/calls.jsonl, and acts on
+# flag files in $STUB_DIR: `draft` makes the /clear fail, as both refuse it over a draft; the /clear moves the
+# session record to the conversation "after-clear" unless `no-clear` exists, or deletes the record if `record-gone`
+# exists; `clear-times-out` makes it fail after it took; `send-fails` makes a send fail, after writing a message to
+# the new conversation if `send-delivers` exists; `hand-clear` makes a refused /clear be followed by one the human
+# sends; `substate` holds what agent-deck sees. As tmux, it lists $STUB_PANE_PID as the agent-deck session's pane.
+STUB = textwrap.dedent("""\
+    #!/usr/bin/env python3
+    import json, os, sys
+    from pathlib import Path
+    stub = Path(os.environ["STUB_DIR"])
+    args = sys.argv[1:]
+    if args[:2] == ["session", "show"]:
+        sub = (stub / "substate").read_text().strip() if (stub / "substate").exists() else "idle-at-empty-prompt"
+        print(json.dumps({"substate": sub, "tmux_session": "agentdeck_deck-1"}))
+        sys.exit(0)
+    if args[:1] == ["list-panes"]:
+        assert args[args.index("-t") + 1] == "=agentdeck_deck-1", args
+        print(os.environ["STUB_PANE_PID"])
+        sys.exit(0)
+    stdin = sys.stdin.read() if "-" in args else ""
+    with open(stub / "calls.jsonl", "a") as f:
+        f.write(json.dumps({"tool": Path(sys.argv[0]).name, "args": args, "stdin": stdin}) + "\\n")
+    def fail(why):
+        print(why, file=sys.stderr)
+        sys.exit(1)
+    if args[:1] == ["send"] and args[-1] == "/clear\\\\n" or args[:2] == ["session", "command"]:
+        if (stub / "draft").exists():
+            if (stub / "hand-clear").exists():
+                record = Path(os.environ["STUB_RECORD"])
+                record.write_text(json.dumps({**json.loads(record.read_text()), "sessionId": "cleared-by-hand"}))
+            fail("the agent prompt holds text someone is typing, so nothing was sent")
+        record = Path(os.environ["STUB_RECORD"])
+        if (stub / "record-gone").exists():
+            record.unlink()
+        elif not (stub / "no-clear").exists():
+            record.write_text(json.dumps({**json.loads(record.read_text()), "sessionId": "after-clear"}))
+        if (stub / "clear-times-out").exists():
+            fail("submitted, outcome not seen in time")
+    elif (stub / "send-fails").exists():
+        if (stub / "send-delivers").exists():
+            with open(Path(os.environ["STUB_PROJECT"]) / "after-clear.jsonl", "a") as f:
+                f.write('{"type":"user","message":{"content":"next"}}\\n')
+        fail("message may or may not have been queued")
+""")
+
+
+def load_module():
+    loader = importlib.machinery.SourceFileLoader("orchestrator_continue", str(SCRIPT))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+class Units(unittest.TestCase):
+    def setUp(self):
+        self.m = load_module()
+
+    def test_quiet_hours_across_midnight(self):
+        window = self.m.quiet_window({"quietHours": ["22:00", "08:00"]})
+        at = lambda h, mi=0: datetime.datetime(2026, 12, 14, h, mi)
+        self.assertTrue(self.m.in_quiet_hours(window, at(23)))
+        self.assertTrue(self.m.in_quiet_hours(window, at(7, 59)))
+        self.assertFalse(self.m.in_quiet_hours(window, at(8)))
+        self.assertFalse(self.m.in_quiet_hours(window, at(21, 59)))
+
+    def test_quiet_hours_within_a_day(self):
+        window = self.m.quiet_window({"quietHours": ["12:00", "13:30"]})
+        self.assertTrue(self.m.in_quiet_hours(window, datetime.datetime(2026, 12, 14, 13, 0)))
+        self.assertFalse(self.m.in_quiet_hours(window, datetime.datetime(2026, 12, 14, 13, 30)))
+
+    def test_no_quiet_hours(self):
+        self.assertIsNone(self.m.quiet_window({}))
+        self.assertFalse(self.m.in_quiet_hours(None))
+
+    def test_claude_ancestor(self):
+        me = os.getppid()
+        procs = {me: (500, "/bin/zsh -c source ~/.claude/shell-snapshots/x.sh"),
+                 500: (400, "/Users/x/.local/bin/claude --resume abc"), 400: (1, "cmux")}
+        self.assertEqual(self.m.claude_ancestor(procs), 500)
+        self.assertIsNone(self.m.claude_ancestor({me: (1, "bash")}))
+
+    def test_bash_commands(self):
+        procs = {10: (5, "/bin/zsh -c source /h/.claude/shell-snapshots/s.sh && ls"), 11: (5, "caffeinate"),
+                 12: (6, "/bin/zsh -c source /h/.claude/shell-snapshots/s.sh")}
+        self.assertEqual(self.m.bash_commands(5, procs), [10])
+
+    def test_where_takes_cmux_only_for_its_own_claude(self):
+        env = {"CMUX_SURFACE_ID": "surface-1", "CMUX_CLAUDE_PID": "500"}
+        with unittest.mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(self.m.where(500), ("cmux", "surface-1"))
+            self.assertIsNone(self.m.where(600)[0])
+        self.m.AgentDeck.pane_pids = lambda self: {550}
+        self.m.processes = lambda: {600: (550, "claude"), 700: (1, "claude")}
+        with unittest.mock.patch.dict(os.environ, {**env, "AGENTDECK_INSTANCE_ID": "deck-1"}, clear=True):
+            self.assertEqual(self.m.where(600), ("agent-deck", "deck-1"))  # an agent-deck session started from a tab
+            self.assertIn("not in the tmux panes", self.m.where(700)[1])  # a claude that inherited the ID
+        with unittest.mock.patch.dict(os.environ, {"CMUX_SURFACE_ID": "surface-1"}, clear=True):
+            self.assertIn("CMUX_CLAUDE_PID", self.m.where(500)[1])
+
+    def test_check_config(self):
+        self.m.check_config({"grace": 0, "quietHours": ["22:00", "8:00"], "timezone": "Asia/Taipei",
+                             "instructions": "x"})
+        for bad in ({"grace": "600"}, {"grace": -1}, {"quietHours": [22, 8]}, {"quietHours": ["25:00", "08:00"]},
+                    {"quietHours": ["22:00"]}, {"timezone": "Nowhere/City"}, {"timezone": 8}, {"instructions": 5}):
+            with self.assertRaises(ValueError, msg=bad):
+                self.m.check_config(bad)
+
+    def test_is_message_and_is_used(self):
+        tool_result = {"type": "user", "message": {"content": [{"type": "tool_result", "content": "ok"}]}}
+        self.assertFalse(self.m.is_message(tool_result))
+        self.assertFalse(self.m.is_message({"type": "assistant"}))
+        self.assertTrue(self.m.is_message({"type": "user", "message": {"content": "wait, do X first"}}))
+        self.assertTrue(self.m.is_message({"type": "queue-operation", "operation": "enqueue"}))
+        clear = {"type": "user", "message": {"content": "<command-name>/clear</command-name>"}}
+        self.assertFalse(self.m.is_used(clear))
+        self.assertFalse(self.m.is_used({"type": "user", "isMeta": True, "message": {"content": "caveat"}}))
+        self.assertTrue(self.m.is_used({"type": "user", "message": {"content": "next"}}))
+
+    def test_why_not_send_waits_out_an_unreadable_record(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.m.SESSIONS_DIR = Path(tmp)
+            record, project, me = Path(tmp) / f"{os.getpid()}.json", Path(tmp), os.getpid()
+            record.write_text('{"sessionId": "after-cl')  # being rewritten
+            self.assertEqual(self.m.why_not_send(me, "after-clear", project), self.m.UNREAD)
+            record.write_text('{"sessionId": "after-clear"}')
+            self.assertIsNone(self.m.why_not_send(me, "after-clear", project))
+            (project / "after-clear.jsonl").write_text('{"type":"user","message":{"content":"next"}}\n')
+            self.assertIn("already has a message", self.m.why_not_send(me, "after-clear", project))
+            record.write_text('{"sessionId": "another"}')
+            self.assertIn("changed again", self.m.why_not_send(me, "after-clear", project))
+
+    def fake_send(self, reasons, resend=True):
+        """Run send() with why_not_send answering `reasons` in turn; returns its result and the sends made."""
+        answers, sent = iter(reasons), []
+        class Backend:
+            name = "fake"
+            def send_file(self, message):
+                sent.append(message)
+                return subprocess.CompletedProcess([], 0, "", "")
+        Backend.resend = resend
+        self.m.why_not_send = lambda *a: next(answers, None)
+        self.m.POLL, self.m.SEND_RETRY = 0.01, 0.2
+        self.m.log = lambda line: None
+        return self.m.send(1, Backend(), "after-clear", Path("/nowhere"), "next.md"), sent
+
+    def test_send_reads_an_unreadable_record_again(self):
+        self.assertEqual(self.fake_send([self.m.UNREAD, self.m.UNREAD, None]), (0, ["next.md"]))
+
+    def test_send_gives_up_when_the_record_stays_unreadable(self):
+        self.assertEqual(self.fake_send(iter(lambda: self.m.UNREAD, None)), (1, []))
+
+    def test_acted_since(self):
+        with tempfile.NamedTemporaryFile("wb", delete=False) as f:
+            f.write(b'{"type":"system","subtype":"away_summary"}\n{"type":"user"}\n{"type":"assi')
+        size = os.path.getsize(f.name)
+        first = len(b'{"type":"system","subtype":"away_summary"}\n')
+        self.assertFalse(self.m.acted_since(f.name, 0, first))
+        self.assertTrue(self.m.acted_since(f.name, first, size))
+        self.assertFalse(self.m.acted_since(f.name, size - 10, size))  # a line still being written
+        os.unlink(f.name)
+
+
+class EndToEnd(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.stub = self.tmp / "stub"
+        (self.stub / "bin").mkdir(parents=True)
+        for tool in ("cmux", "agent-deck", "tmux"):
+            (self.stub / "bin" / tool).write_text(STUB)
+            (self.stub / "bin" / tool).chmod(0o755)
+        self.repo = self.tmp / "repo"
+        self.repo.mkdir()
+        subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+        self.claude = subprocess.Popen(["sleep", "300"])
+        claude_dir = self.tmp / "claude"
+        (claude_dir / "sessions").mkdir(parents=True)
+        self.record = claude_dir / "sessions" / f"{self.claude.pid}.json"
+        self.cwd = str(self.repo)
+        self.record.write_text(json.dumps({"pid": self.claude.pid, "sessionId": "before", "cwd": self.cwd,
+                                           "status": "idle"}))
+        self.project = claude_dir / "projects" / re.sub(r"[^A-Za-z0-9]", "-", self.cwd)
+        self.project.mkdir(parents=True)
+        self.transcript = self.project / "before.jsonl"
+        self.transcript.write_text('{"type":"user"}\n')
+        self.env = {**os.environ, "PATH": f"{self.stub / 'bin'}:{os.environ['PATH']}", "STUB_DIR": str(self.stub),
+                    "STUB_RECORD": str(self.record), "STUB_PROJECT": str(self.project),
+                    "CLAUDE_CONFIG_DIR": str(claude_dir), "ORCHESTRATOR_CONTINUE_CLAUDE_PID": str(self.claude.pid),
+                    "CMUX_SURFACE_ID": "surface-1", "CMUX_CLAUDE_PID": str(self.claude.pid),
+                    "STUB_PANE_PID": str(self.claude.pid),
+                    "ORCHESTRATOR_CONTINUE_POLL": "0.2", "ORCHESTRATOR_CONTINUE_SEND_RETRY": "1",
+                    "ORCHESTRATOR_CONTINUE_CLEAR_WAIT": "1"}
+        self.env.pop("AGENTDECK_INSTANCE_ID", None)
+        self.key = "surface-1"
+        self.state = self.repo / ".git" / "claude-continue"
+        self.proposal = self.tmp / "next.md"
+        self.proposal.write_text("Start issue #7: add the widget.\n")
+
+    def tearDown(self):
+        subprocess.run([str(SCRIPT), "--cancel"], cwd=self.repo, env=self.env, capture_output=True)
+        self.claude.kill()
+        self.claude.wait()
+
+    def start(self, *args, env=None):
+        return subprocess.run([str(SCRIPT), *args], cwd=self.repo, env=env or self.env, capture_output=True, text=True)
+
+    def log(self):
+        log = self.state / f"{self.key}.log"
+        return log.read_text() if log.exists() else ""
+
+    def wait_for(self, text, timeout=15):
+        end = time.time() + timeout
+        while time.time() < end:
+            if text in self.log():
+                return True
+            time.sleep(0.1)
+        self.fail(f"{text!r} not in the log:\n{self.log()}")
+
+    def finished(self, timeout=15):
+        end = time.time() + timeout
+        while time.time() < end and (self.state / f"{self.key}.pid").exists():
+            time.sleep(0.1)
+        self.assertFalse((self.state / f"{self.key}.pid").exists(), self.log())
+
+    def set_record(self, **changes):
+        self.record.write_text(json.dumps({**json.loads(self.record.read_text()), **changes}))
+
+    def use_agent_deck(self):
+        for name in ("CMUX_SURFACE_ID", "CMUX_CLAUDE_PID"):
+            self.env.pop(name)
+        self.env["AGENTDECK_INSTANCE_ID"] = self.key = "deck-1"
+
+    def calls(self):
+        path = self.stub / "calls.jsonl"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def test_clears_and_sends_after_the_grace_period(self):
+        r = self.start("--next-file", str(self.proposal), "--grace", "1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("after 1 quiet seconds", r.stdout)
+        self.finished()
+        calls = self.calls()
+        self.assertEqual(calls[0]["args"], ["send", "--surface", "surface-1", "/clear\\n"])
+        self.assertEqual(calls[1]["args"], ["paste", "--surface", "surface-1", "--submit", "-"])
+        self.assertIn("no one stepped in within the grace period", calls[1]["stdin"])
+        self.assertIn("Start issue #7: add the widget.", calls[1]["stdin"])
+        self.assertIn("the conversation was cleared", self.log())
+
+    def test_a_message_in_the_grace_period_cancels(self):
+        self.start("--next-file", str(self.proposal), "--grace", "30")
+        self.wait_for("grace period starts")
+        with open(self.transcript, "a") as f:
+            f.write('{"type":"system","subtype":"away_summary"}\n')
+        time.sleep(0.6)
+        self.assertNotIn("cancelled", self.log())
+        with open(self.transcript, "a") as f:
+            f.write('{"type":"user"}\n')
+        self.wait_for("cancelled: the conversation or a subagent's transcript was written")
+        self.finished()
+        self.assertEqual(self.calls(), [])
+
+    def test_a_busy_session_cancels(self):
+        self.start("--next-file", str(self.proposal), "--grace", "30")
+        self.wait_for("grace period starts")
+        self.set_record(status="busy")
+        self.wait_for("cancelled: Claude Code reports the session 'busy'")
+        self.assertEqual(self.calls(), [])
+
+    def test_now_skips_the_grace_period_and_quiet_hours(self):
+        now = datetime.datetime.now()
+        hours = [f"{(now - datetime.timedelta(hours=1)):%H:%M}", f"{(now + datetime.timedelta(hours=1)):%H:%M}"]
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude" / "orchestrator-continue.json").write_text(json.dumps({"quietHours": hours}))
+        r = self.start("--next-file", str(self.proposal), "--now")
+        self.assertIn("as soon as this turn ends", r.stdout)
+        self.finished()
+        self.assertIn("because the human said to go on", self.calls()[1]["stdin"])
+
+    def test_quiet_hours_hold_the_run(self):
+        now = datetime.datetime.now()
+        hours = [f"{(now - datetime.timedelta(hours=1)):%H:%M}", f"{(now + datetime.timedelta(hours=1)):%H:%M}"]
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude" / "orchestrator-continue.json").write_text(json.dumps(
+            {"quietHours": hours, "grace": 1, "instructions": "Pick the next issue by Priority."}))
+        r = self.start("--next-file", str(self.proposal))
+        self.assertIn(f"outside the quiet hours {hours[0]}-{hours[1]}", r.stdout)
+        self.wait_for("grace period starts")
+        time.sleep(2)
+        self.assertEqual(self.calls(), [])
+        self.assertIn("pending run:", self.start("--status").stdout)
+        self.assertIn("Pick the next issue by Priority.", (self.state / "surface-1.md").read_text())
+        r = self.start("--cancel")
+        self.assertIn("stopped the pending run", r.stdout)
+        self.wait_for("cancelled: a newer run or --cancel stopped this one")
+
+    def test_a_new_run_replaces_the_pending_one(self):
+        self.start("--next-file", str(self.proposal), "--grace", "30")
+        self.wait_for("grace period starts")
+        r = self.start("--next-file", str(self.proposal), "--grace", "30")
+        self.assertIn("stopped the earlier run", r.stdout)
+        self.wait_for("cancelled: a newer run or --cancel stopped this one")
+
+    def test_nothing_is_sent_when_the_clear_does_not_take(self):
+        (self.stub / "no-clear").touch()
+        self.start("--next-file", str(self.proposal), "--now")
+        self.finished()
+        self.assertIn("nothing sent", self.log())
+        self.assertEqual([c["args"][0] for c in self.calls()], ["send"])
+
+    def test_a_draft_in_the_prompt_stops_the_clear(self):
+        (self.stub / "draft").touch()
+        self.start("--next-file", str(self.proposal), "--now")
+        self.finished()
+        self.assertIn("gave up: /clear was not sent", self.log())
+        self.assertEqual(json.loads(self.record.read_text())["sessionId"], "before")
+        self.assertEqual([c["args"][0] for c in self.calls()], ["send"])
+
+    def test_one_line_when_the_proposal_cannot_be_sent(self):
+        (self.stub / "send-fails").touch()
+        self.start("--next-file", str(self.proposal), "--now")
+        self.finished()
+        last = self.calls()[-1]["args"]
+        self.assertEqual(last[:5], ["paste", "--surface", "surface-1", "--submit", "--"])
+        self.assertIn(str(self.state / "surface-1.md"), last[5])
+
+    def test_the_process_ending_cancels(self):
+        self.start("--next-file", str(self.proposal), "--grace", "30")
+        self.wait_for("grace period starts")
+        self.claude.kill()
+        self.claude.wait()  # reaped, as the terminal reaps a claude that ends
+        self.wait_for("cancelled: the claude process ended")
+
+    def test_a_message_while_the_turn_ends_cancels(self):
+        self.set_record(status="busy")  # the turn that runs the command is still going
+        self.start("--next-file", str(self.proposal), "--now")
+        with open(self.transcript, "a") as f:
+            f.write('{"type":"user","message":{"content":[{"type":"tool_result","content":"started"}]}}\n')
+            f.write('{"type":"assistant"}\n')
+        time.sleep(0.6)
+        self.assertNotIn("cancelled", self.log())
+        with open(self.transcript, "a") as f:
+            f.write('{"type":"user","message":{"content":"wait, do X first"}}\n')
+        self.set_record(status="idle")
+        self.wait_for("cancelled: the session received a message")
+        self.finished()
+        self.assertEqual(self.calls(), [])
+
+    def test_a_clear_while_the_turn_ends_cancels(self):
+        self.set_record(status="busy")
+        self.start("--next-file", str(self.proposal), "--now")
+        self.set_record(status="idle", sessionId="cleared-by-hand")
+        self.wait_for("cancelled: the session's conversation changed")
+        self.assertEqual(self.calls(), [])
+
+    def test_nothing_is_sent_when_the_record_is_gone_after_the_clear(self):
+        (self.stub / "record-gone").touch()
+        self.start("--next-file", str(self.proposal), "--now")
+        self.finished()
+        self.assertNotIn("the conversation was cleared", self.log())
+        self.assertIn("nothing sent", self.log())
+        self.assertEqual([c["args"][0] for c in self.calls()], ["send"])
+
+    def test_an_unreadable_record_while_the_turn_ends_is_read_again(self):
+        self.set_record(status="busy")
+        good = self.record.read_text()
+        self.start("--next-file", str(self.proposal), "--now")
+        self.record.write_text(good[:10])
+        time.sleep(0.3)
+        self.record.write_text(good)
+        self.set_record(status="idle")
+        self.finished()
+        self.assertIn("the conversation was cleared", self.log())
+        self.assertEqual([c["args"][0] for c in self.calls()], ["send", "paste"])
+
+    def test_an_unreadable_record_in_the_grace_period_is_read_again(self):
+        good = self.record.read_text()
+        self.start("--next-file", str(self.proposal), "--grace", "1")
+        self.wait_for("grace period starts")
+        self.record.write_text(good[:10])
+        time.sleep(0.3)
+        self.record.write_text(good)
+        self.finished()
+        self.assertEqual([c["args"][0] for c in self.calls()], ["send", "paste"])
+
+    def test_a_record_that_stays_unreadable_cancels(self):
+        self.set_record(status="busy")
+        self.start("--next-file", str(self.proposal), "--now")
+        self.record.write_text("{")
+        self.wait_for("cancelled: the session record could not be read")
+        self.assertEqual(self.calls(), [])
+
+    def test_a_clear_by_hand_after_a_refused_clear_gets_nothing(self):
+        (self.stub / "draft").touch()
+        (self.stub / "hand-clear").touch()
+        self.start("--next-file", str(self.proposal), "--now")
+        self.finished()
+        self.assertIn("gave up: /clear was not sent", self.log())
+        self.assertEqual([c["args"][0] for c in self.calls()], ["send"])
+
+    def test_the_grace_period_never_ends_on_an_unreadable_record(self):
+        self.start("--next-file", str(self.proposal), "--grace", "1")
+        self.wait_for("grace period starts")
+        time.sleep(0.7)
+        self.record.write_text("{")
+        self.wait_for("cancelled: the session record could not be read")
+        self.assertEqual(self.calls(), [])
+
+    def test_a_failed_send_that_arrived_is_not_sent_again(self):
+        (self.stub / "send-fails").touch()
+        (self.stub / "send-delivers").touch()
+        self.start("--next-file", str(self.proposal), "--now")
+        self.finished()
+        self.assertIn("gave up: the cleared conversation already has a message", self.log())
+        self.assertEqual([c["args"][0] for c in self.calls()], ["send", "paste"])
+
+    def test_refuses_a_bad_setting_and_keeps_the_pending_run(self):
+        self.start("--next-file", str(self.proposal), "--grace", "30")
+        self.wait_for("grace period starts")
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude" / "orchestrator-continue.json").write_text(json.dumps({"quietHours": [22, 8]}))
+        r = self.start("--next-file", str(self.proposal))
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("quietHours", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertIn("pending run: ", self.start("--status").stdout)
+        self.assertNotIn("pending run: none", self.start("--status").stdout)
+
+    def test_refuses_without_a_transcript(self):
+        self.transcript.unlink()
+        r = self.start("--next-file", str(self.proposal))
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("no transcript found", r.stderr)
+
+    def test_agent_deck_clears_and_sends(self):
+        self.use_agent_deck()
+        self.start("--next-file", str(self.proposal), "--now")
+        self.finished()
+        calls = [c["args"] for c in self.calls()]
+        self.assertEqual(calls[0], ["session", "command", "deck-1", "/clear", "--json"])
+        self.assertEqual(calls[1][:5], ["session", "send", "deck-1", "--no-tag", "--require-input-prompt"])
+        self.assertEqual(calls[1][5], "--message-file")
+        self.assertTrue(calls[1][6].endswith("/.git/claude-continue/deck-1.md"), calls[1])
+
+    def test_agent_deck_refuses_a_claude_outside_the_session(self):
+        self.use_agent_deck()
+        self.env["STUB_PANE_PID"] = "99999999"  # the inherited ID names a session this claude does not run in
+        r = self.start("--next-file", str(self.proposal), "--now")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("not in the tmux panes of agent-deck session deck-1", r.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_agent_deck_substate_cancels(self):
+        self.use_agent_deck()
+        self.start("--next-file", str(self.proposal), "--grace", "30")
+        self.wait_for("grace period starts")
+        (self.stub / "substate").write_text("busy")
+        self.wait_for("cancelled: agent-deck sees 'busy'")
+        self.assertEqual(self.calls(), [])
+
+    def test_agent_deck_refused_clear_sends_nothing(self):
+        self.use_agent_deck()
+        (self.stub / "draft").touch()
+        self.start("--next-file", str(self.proposal), "--now")
+        self.finished()
+        self.assertIn("gave up: /clear was not sent", self.log())
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_agent_deck_clear_that_timed_out_but_took_still_sends(self):
+        self.use_agent_deck()
+        (self.stub / "clear-times-out").touch()
+        self.start("--next-file", str(self.proposal), "--now")
+        self.finished()
+        self.assertIn("the conversation was cleared", self.log())
+        self.assertEqual([c["args"][1] for c in self.calls()], ["command", "send"])
+
+    def test_agent_deck_failed_send_is_not_sent_again(self):
+        self.use_agent_deck()
+        (self.stub / "send-fails").touch()
+        self.start("--next-file", str(self.proposal), "--now")
+        self.finished()
+        self.assertIn("agent-deck may have delivered it anyway", self.log())
+        self.assertEqual([c["args"][1] for c in self.calls()], ["command", "send"])
+
+    def test_refuses_outside_a_session(self):
+        env = {k: v for k, v in self.env.items() if k not in ("CMUX_SURFACE_ID", "CMUX_CLAUDE_PID")}
+        r = self.start("--next-file", str(self.proposal), env=env)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("not in a cmux tab", r.stderr)
+
+    def test_refuses_an_empty_proposal(self):
+        self.proposal.write_text("\n")
+        r = self.start("--next-file", str(self.proposal))
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("the proposal is empty", r.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
