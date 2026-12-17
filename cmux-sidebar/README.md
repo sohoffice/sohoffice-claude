@@ -1,0 +1,56 @@
+# cmux 側邊欄（agents-tree）
+
+- [用途](#用途)
+- [安裝](#安裝)
+- [顯示什麼](#顯示什麼)
+- [別台機器上的 session](#別台機器上的-session)
+- [限制](#限制)
+
+## 用途
+
+cmux 的自訂側邊欄：依群組列出工作區，每個工作區底下列出它的 agent session，每個 session 一個狀態圓點和一行狀態，一眼看出哪個 session 在跑、哪個閒著、哪個在等你。
+
+## 安裝
+
+```sh
+just install-cmux-sidebar
+```
+
+- 把 `agents-tree.js` 複製到 `~/.config/cmux/sidebars/agents-tree.js`，再用 `cmux sidebar validate` 檢查。不用連結，因為主 clone 常停在別的 branch。
+- 在 cmux 側邊欄按鈕上按右鍵，選 **agents-tree**。cmux 會在檔案改變時自動重新載入。
+- 重複執行沒有問題。
+
+## 顯示什麼
+
+以 cmux 內建的 workspaces 範本為基礎，保留它的群組、拖曳排序、右鍵選單和重新命名，另外在每個工作區底下列出 session：
+
+- **哪些分頁算 session：** 有 cmux agent 紀錄（Claude Code、Codex 等，cmux 的 hook 回報的）的終端機分頁，以及 `run-cmux-up` 替別台機器上的角色開的分頁（標題 `<project> <role> @<machine>`）。同一個分頁有好幾筆紀錄時只取最新的一筆；已結束的不列。
+- **群組：** 群組標題就是它的錨點工作區（建立群組時選的第一個），所以那個工作區的 session 列在群組標題底下；群組收合時不列。
+- **名稱：** 分頁的標題，也就是 session 的名稱，例如 `sohoffice-lab harness`。
+- **狀態：**
+
+  | 狀態 | 顏色 | 來源 |
+  |---|---|---|
+  | Running | 藍 | 本機 `working`；別台機器 `running` |
+  | Idle | 綠 | `idle` |
+  | Needs input | 橘 | 本機 `needs_input`；別台機器 `waiting` |
+  | Error | 紅 | 別台機器 `error` |
+  | Stopped、Not running、Offline、Unknown、Remote | 灰 | 別台機器，見下一節 |
+
+- **點 session：** 切到它的分頁（`surface.focus`，帶上工作區），跨工作區也可以。點工作區標題則照範本的行為選取工作區。
+
+## 別台機器上的 session
+
+cmux 的 hook 看不到別台機器上的 session。`run-cmux-up` 替它開的分頁裡，`scripts/remote_sessions.py` 會把 agent-deck 的狀態接在分頁標題後面（`… @modern-caffeine · idle`），側邊欄再從標題讀出來，顯示時拿掉這一段。做法見根目錄 README 的〈[別台機器上的角色](../README.md#別台機器上的角色)〉。
+
+- `stopped`、`error`：agent-deck 回報的狀態。
+- `not running`：agent-deck 沒列出這個 session。
+- `offline`：連不上那台機器，例如沒連 VPN。
+- `unknown`：agent-deck 之後新增、這裡還不認得的狀態。
+- 標題後面沒有狀態（顯示 Remote）：分頁是這個功能加入前開的，或還沒讀到第一次。
+
+## 限制
+
+- 別台機器上的狀態最多晚 10 秒；`offline` 時最多晚 60 秒。
+- 狀態也會出現在上方分頁列的標題裡，因為自訂側邊欄能讀的每個分頁資料只有標題。
+- `cmux ssh` 開的遠端工作區應該能直接帶狀態，但 cmux 0.65.2 在 Linux x86_64 上下載 `cmux-tui` 時拿到 404，所以沒有採用（#52）。

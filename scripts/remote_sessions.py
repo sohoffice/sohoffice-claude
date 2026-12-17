@@ -9,12 +9,20 @@ never logs in with the key meant for the read-only claude account.
 Run as `remote_sessions.py attach <account>@<machine> <agent-deck session id>`, it is what a cmux tab runs: it
 attaches to the session and ends when the user detaches; when the connection drops, it says so and reconnects,
 checking the key again, when Enter is pressed.
+
+While it runs, it also shows the session's agent-deck status at the end of its own tab's title, as
+"<title> · <status>", for the agents-tree sidebar: cmux's hooks cannot see a session on another machine. It reads
+the status every 10 seconds over a shared SSH connection, every 60 while the machine cannot be reached. With
+cmux's default socket setting (cmuxOnly), only a program started in a cmux terminal may rename a tab, which is
+why the tab's own program does it rather than a background service.
 """
+import json
 import os
 import re
 import shlex
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 # No ssh-agent forwarding and no port forwarding, whatever the ssh config says.
@@ -73,11 +81,132 @@ def attach_command(session_id):
     return login_shell(shlex.join(["agent-deck", "session", "attach", session_id]))
 
 
+# The statuses a tab title can end with: agent-deck's own, "not running" when agent-deck does not list the
+# session, "offline" when the machine cannot be reached or read, and "unknown" for a status agent-deck adds later.
+STATES = ("running", "waiting", "idle", "stopped", "error", "not running", "offline", "unknown")
+STATUS_SUFFIX = re.compile(r" · (?:" + "|".join(STATES) + r")$")
+POLL_SECONDS = 10
+OFFLINE_POLL_SECONDS = 60
+CMUX_ENV = {**os.environ, "CMUX_QUIET": "1"}  # Silence the legacy-command notices.
+
+
+# A Unix socket path holds at most 103 bytes on macOS (107 on Linux). OpenSSH binds the shared connection's socket
+# at "<ControlPath>.<16 random characters>" first, and %C is a 40-character hash.
+SOCKET_PATH_MAX = 103
+
+
+def control_folder():
+    """The folder of the shared connections' sockets, or None when a socket in it would be too long to bind."""
+    folder = Path.home() / ".ssh" / "sohoffice-cm"
+    return folder if len(os.fsencode(f"{folder}/")) + 40 + 17 <= SOCKET_PATH_MAX else None
+
+
+def control_options():
+    """SSH options that share one connection to a machine between the status reads of all its tabs, or none when
+    the socket path would be too long, so each read then logs in on its own."""
+    folder = control_folder()
+    if not folder:
+        return []
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return ["-o", f"ControlPath={folder}/%C"]
+
+
+def deck_status(dest, session_id):
+    """The session's status on dest, one of STATES. Never prompts, and gives up on an unreachable machine in about
+    5 seconds."""
+    if key_problem(dest):
+        return "offline"
+    control = control_options()
+    options = [*SSH_OPTIONS, "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", *control]
+    quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    try:
+        # A shared connection is started on its own, with no pipes: one started by a command whose output is
+        # captured keeps the pipe open after the command ends. When it cannot start, the read below logs in on
+        # its own (ControlMaster=no falls back to a direct connection).
+        if control and subprocess.run(["ssh", *options, "-O", "check", dest], timeout=15, **quiet).returncode != 0:
+            subprocess.run(["ssh", *options, "-o", "ControlMaster=yes", "-o", "ControlPersist=60", "-f", "-N", dest],
+                           timeout=15, **quiet)
+        out = subprocess.run(["ssh", *options, "-o", "ControlMaster=no", dest, login_shell("agent-deck list --json")],
+                             capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return "offline"
+    if out.returncode != 0:
+        return "offline"
+    try:
+        sessions = [s for s in json.loads(out.stdout) if isinstance(s, dict)]
+    except ValueError:
+        return "offline"
+    status = next((s.get("status") for s in sessions if s.get("id") == session_id and not s.get("archived")), None)
+    if status is None:
+        return "not running"
+    return status if status in STATES else "unknown"
+
+
+def this_tab():
+    """(workspace id, surface id, title) of the cmux tab this program runs in, or None outside cmux or when cmux
+    does not answer."""
+    surface = os.environ.get("CMUX_SURFACE_ID")
+    if not surface:
+        return None
+    try:
+        out = subprocess.run(["cmux", "--json", "--id-format", "both", "tree", "--all"], capture_output=True,
+                             text=True, env=CMUX_ENV, stdin=subprocess.DEVNULL, timeout=10)
+        tree = json.loads(out.stdout) if out.returncode == 0 else {}
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+    for window in tree.get("windows") or []:
+        for ws in window.get("workspaces") or []:
+            for pane in ws.get("panes") or []:
+                for s in pane.get("surfaces") or []:
+                    if s.get("id") == surface:
+                        return ws.get("id"), surface, s.get("title") or ""
+    return None
+
+
+def show_status(state):
+    """End this tab's title with " · <state>", or with nothing when state is None. The title is read each time,
+    so a rename by run-cmux-up or by hand is kept."""
+    tab = this_tab()
+    if not tab:
+        return
+    ws, surface, title = tab
+    base = STATUS_SUFFIX.sub("", title)
+    want = f"{base} · {state}" if state else base
+    if base and ws and want != title:
+        try:
+            subprocess.run(["cmux", "rename-tab", "--workspace", ws, "--surface", surface, want],
+                           capture_output=True, env=CMUX_ENV, stdin=subprocess.DEVNULL, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+
+def report_status(dest, session_id, stop):
+    """Show the session's status on this tab every 10 seconds, every 60 while it is offline, until stop is set."""
+    while not stop.is_set():
+        state = deck_status(dest, session_id)
+        if stop.is_set():
+            break
+        show_status(state)
+        stop.wait(OFFLINE_POLL_SECONDS if state == "offline" else POLL_SECONDS)
+
+
 def attach(dest, session_id):
     """Attach to the session until the user detaches; on a dropped connection, reconnect when Enter is pressed."""
     user, _, machine = dest.partition("@")
     if not (SESSION_ID.match(session_id) and MACHINE.match(machine) and ACCOUNT.match(user)):
         sys.exit(f"invalid destination or session id: {dest} {session_id}")
+    stop = threading.Event()
+    reporter = threading.Thread(target=report_status, args=(dest, session_id, stop), daemon=True)
+    if os.environ.get("CMUX_SURFACE_ID"):
+        reporter.start()
+    try:
+        return attach_loop(dest, session_id)
+    finally:
+        # Not waited for: the tab closes when this program ends, title and all.
+        stop.set()
+
+
+def attach_loop(dest, session_id):
     while True:
         problem = key_problem(dest)
         if problem:
