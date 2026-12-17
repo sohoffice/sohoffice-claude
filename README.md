@@ -27,7 +27,7 @@
 
 | 項目 | 類型 | 說明 |
 |---|---|---|
-| [全域 skills](skills/) | Claude Code skills | 所有專案共用的 skills（checkout、commit-pr、harness、pr-review、requirement-design、task-execution、task-planning、testing-document），以 `just deploy-skills` 部署到 `~/.claude/skills/` |
+| [全域 skills](skills/) | Claude Code skills | 所有專案共用的 skills（checkout、commit-pr、harness、orchestrator-continue、pr-review、requirement-design、task-execution、task-planning、testing-document），以 `just deploy-skills` 部署到 `~/.claude/skills/` |
 | [Claude Sessions](vscode/claude-sessions/README.md) | VS Code 擴充套件 | 在側邊欄列出目前專案所有 Claude Code session 與狀態（busy、需要回應、idle、未執行），點一下就切到該 session 的終端機 |
 | [run-deck-up](scripts/run-deck-up) | 腳本 | 讀專案的 `.claude/sessions.json`，把宣告的 session 一次在 agent-deck 啟動起來；在專案資料夾執行 `run-deck-up` |
 | [run-cmux-up](scripts/run-cmux-up) | 腳本 | 讀專案的 `.claude/sessions.json`，把宣告的 session 開成 cmux 一個 workspace 裡的分頁，別台機器的角色在那台機器啟動後以 SSH 接上；在專案資料夾執行 `run-cmux-up` |
@@ -35,9 +35,10 @@
 | [outbox-pull](scripts/outbox-pull) | 腳本 | 在 Mac 上把 agent-host 的 session 留給 Owner 的檔案（例如 playtest build）從 `~/outbox/<name>/` 拉到 `~/Desktop/<name>-playtest`；以 `just install-outbox-pull` 安裝 |
 | [md-preview](md-preview/README.md) | 腳本 | 本機的唯讀檔案瀏覽器：左側檔案樹，Markdown 照 GitHub 排版（含 Mermaid 與大綱），由 launchd（macOS）或 systemd（Linux）常駐；Claude session 用它把檔案給 Owner 看，以 `just install-md-preview` 安裝 |
 | [session-watchdog](session-watchdog/README.md) | 腳本 | 每 10 分鐘檢查 agent-deck 的 Claude session：subagent 或 session 本身的對話紀錄 20 分鐘沒有寫入、工作又還沒結束時，傳訊請那個 session 確認；由 launchd（macOS）或 systemd timer（Linux）執行，以 `just install-session-watchdog` 安裝 |
-| [gh-tickets](gh-tickets/README.md) | 腳本 | 列出 GitHub project board 上符合條件的 issue，可依 issue type、label、board 的 Status 和 issue 狀態篩選，輸出 JSON；讓 session 自己找到排隊中的工作，以 `just install-gh-tickets` 安裝 |
+| [gh-tickets](gh-tickets/README.md) | 腳本 | 列出 GitHub project board 上符合條件的 issue，可依 issue type、label、board 的 Status 和 issue 狀態篩選，輸出 JSON；`gh-tickets-watch` 在背景等到有符合的 issue 才結束，讓 session 自己找到排隊中的工作、沒有工作時不花用量，兩者以 `just install-gh-tickets` 安裝 |
 | [role-context](role-context/README.md) | Claude Code hook | SessionStart hook：每次啟動、resume、compact 時，把啟動工具交給 session 的角色提示再送進對話，因為 resume 不會套用新的 `--append-system-prompt`；沒有角色的角色 session 會收到警告。以 `just install-role-context` 安裝 |
 | [cmux 側邊欄](cmux-sidebar/README.md) | cmux 自訂側邊欄 | 依群組列出 cmux 工作區，每個工作區底下列出它的 agent session 和狀態（Running、Idle 等），別台機器上的 session 也有；點 session 就切到它的分頁。以 `just install-cmux-sidebar` 安裝 |
+| [orchestrator-continue](orchestrator-continue/README.md) | 腳本 | 協調者做完一件事後，等這一輪結束、給人一段緩衝時間插手，再自己清空對話並送出下一件事；cmux 和 agent-deck 都能用，以 `just install-orchestrator-continue` 安裝 |
 | [skills-sync](skills-sync/README.md) | 腳本 | 每 10 分鐘把主 clone 更新到最新的 `main`，有新的 commit 就部署全域 skills，讓 harness 不在的那台機器也跟得上；由 launchd（macOS）或 systemd timer（Linux）執行，以 `just install-skills-sync` 安裝 |
 
 ## 目錄結構
@@ -48,8 +49,9 @@ scripts/            部署與檢查 skills 的腳本（skills.sh）、在 agent-
 vscode/<擴充套件>/   VS Code 擴充套件
 md-preview/         本機檔案瀏覽器 md-preview，以 just install-md-preview 安裝
 session-watchdog/   找出停住的 session 與 subagent 並通知該 session 的腳本，以 just install-session-watchdog 安裝
-gh-tickets/         依 type、label、Status 列出 project board 上 issue 的腳本，以 just install-gh-tickets 安裝
+gh-tickets/         依 type、label、Status 列出 project board 上 issue 的腳本，和在背景等待排隊工作的 gh-tickets-watch，以 just install-gh-tickets 安裝
 role-context/       每次 session 啟動都送回角色提示的 SessionStart hook，以 just install-role-context 安裝
+orchestrator-continue/ 協調者自己清空對話並接下一件事的腳本，以 just install-orchestrator-continue 安裝
 skills-sync/        定時把主 clone 更新到最新 main 並部署全域 skills 的腳本，以 just install-skills-sync 安裝
 cmux-sidebar/       cmux 的自訂側邊欄 agents-tree，以 just install-cmux-sidebar 安裝
 ```
@@ -211,6 +213,7 @@ iTerm2、cmux、`osascript`、`open`、Brilliant、Claude in Chrome、computer u
 
   Codex 優先用 `PATH` 上的 `bwrap`，找不到才用它自帶的那份。這個 profile 是 AppArmor 上游的 `bwrap-userns-restrict`，只把 abi 從 5.0 改成 Ubuntu 24.04 有的 4.0：bwrap 本身可以建立 user namespace、用 namespace 內的 capabilities 架好 sandbox，但它啟動的程式會疊上 `unpriv_bwrap` profile，所有 capability 都被拒絕，所以 bwrap 不能拿來繞過這項限制。不要改用 `flags=(unconfined)` 加 `userns` 的 profile：那樣任何帳號都能用 `/usr/bin/bwrap` 讓任意程式拿到 namespace 內的 `CAP_SYS_ADMIN`（#45 的審查抓到）。也不要給 Codex 自帶的 `bwrap` profile（在 `agent` 帳號自己能改寫的路徑下），或把 sysctl 改成 0（整台機器都失去這項保護）。modern-caffeine 在 2026-12-05 設好，以 `agent` 帳號驗證：`codex sandbox -c sandbox_workspace_write.network_access=true -- true` 以 exit 0 結束（設定前是 `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted`，Codex 自帶的 bwrap 直接跑則是 `bwrap: setting up uid map: Permission denied`）；`codex exec --sandbox workspace-write` 能在工作目錄寫檔；sandbox 裡 `touch /home/agent/...` 回報 `Read-only file system`；`bwrap ... --cap-add CAP_SYS_ADMIN` 啟動的程式在 `bwrap//&unpriv_bwrap` 下，`mount -t tmpfs` 被拒絕。
 - 沒設好的主機上 Codex 的 sandbox 起不來，`codex exec` 卻仍以 exit 0 結束，所以 `run-review.sh` 每一輪先用 `codex sandbox ... -- true` 探測 sandbox。起不來就把 Codex 記成無法執行（附上第一行錯誤），換下一個審查者（`claude -p`）。`scripts/test-run-review.sh` 用 stub 驗證這個判斷。絕不改用不帶 sandbox 的參數，也不放寬審查者的限制。
+- 審查者不在原本的 checkout 裡執行：`run-review.sh` 每一輪把已提交、有追蹤的檔案複製到暫存資料夾，在那裡執行，結束後刪除，所以 `backup/` 這類被 git 忽略或沒追蹤的檔案不會出現在審查者的工作目錄裡。Codex 和 Claude 也不能讀這個 repo 的每個工作目錄、`~/.ssh` 等金鑰和登入檔，以及 `PR_REVIEW_DENY_READ` 列出的路徑（#62）。`agy` 擋不住，所以暫時不用。
 - `claude -p` 在 agent-host 上的限制有效：`--allowedTools` 允許的 `cat` 能跑，`touch`、寫檔工具和 `gh pr merge` 都被擋。
 
 ### 從 Mac 連到 agent 帳號
