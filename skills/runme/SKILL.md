@@ -81,13 +81,14 @@ It must run in a terminal. The human needs `runme` installed (`brew install runm
 
 ## Reading the result
 
-`run-all.sh` keeps what the terminal showed in `run-<topic>.log` beside the file, and ends it with `=== run-all exit <code> ===`; a new run replaces it. Wait for that line in the background, so the human does not have to report back:
+`run-all.sh` keeps what the terminal showed in `run-<topic>.log` beside the file, and ends it with `=== run-all exit <code> ===`; a new run replaces it. Just before giving the human the command, the first time and every time after, start this in the background. It deletes the log of the run before, whose last line would end the wait at once, and then waits for the new one, so the human does not have to report back:
 
 ```bash
-until grep -q '^=== run-all exit' <file>.log 2>/dev/null; do sleep 2; done; cat <file>.log
+log=<absolute path>/run-<topic>.log
+rm -f "$log"; until grep -q '^=== run-all exit' "$log" 2>/dev/null; do sleep 2; done; cat "$log"
 ```
 
-Then read the whole log and check each step's result before saying it worked. Exit 1 is any failure; the failed block's own code is in its `exited with code` line. After a failure, fix the file and give the same command again.
+Then read the whole log and check each step's result before saying it worked. Exit 1 is any failure; the failed block's own code is in its `exited with code` line. After a failure, fix the file, start the wait again and give the same command.
 
 ## Rules
 
