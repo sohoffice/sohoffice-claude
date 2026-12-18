@@ -24,9 +24,10 @@ SCRIPT = Path(__file__).resolve().parent / "orchestrator-continue"
 # Installed as both cmux and agent-deck. Logs each call but `session show` to $STUB_DIR/calls.jsonl, and acts on
 # flag files in $STUB_DIR: `draft` makes the /clear fail, as both refuse it over a draft; the /clear moves the
 # session record to the conversation "after-clear" unless `no-clear` exists, or deletes the record if `record-gone`
-# exists; `clear-times-out` makes it fail after it took; `send-fails` makes a send fail, after writing a message to
+# exists; `clear-times-out` makes it fail after it took (or, with `no-clear`, without taking); `send-fails` makes a send fail, after writing a message to
 # the new conversation if `send-delivers` exists; `hand-clear` makes a refused /clear be followed by one the human
-# sends; `substate` holds what agent-deck sees. As tmux, it lists $STUB_PANE_PID as the agent-deck session's pane.
+# sends; `garbled` makes agent-deck's result for a /clear unreadable; `substate` holds what agent-deck sees. As
+# agent-deck, the /clear prints the JSON result of `session command --json`, with a `code` only on a failure. As tmux, it lists $STUB_PANE_PID as the agent-deck session's pane.
 STUB = textwrap.dedent("""\
     #!/usr/bin/env python3
     import json, os, sys
@@ -44,22 +45,28 @@ STUB = textwrap.dedent("""\
     stdin = sys.stdin.read() if "-" in args else ""
     with open(stub / "calls.jsonl", "a") as f:
         f.write(json.dumps({"tool": Path(sys.argv[0]).name, "args": args, "stdin": stdin}) + "\\n")
-    def fail(why):
+    deck = args[:2] == ["session", "command"]
+    def result(**fields):
+        if deck:
+            print("not JSON" if (stub / "garbled").exists() else json.dumps(fields))
+    def fail(why, code=None):
+        result(ok=False, kind="clear", code=code)
         print(why, file=sys.stderr)
         sys.exit(1)
-    if args[:1] == ["send"] and args[-1] == "/clear\\\\n" or args[:2] == ["session", "command"]:
+    if args[:1] == ["send"] and args[-1] == "/clear\\\\n" or deck:
         if (stub / "draft").exists():
             if (stub / "hand-clear").exists():
                 record = Path(os.environ["STUB_RECORD"])
                 record.write_text(json.dumps({**json.loads(record.read_text()), "sessionId": "cleared-by-hand"}))
-            fail("the agent prompt holds text someone is typing, so nothing was sent")
+            fail("the agent prompt holds text someone is typing, so nothing was sent", "composer_draft")
         record = Path(os.environ["STUB_RECORD"])
         if (stub / "record-gone").exists():
             record.unlink()
         elif not (stub / "no-clear").exists():
             record.write_text(json.dumps({**json.loads(record.read_text()), "sessionId": "after-clear"}))
         if (stub / "clear-times-out").exists():
-            fail("submitted, outcome not seen in time")
+            fail("submitted, outcome not seen in time", "verify_timeout")
+        result(ok=True, kind="clear", after="cleared")
     elif (stub / "send-fails").exists():
         if (stub / "send-delivers").exists():
             with open(Path(os.environ["STUB_PROJECT"]) / "after-clear.jsonl", "a") as f:
@@ -119,8 +126,29 @@ class Units(unittest.TestCase):
         with unittest.mock.patch.dict(os.environ, {**env, "AGENTDECK_INSTANCE_ID": "deck-1"}, clear=True):
             self.assertEqual(self.m.where(600), ("agent-deck", "deck-1"))  # an agent-deck session started from a tab
             self.assertIn("not in the tmux panes", self.m.where(700)[1])  # a claude that inherited the ID
+            self.assertEqual(self.m.where(700, sending=False), ("agent-deck", "deck-1"))
+            self.m.AgentDeck.pane_pids = lambda self: {550, 560}
+            self.m.processes = lambda: {600: (550, "claude"), 610: (560, "/x/bin/claude --resume a")}
+            self.assertIn("another claude process (pid 610)", self.m.where(600)[1])  # one in each of two panes
+            self.assertIn("another claude process (pid 600)", self.m.where(610)[1])
+            self.m.processes = lambda: {600: (550, "claude"), 605: (600, "zsh"), 610: (605, "claude")}
+            self.assertIn("another claude process (pid 600)", self.m.where(610)[1])  # a claude under the claude
         with unittest.mock.patch.dict(os.environ, {"CMUX_SURFACE_ID": "surface-1"}, clear=True):
             self.assertIn("CMUX_CLAUDE_PID", self.m.where(500)[1])
+
+    def test_agent_deck_clear_outcome(self):
+        outcome = lambda out, code=1: self.m.AgentDeck("deck-1").clear_outcome(
+            subprocess.CompletedProcess([], code, out, ""))
+        self.assertEqual(outcome('{"ok": true, "kind": "clear", "after": "cleared"}', 0), self.m.SENT)
+        self.assertEqual(outcome('{"ok": false, "code": "verify_timeout"}'), self.m.UNSEEN)
+        for refused in ('{"ok": false, "code": "composer_draft"}', '{"ok": false}', "[]", "not JSON", ""):
+            self.assertEqual(outcome(refused), self.m.REFUSED, refused)
+        self.assertEqual(outcome("", 0), self.m.REFUSED)
+
+    def test_agent_deck_missing(self):
+        with unittest.mock.patch.dict(os.environ, {"PATH": "/nowhere"}):
+            self.assertEqual(self.m.AgentDeck("deck-1").pane_pids(), set())
+            self.assertIn("agent-deck reports the state ''", self.m.AgentDeck("deck-1").composer())
 
     def test_check_config(self):
         self.m.check_config({"grace": 0, "quietHours": ["22:00", "8:00"], "timezone": "Asia/Taipei",
@@ -478,7 +506,7 @@ class EndToEnd(unittest.TestCase):
         self.start("--next-file", str(self.proposal), "--grace", "30")
         self.wait_for("grace period starts")
         (self.stub / "substate").write_text("busy")
-        self.wait_for("cancelled: agent-deck sees 'busy'")
+        self.wait_for("cancelled: agent-deck reports the state 'busy'")
         self.assertEqual(self.calls(), [])
 
     def test_agent_deck_refused_clear_sends_nothing(self):
@@ -488,6 +516,54 @@ class EndToEnd(unittest.TestCase):
         self.finished()
         self.assertIn("gave up: /clear was not sent", self.log())
         self.assertEqual(len(self.calls()), 1)
+
+    def test_agent_deck_clear_by_hand_after_a_refused_clear_gets_nothing(self):
+        self.use_agent_deck()
+        (self.stub / "draft").touch()
+        (self.stub / "hand-clear").touch()
+        self.start("--next-file", str(self.proposal), "--now")
+        self.finished()
+        self.assertIn("gave up: /clear was not sent", self.log())
+        self.assertEqual([c["args"][1] for c in self.calls()], ["command"])
+
+    def test_agent_deck_unreadable_clear_result_sends_nothing(self):
+        self.use_agent_deck()
+        (self.stub / "garbled").touch()
+        self.start("--next-file", str(self.proposal), "--now")
+        self.finished()
+        self.assertIn("gave up: /clear was not sent", self.log())
+        self.assertEqual([c["args"][1] for c in self.calls()], ["command"])
+
+    def test_agent_deck_clear_that_timed_out_and_did_not_take_sends_nothing(self):
+        self.use_agent_deck()
+        (self.stub / "clear-times-out").touch()
+        (self.stub / "no-clear").touch()
+        self.start("--next-file", str(self.proposal), "--now")
+        self.finished()
+        self.assertIn("gave up: the conversation did not change after /clear", self.log())
+        self.assertEqual([c["args"][1] for c in self.calls()], ["command"])
+
+    def test_agent_deck_status_and_cancel_work_without_the_panes(self):
+        self.use_agent_deck()
+        self.start("--next-file", str(self.proposal), "--grace", "30")
+        self.wait_for("grace period starts")
+        self.env["STUB_PANE_PID"] = "99999999"
+        self.assertRegex(self.start("--status").stdout, r"pending run: \d+")
+        self.assertIn("stopped the pending run", self.start("--cancel").stdout)
+        self.wait_for("cancelled: a newer run or --cancel stopped this one")
+
+    def test_agent_deck_refuses_beside_another_claude(self):
+        self.use_agent_deck()
+        other = subprocess.Popen(["claude", "300"], executable="/bin/sleep")
+        try:
+            self.env["STUB_PANE_PID"] = f"{self.claude.pid}\n{other.pid}"
+            r = self.start("--next-file", str(self.proposal), "--now")
+        finally:
+            other.kill()
+            other.wait()
+        self.assertEqual(r.returncode, 2)
+        self.assertIn(f"another claude process (pid {other.pid})", r.stderr)
+        self.assertEqual(self.calls(), [])
 
     def test_agent_deck_clear_that_timed_out_but_took_still_sends(self):
         self.use_agent_deck()
