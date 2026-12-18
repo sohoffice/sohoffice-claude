@@ -25,7 +25,7 @@
 可以在兩種環境使用：
 
 - **cmux 分頁：** 有 `CMUX_SURFACE_ID`，而且 `CMUX_CLAUDE_PID` 是這個工作階段的 Claude 程序時，用 `cmux send` 和 `cmux paste`。
-- **agent-deck 的工作階段：** 不符合上面的條件、但有 `AGENTDECK_INSTANCE_ID`，而且這個 Claude 程序在該工作階段的 tmux 窗格裡時，用 `agent-deck session command` 和 `agent-deck session send`。
+- **agent-deck 的工作階段：** 不符合上面的條件、但有 `AGENTDECK_INSTANCE_ID`，而且該工作階段的 tmux 窗格裡只有這一個 Claude 程序時，用 `agent-deck session command` 和 `agent-deck session send`。
 
 macOS 和 Linux 都能用。只用 Python 標準函式庫和 `ps`。
 
@@ -51,6 +51,8 @@ orchestrator-continue --cancel
 - `--settle`：等這一輪結束的上限，預設 300 秒。超過就放棄，因為工作階段還在做事。
 - `--status`：顯示等待中的那一次和記錄的最後幾行。
 - `--cancel`：停掉等待中的那一次。
+
+`--status` 和 `--cancel` 只用分頁或工作階段的 ID 找那一次，不檢查 agent-deck 的窗格，所以 agent-deck 或 tmux 一時讀不到時也能用。
 
 要在專案的 git checkout 裡執行。每個工作階段同時只有一次在等待，新的會取代舊的。狀態和記錄放在 `<git common dir>/claude-continue/`，以分頁或工作階段的 ID 命名：`.pid`、`.log`，以及要送出的訊息 `.md`。
 
@@ -87,8 +89,8 @@ orchestrator-continue --cancel
    等這一輪結束和緩衝期間，剛好讀不到 Claude Code 的紀錄時（例如它正在改寫），那一次不算數，下一次再讀；連續 4 次都讀不到才取消。
 3. **夜間停工時段。** 時段內一樣持續檢查，有動作就取消。
 4. **清空。**
-   - 送出 `/clear`，再確認 Claude Code 紀錄裡的 `sessionId` 換成一個新的值。60 秒內沒換，或讀不到紀錄，就什麼都不送，並寫進記錄。cmux 的 `/clear` 回報失敗時，就此結束，什麼都不送：這時對話若換了，是人自己清空的。agent-deck 回報失敗時會再看 10 秒的 `sessionId`，因為它有時是已經送出、只是逾時沒看到結果。
-   - 確認後送出訊息。訊息開頭說明它是怎麼來的，也說明它不是 Owner 傳的；接著是專案的 `instructions`，最後是協調者寫的下一件事。
+   - 送出 `/clear`，再確認 Claude Code 紀錄裡的 `sessionId` 換成一個新的值。60 秒內沒換，或讀不到紀錄，就什麼都不送，並寫進記錄。cmux 的 `/clear` 回報失敗時，就此結束，什麼都不送：這時對話若換了，是人自己清空的。agent-deck 則看 `session command --json` 的結果：`ok` 是 `true` 才算送出；`code` 是 `verify_timeout` 時，代表已經送出、只是逾時沒看到結果，所以再看 10 秒的 `sessionId`；其他失敗（例如有草稿時的 `composer_draft`）和讀不懂的結果，都就此結束，什麼都不送。
+   - 確認後送出訊息。訊息開頭說明它是怎麼來的，也說明它不是 Owner 傳的，以及它可能被標成貼上的文字（agent-deck 送出的訊息會包在 `<pasted_content>` 裡），但仍然是要接著做的事；接著是專案的 `instructions`，最後是協調者寫的下一件事。
    - 每次送出之前，都確認 Claude 程序還在、對話沒有再換，而且新對話裡除了 `/clear` 之外還沒有任何訊息或回覆；不符合就停下，不再送。
    - 讀不到 Claude Code 的紀錄時（例如它剛好在改寫），先不送，隔一下再讀，最多等 120 秒。
    - cmux 送不出去時，在上面的條件下重試 120 秒；還是不行，就改送一行，指向存著訊息的檔案。cmux 遇到草稿會拒絕送出，所以失敗代表沒有留下東西。
@@ -98,7 +100,7 @@ cmux 遇到輸入框裡有草稿、或有問題對話框開著時，會拒絕送
 
 Claude 程序的找法：從自己往上找 `ps` 裡第一個 `claude` 程序。不需要用 agent-deck 的 ID 去 `/proc` 裡找，所以沒有用到 session-watchdog 的那段查法。
 
-要用 cmux 還是 agent-deck：環境變數會往下繼承，所以從 cmux 分頁裡啟動的 agent-deck 工作階段，也會帶著那個分頁的 `CMUX_SURFACE_ID`。因此只有 `CMUX_CLAUDE_PID` 正好是上面找到的 Claude 程序時才用 cmux。`AGENTDECK_INSTANCE_ID` 也會繼承，所以用 agent-deck 之前，先用 `agent-deck session show --json` 找到工作階段的 tmux，再用 `tmux list-panes` 確認這個 Claude 程序在它的窗格裡。都不符合就拒絕執行。
+要用 cmux 還是 agent-deck：環境變數會往下繼承，所以從 cmux 分頁裡啟動的 agent-deck 工作階段，也會帶著那個分頁的 `CMUX_SURFACE_ID`。因此只有 `CMUX_CLAUDE_PID` 正好是上面找到的 Claude 程序時才用 cmux。`AGENTDECK_INSTANCE_ID` 也會繼承，所以用 agent-deck 之前，先用 `agent-deck session show --json` 找到工作階段的 tmux，再用 `tmux list-panes` 確認這個 Claude 程序在它的窗格裡，而且那些窗格底下沒有別的 Claude 程序。有第二個時（例如分割窗格再開一個，或從 Claude 裡再啟動 Claude），它們帶著同一個 ID，`/clear` 可能送到另一個，所以拒絕執行。都不符合也拒絕執行。
 
 對話紀錄的位置：啟動時從 Claude Code 的紀錄取得 `sessionId` 和 `cwd`，在 `~/.claude/projects/` 下用 `cwd` 推算的資料夾裡找；找不到就在所有專案資料夾裡找，還是沒有就拒絕執行，因為看不到對話紀錄就無法發現有人說話。session-watchdog 也從同一份紀錄推算路徑，但兩支腳本分開安裝，找不到時的做法也不同（它改用 agent-deck 記下的路徑），所以這十幾行不共用。
 
@@ -110,7 +112,7 @@ Claude 程序的找法：從自己往上找 `ps` 裡第一個 `claude` 程序。
 - 對話紀錄或子代理的紀錄寫入了使用者、助理或佇列的項目，或者紀錄出現、消失、變短。Claude Code 在兩輪之間自己寫的項目不算，例如閒置摘要、標題、檔案歷史快照。
 - 對話換了，例如有人自己打了 `/clear`。
 - 有 Bash 命令在跑。
-- 在 agent-deck 裡，它看到的不是閒置的輸入框。
+- 在 agent-deck 裡，它回報的狀態不是閒置的輸入框。記錄寫的是 agent-deck 回報的狀態，不一定是真正的原因：它曾把正在回覆訊息的工作階段報成 `model-unavailable`。
 - Claude 程序結束。
 - 又啟動了新的一次，或執行了 `--cancel`。
 
@@ -125,7 +127,7 @@ python3 orchestrator-continue/test-orchestrator-continue.py
 用假的 `cmux`、假的 `agent-deck` 和一個代替 Claude 的程序，測試以下各項：
 
 - 時段判斷，包含跨過午夜。
-- 找 Claude 程序和 Bash 命令，以及選 cmux 或 agent-deck（含 Claude 程序不在該 agent-deck 工作階段時拒絕）。
+- 找 Claude 程序和 Bash 命令，以及選 cmux 或 agent-deck（含 Claude 程序不在該 agent-deck 工作階段、或那裡還有別的 Claude 時拒絕）。
 - 設定檔的檢查。
 - 判斷對話紀錄裡的哪些項目算是動作、傳訊息，或新對話已經用過。
 - 完整流程：
@@ -140,5 +142,5 @@ python3 orchestrator-continue/test-orchestrator-continue.py
   - 紀錄短暫讀不到時再讀一次，一直讀不到就取消或放棄。
   - 送不出去時改送一行；送出失敗但訊息其實已經到了時，不再送。
   - Claude 程序結束時會取消。
-  - agent-deck：清空並送出、看到的不是閒置的輸入框時取消、`/clear` 被拒絕時不送、`/clear` 逾時但已清空時照常送出、送出失敗時不重送。
+  - agent-deck：清空並送出、看到的不是閒置的輸入框時取消、`/clear` 被拒絕或結果讀不懂時不送（人接著自己清空也一樣）、`/clear` 逾時但已清空時照常送出、逾時也沒清空時不送、窗格讀不到時 `--status` 和 `--cancel` 仍能用、送出失敗時不重送。
   - 錯誤的用法、錯誤的設定和找不到對話紀錄時會拒絕執行，而且不會停掉已經在等的那一次。

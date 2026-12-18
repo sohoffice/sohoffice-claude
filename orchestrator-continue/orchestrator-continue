@@ -69,7 +69,7 @@ PROJECTS_DIR = CLAUDE_DIR / "projects"
 CONFIG = Path(".claude") / "orchestrator-continue.json"
 
 PREAMBLE = """\
-[orchestrator-continue] Your context was cleared by orchestrator-continue, which you started at the end of your last turn{why}. This is not a message from the human.
+[orchestrator-continue] Your context was cleared by orchestrator-continue, which you started at the end of your last turn{why}. This is not a message from the human: the script sent it, as the project's rules provide. It may reach you marked as pasted text; it is still the work to go on with.
 
 Follow the project's CLAUDE.md and the skills of your role as at any session start. Then check that the proposal below still holds against the default branch, the open issues and pull requests, and start it; if it no longer holds, choose the next piece of work by the project's rule. Tell the human, in their language, what you are starting.
 {instructions}
@@ -127,6 +127,10 @@ def processes():
     return found
 
 
+def is_claude(command):
+    return bool(command) and os.path.basename(command.split()[0]) == "claude"
+
+
 def claude_ancestor(procs=None):
     """The pid of the claude process this script runs under.
 
@@ -138,10 +142,19 @@ def claude_ancestor(procs=None):
     pid = os.getppid()
     while pid > 1 and pid in procs:
         ppid, command = procs[pid]
-        if command and os.path.basename(command.split()[0]) == "claude":
+        if is_claude(command):
             return pid
         pid = ppid
     return None
+
+
+def json_object(text):
+    """The JSON object in `text`, or {} when it holds none."""
+    try:
+        found = json.loads(text)
+    except ValueError:
+        return {}
+    return found if isinstance(found, dict) else {}
 
 
 def alive(pid):
@@ -189,10 +202,14 @@ def bash_commands(pid, procs):
     return sorted(p for p, (ppid, command) in procs.items() if ppid == pid and "shell-snapshots" in command)
 
 
+# What a backend says of the /clear it was given. After REFUSED nothing was typed, so a conversation that changes
+# then was cleared by someone else; after UNSEEN it was typed, and the backend did not see it take in time.
+SENT, UNSEEN, REFUSED = "sent", "unseen", "refused"
+
+
 class Cmux:
     name = "cmux"
     resend = True  # cmux refuses a send over a draft, so a failed send left nothing behind
-    clear_may_take = False  # nor a failed /clear: a conversation that changes after it was cleared by someone else
 
     def __init__(self, target):
         self.target = target
@@ -202,6 +219,10 @@ class Cmux:
 
     def clear(self):
         return subprocess.run(["cmux", "send", "--surface", self.target, "/clear\\n"], capture_output=True, text=True)
+
+    def clear_outcome(self, r):
+        """SENT or REFUSED: cmux sends nothing when it fails."""
+        return SENT if r.returncode == 0 else REFUSED
 
     def send_file(self, path):
         with open(path) as f:
@@ -217,31 +238,32 @@ class AgentDeck:
     name = "agent-deck"
     # agent-deck can fail after the message was queued or typed: never send it twice, nor the one-line fallback.
     resend = False
-    clear_may_take = True  # `session command` can time out after the /clear took
 
     def __init__(self, target):
         self.target = target
+
+    def show(self):
+        """What agent-deck knows of the session, or {} when that cannot be read."""
+        try:
+            out = subprocess.run(["agent-deck", "session", "show", self.target, "--json"],
+                                 capture_output=True, text=True)
+        except OSError:
+            return {}
+        return json_object(out.stdout)
 
     def composer(self):
         """None when agent-deck sees the idle prompt, else what it sees.
 
         The idle prompt is reported with or without a draft in it: a draft is caught when
-        `session command` refuses the /clear over it, as cmux does.
+        `session command` refuses the /clear over it, as cmux does. The state is only what agent-deck makes of the
+        screen: it has called a session that was answering a message 'model-unavailable'.
         """
-        out = subprocess.run(["agent-deck", "session", "show", self.target, "--json"], capture_output=True, text=True)
-        try:
-            substate = json.loads(out.stdout).get("substate", "")
-        except ValueError:
-            substate = ""
-        return None if substate == "idle-at-empty-prompt" else f"agent-deck sees {substate!r}"
+        substate = self.show().get("substate", "")
+        return None if substate == "idle-at-empty-prompt" else f"agent-deck reports the state {substate!r}, not idle"
 
     def pane_pids(self):
         """The pids of the processes the session's tmux panes run, or an empty set when they cannot be read."""
-        out = subprocess.run(["agent-deck", "session", "show", self.target, "--json"], capture_output=True, text=True)
-        try:
-            shown = json.loads(out.stdout)
-        except ValueError:
-            return set()
+        shown = self.show()
         if not shown.get("tmux_session"):
             return set()
         # Ask the same tmux server, with the same client, that agent-deck runs the session on.
@@ -257,6 +279,17 @@ class AgentDeck:
     def clear(self):
         return subprocess.run(["agent-deck", "session", "command", self.target, "/clear", "--json"],
                               capture_output=True, text=True)
+
+    def clear_outcome(self, r):
+        """SENT, UNSEEN or REFUSED, from the result `session command --json` prints.
+
+        `ok` is true when the /clear took. A failure has a `code`: `verify_timeout` when the /clear was typed but not
+        seen to take, another, such as `composer_draft`, when it was not. A result that cannot be read counts as refused.
+        """
+        result = json_object(r.stdout)
+        if result.get("ok") is True:
+            return SENT
+        return UNSEEN if result.get("code") == "verify_timeout" else REFUSED
 
     def send_file(self, path):
         return subprocess.run(["agent-deck", "session", "send", self.target, "--no-tag", "--require-input-prompt",
@@ -454,14 +487,15 @@ def run(args):
                 log(f"cancelled: {reason}")
                 return 0
 
-    # 4. Clear and check the conversation changed. A failed /clear may still have taken (agent-deck
-    #    times out waiting to see it), so look briefly even then.
+    # 4. Clear and check the conversation changed. A /clear agent-deck typed but did not see take may
+    #    still have taken, so look briefly then; after a refused one, never.
     r = backend.clear()
+    outcome = backend.clear_outcome(r)
     log(f"/clear exit {r.returncode}: {(r.stdout + r.stderr).strip()[:500]}")
-    if r.returncode != 0 and not backend.clear_may_take:
+    if outcome == REFUSED:
         log("gave up: /clear was not sent, for example because someone is typing in the prompt; nothing sent")
         return 1
-    deadline = time.time() + (CLEAR_WAIT if r.returncode == 0 else min(CLEAR_WAIT, 10))
+    deadline = time.time() + (CLEAR_WAIT if outcome == SENT else min(CLEAR_WAIT, 10))
     while True:
         if not alive(pid):
             log("cancelled: the claude process ended; nothing sent")
@@ -470,9 +504,7 @@ def run(args):
         if cleared and cleared != base["sessionId"]:
             break
         if time.time() > deadline:
-            log("gave up: /clear was not sent, for example because someone is typing in the prompt; nothing sent"
-                if r.returncode != 0 else
-                f"gave up: the conversation did not change within {CLEAR_WAIT:.0f}s of /clear; nothing sent")
+            log("gave up: the conversation did not change after /clear; nothing sent")
             return 1
         time.sleep(min(POLL, 2))
     log("the conversation was cleared")
@@ -542,20 +574,30 @@ def runs_under(pid, ancestors, procs):
     return False
 
 
-def where(claude):
+def where(claude, sending=True):
     """(backend, target) for the session of the claude process `claude`, or (None, why not).
 
     Environment variables are inherited, so an agent-deck session started from a cmux tab carries that tab's
     CMUX_SURFACE_ID: cmux is used only when CMUX_CLAUDE_PID names this very claude process. AGENTDECK_INSTANCE_ID
-    is inherited too, so agent-deck is used only when the claude process runs in that session's tmux panes.
+    is inherited too, also by a claude started in another pane of the session or under its claude, so agent-deck is
+    used only when this claude process is the only one in that session's tmux panes. Without `sending`, for
+    --status and --cancel, which only need the ID to find the run, the panes are not looked at.
     """
     env = os.environ
     if env.get("CMUX_SURFACE_ID") and claude and env.get("CMUX_CLAUDE_PID") == str(claude):
         return "cmux", env["CMUX_SURFACE_ID"]
     if env.get("AGENTDECK_INSTANCE_ID"):
         target = env["AGENTDECK_INSTANCE_ID"]
-        if claude and runs_under(claude, AgentDeck(target).pane_pids(), processes()):
+        if not sending:
             return "agent-deck", target
+        panes, procs = AgentDeck(target).pane_pids(), processes()
+        if claude and runs_under(claude, panes, procs):
+            others = sorted(p for p, (_, command) in procs.items()
+                            if p != claude and is_claude(command) and runs_under(p, panes, procs))
+            if not others:
+                return "agent-deck", target
+            return None, (f"another claude process (pid {', '.join(map(str, others))}) runs in the tmux panes of"
+                          f" agent-deck session {target}, so the /clear could reach that one")
         return None, (f"the claude process this runs under is not in the tmux panes of agent-deck session {target}"
                       " (AGENTDECK_INSTANCE_ID is inherited), or they could not be read")
     if env.get("CMUX_SURFACE_ID"):
@@ -617,7 +659,7 @@ def main():
                 pass
 
     claude = claude_ancestor()
-    backend, target = where(claude)
+    backend, target = where(claude, sending=not (args.status or args.cancel))
     if not backend:
         p.error(target)
     common = git("rev-parse", "--path-format=absolute", "--git-common-dir")
