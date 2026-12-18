@@ -8,6 +8,7 @@ description: Duties of the harness session, which maintains skills, CLAUDE.md fi
 ## Contents
 
 - [Scope](#scope)
+- [Shared or dedicated](#shared-or-dedicated)
 - [Agent sessions](#agent-sessions)
 - [Subagent roles](#subagent-roles)
 - [Broadcast on every update](#broadcast-on-every-update)
@@ -28,6 +29,14 @@ The harness session owns the configuration that shapes other sessions' behaviour
 | Project | `<project>/.claude/skills/`, `<project>/CLAUDE.md`, `<project>/.claude/settings*.json`, `<project>/.claude/sessions.json`, `<project>/.claude/agents/`, `<project>/.claude/apps.json`, project hooks | Sessions of that project |
 
 Global skills are version controlled in `~/workspaces/sohoffice-claude/skills/`, a public repository. Edit them there, commit, then run `just deploy-skills` in that repository to copy them to `~/.claude/skills/`; never edit the deployed copies: the next deploy stops on them, and the daily check reports them (`just check-skills` shows the changes). Skills there that the repository does not hold (such as `synced/`) are not ours to manage. Keep project specifics (Slack IDs, GitHub App names, project names) out of global skills: they belong in each project's instructions.
+
+## Shared or dedicated
+
+One shared harness session, `sohoffice-claude harness`, run from `~/workspaces/sohoffice-claude`, serves every project that has no harness session of its own. A project served by it declares no `harness` role in its `sessions.json`, and its way of working names `sohoffice-claude harness` as the session to message about Claude configuration.
+
+- **When a project gets its own.** When it queues work for its harness ([Queued work](#queued-work)), when the harness's work is tied to a machine other than the shared harness's, or when its configuration changes often and steadily. The human decides; without such a reason, use the shared harness.
+- **Working on another project.** The shared harness starts with only its own project's instructions. Before changing another project, it reads that project's `CLAUDE.md` and way of working with the Read tool, and follows them for the ticket, the PR, the review and the approval. It works in a worktree of that project, never in the main checkout, which that project's sessions use.
+- **Global artefacts.** Only the shared harness changes the global skills and the other global artefacts in the table above. A dedicated harness that needs such a change opens an issue in the `sohoffice-claude` repository and messages the shared harness; it does not open the PR itself.
 
 ## Agent sessions
 
@@ -57,6 +66,7 @@ A project that runs one session per role declares them in `<project>/.claude/ses
 
 - **When to create it.** When the project defines roles (a role table in its `CLAUDE.md`, or one skill per role) and the human wants the sessions stood up together. Take the roles and skills from the role table; invent none.
 - **Machines.** Set `machine` only where the human has decided which machine a role runs on (for example the orchestrator on `modern-caffeine`, a designer that needs macOS-only tools on the Mac). A `parent` on another machine is not linked: agent-deck parents are per machine. Sessions on two machines reach each other with SendMessage over Remote Control: both must run with Remote Control, signed in to the same Claude account, and each finds the other by its Remote Control name (`<project> <role>`), so set `remoteControl` on every role that messages across machines. A send is not confirmed delivered; ask for a reply where it matters (`sohoffice-claude` README, 〈跨機器聯絡〉). Setting up a machine (services, secrets, user settings) is in the same README, 〈在 macOS 和 Linux 上使用〉. A session on another machine hands the human files, such as a playtest build, through `~/outbox/<name>/`, which the human pulls to the Mac with `outbox-pull <name>` (same README, 〈把檔案交給 Owner（outbox）〉).
+- **Harness role.** Declare a `harness` role only for a project with its own harness; see [Shared or dedicated](#shared-or-dedicated).
 - **Parents.** Set `parent` where the project's way of working says one session directs another, such as an orchestrator over its developers; leave it out for a session that works on its own, such as the harness.
 - **Order.** The file's order is the order the extension lists and starts the sessions in; put the role the human talks to first, such as the orchestrator.
 - **Keep it in step.** Adding, renaming or removing a role or its skill updates `sessions.json` in the same change. It is a project artefact: broadcast the change like any other.

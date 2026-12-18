@@ -1,0 +1,6 @@
+{
+  "project": "sohoffice-claude",
+  "sessions": [
+    { "role": "harness", "description": "shared by every project that declares no harness session of its own", "skills": ["harness"], "remoteControl": true, "model": "opus", "effort": "high" }
+  ]
+}
