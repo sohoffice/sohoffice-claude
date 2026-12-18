@@ -202,8 +202,8 @@ def bash_commands(pid, procs):
     return sorted(p for p, (ppid, command) in procs.items() if ppid == pid and "shell-snapshots" in command)
 
 
-# What a backend says of the /clear it was given. After REFUSED nothing was typed, so a conversation that changes
-# then was cleared by someone else; after UNSEEN it was typed, and the backend did not see it take in time.
+# What a backend says of the /clear it was given. After REFUSED it was not submitted or did not take, so a conversation
+# that changes then was cleared by someone else; after UNSEEN it was submitted, and not seen to take in time.
 SENT, UNSEEN, REFUSED = "sent", "unseen", "refused"
 
 
@@ -283,8 +283,9 @@ class AgentDeck:
     def clear_outcome(self, r):
         """SENT, UNSEEN or REFUSED, from the result `session command --json` prints.
 
-        `ok` is true when the /clear took. A failure has a `code`: `verify_timeout` when the /clear was typed but not
-        seen to take, another, such as `composer_draft`, when it was not. A result that cannot be read counts as refused.
+        `ok` is true when the /clear took. A failure has a `code`: `verify_timeout` when the /clear was submitted but
+        not seen to take in time, another, such as `composer_draft`, when it was not submitted or failed. A result that
+        cannot be read counts as refused.
         """
         result = json_object(r.stdout)
         if result.get("ok") is True:
@@ -487,7 +488,7 @@ def run(args):
                 log(f"cancelled: {reason}")
                 return 0
 
-    # 4. Clear and check the conversation changed. A /clear agent-deck typed but did not see take may
+    # 4. Clear and check the conversation changed. A /clear agent-deck submitted but did not see take may
     #    still have taken, so look briefly then; after a refused one, never.
     r = backend.clear()
     outcome = backend.clear_outcome(r)

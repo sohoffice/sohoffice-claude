@@ -102,6 +102,8 @@ Claude 程序的找法：從自己往上找 `ps` 裡第一個 `claude` 程序。
 
 要用 cmux 還是 agent-deck：環境變數會往下繼承，所以從 cmux 分頁裡啟動的 agent-deck 工作階段，也會帶著那個分頁的 `CMUX_SURFACE_ID`。因此只有 `CMUX_CLAUDE_PID` 正好是上面找到的 Claude 程序時才用 cmux。`AGENTDECK_INSTANCE_ID` 也會繼承，所以用 agent-deck 之前，先用 `agent-deck session show --json` 找到工作階段的 tmux，再用 `tmux list-panes` 確認這個 Claude 程序在它的窗格裡，而且那些窗格底下沒有別的 Claude 程序。有第二個時（例如分割窗格再開一個，或從 Claude 裡再啟動 Claude），它們帶著同一個 ID，`/clear` 可能送到另一個，所以拒絕執行。都不符合也拒絕執行。
 
+在 agent-deck 裡，Claude Code 的主題不能是 `dark-ansi`：`/clear` 後面的灰色參數提示 `[name]`，在這個主題下會被 agent-deck（1.16.41 實測，1.16.45 的程式碼相同）當成別人打的字，所以每次都回報 `type_mismatch` 而不送出，並把 `/clear ` 留在輸入框裡。`dark` 主題沒有這個問題。在 cmux 裡不受影響。另外，實測時 `/clear` 已經生效，agent-deck 仍等滿 2 分鐘才回報 `verify_timeout`，所以清空後可能要過 2 分鐘才送出下一件事。
+
 對話紀錄的位置：啟動時從 Claude Code 的紀錄取得 `sessionId` 和 `cwd`，在 `~/.claude/projects/` 下用 `cwd` 推算的資料夾裡找；找不到就在所有專案資料夾裡找，還是沒有就拒絕執行，因為看不到對話紀錄就無法發現有人說話。session-watchdog 也從同一份紀錄推算路徑，但兩支腳本分開安裝，找不到時的做法也不同（它改用 agent-deck 記下的路徑），所以這十幾行不共用。
 
 ## 什麼會取消它
