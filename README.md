@@ -90,10 +90,12 @@ run-deck-up -g DK    # 指定 agent-deck group（巢狀 group 可只給最後一
 不想安裝的話，也可以用 `just run-deck-up <專案路徑> [group]`。
 
 - 每個角色成為一個 agent-deck Claude session，標題是 `role`。group 沒指定時，沿用這個資料夾現有 session 所在的那個 group；沒有現有 session（或分散在多個 group）時，用 `sessions.json` 的 `project`。
-- 已經在跑的 session 不重啟（以 tmux session 是否存在判斷）；停掉、出錯或從沒啟動過的，用 `agent-deck session start` 啟動，續用原本的對話。這兩種既有 session 都會補掛上角色提示，保留它原有的其他 instruction 檔；在跑的那個要到下次 restart 才生效。
+- 已經在跑的 session 不重啟（以 tmux session 是否存在判斷）；停掉、出錯或從沒啟動過的，用 `agent-deck session start` 啟動，續用這個角色的對話（見下面的「角色的對話」）。agent-deck 記的對話和它不同時，先用 `agent-deck session set <id> claude-session-id <對話>` 改過來再啟動，並列出換成哪一段（`-n` 也列出）。這兩種既有 session 都會補掛上角色提示，保留它原有的其他 instruction 檔；在跑的那個要到下次 restart 才生效。
 - 同名但不是 Claude 的 session（例如 shell）不會被當成該角色：略過並列出，最後以 exit 1 結束。
-- agent-deck 裡還沒有的 session，以 `agent-deck launch --resume-session` 續用同一個資料夾裡、名稱相同的最新一段對話。名稱可以是 `role`（agent-deck 取的），也可以是 `<project> <role>`（VS Code 擴充套件取的）。都找不到才建立全新的 session，並送出站立訊息。
+- agent-deck 裡還沒有的 session，以 `agent-deck launch --resume-session` 續用這個角色的對話。都找不到才建立全新的 session，並送出站立訊息。
+- **角色的對話：** [role-context](role-context/README.md) hook 在 session 每次啟動、`/clear`、`/resume` 和 compact 時，記下它現在在哪段對話。有記錄就用記錄的那段；沒有記錄（例如那台機器還沒裝 role-context），才用同一個資料夾裡、名稱相同、最近寫入的一段。名稱可以是 `role`（agent-deck 取的），也可以是 `<project> <role>`（VS Code 擴充套件取的）。不只看最近寫入，是因為 agent-deck 自己記的對話在 `/clear` 之後不會更新，接錯一次後，舊對話被寫入就成了最新的（#77）。
 - 角色提示（跟擴充套件附加的 system prompt 相同）寫到 `~/.local/state/deck-standup/<專案路徑>/<role>-<hash>.md`（每個專案資料夾、每個角色各一個，不會互相覆蓋），以 `--instructions-file` 交給 agent-deck，每次 start、restart、resume 都會重新附加；改了 `sessions.json` 之後再跑一次就會更新。
+- 測試：`python3 scripts/test-deck-up.py` 以假的 agent-deck 驗證接回哪段對話（記錄的、agent-deck 記的、最近寫入的），以及在跑的 session 不受影響。
 - 每個 session 一律用自動模式（`claude --permission-mode auto`），不看 agent-deck 設定檔的預設：新建的加上 `--auto-mode --skip-permissions=false`（agent-deck 的 `dangerous_mode` 會蓋過自動模式）；既有但 `auto_mode` 不是 true 的，因為 agent-deck 建立後就不能改 `auto_mode`，改在 extra-args 補上 `--permission-mode auto`（取代原有的 `--permission-mode`），同樣到下次 start 或 restart 才生效。既有 session 若帶 `--dangerously-skip-permissions`（包括沒存權限選項、沿用 agent-deck `dangerous_mode` 預設為 true 的），agent-deck 無法關掉，腳本不啟動它、列出來並以 exit 1 結束：刪掉該 session 再跑一次，就會以自動模式重建並續用原本的對話。
 - `sessions.json` 裡標了別台機器（`machine`）的 session 不啟動，列成「`<role>`: runs on `<機器>`; skipped on this machine」，`-n` 也一樣；見〈[session 分在兩台機器](#session-分在兩台機器)〉。
 - `model`、`effort` 對應同名參數；`remoteControl` 以 `--extra-arg --remote-control "<project> <role>"` 傳給 claude；`parent` 對應 `--parent`，所以父 session 要排在前面。

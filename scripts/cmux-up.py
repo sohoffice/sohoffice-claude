@@ -27,8 +27,8 @@ import time
 from pathlib import Path
 
 from remote_sessions import SESSION_ID, SSH_OPTIONS, connect_problem, destination, key_problem, login_shell
-from sessions_manifest import (STAND_UP, by_machine, latest_conversation, parse_manifest, read_manifest, role_prompt,
-                               this_machine, title_of, transcripts)
+from sessions_manifest import (STAND_UP, by_machine, latest_conversation, parse_manifest, read_manifest,
+                               recorded_conversation, role_prompt, this_machine, title_of, transcripts)
 
 ENV = {**os.environ, "CMUX_QUIET": "1"}  # Silence the legacy-command notices.
 
@@ -214,7 +214,8 @@ def main():
             run("close-surface", "--workspace", ws["ref"], "--surface", tab["ref"], "--force")
 
         # A conversation with no message yet has no transcript, and claude cannot resume it.
-        resume = (session if tab and session in history else None) or latest_conversation(folder, names)
+        resume = ((session if tab and session in history else None) or recorded_conversation(folder, names)
+                  or latest_conversation(folder, names))
         command = shlex.join(["claude", *(["--resume", resume] if resume else []), *wanted])
         label = ("restarted" if tab else "resumed") + f" conversation {resume}" if resume else "launched"
         ref = new_tab(role, command)

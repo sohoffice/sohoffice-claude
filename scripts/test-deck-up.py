@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""Checks which conversation deck-up.py resumes, with a stub agent-deck and a temporary home; nothing is started.
+
+Run: python3 scripts/test-deck-up.py
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+OLD, NEW, NEWEST = (f"{n:08x}-0000-4000-8000-000000000000" for n in (1, 2, 3))
+
+# The stub answers list and show from $STUB_STATE and logs every call to $STUB_LOG, one JSON array a line.
+STUB = r'''#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+with open(os.environ["STUB_LOG"], "a") as log:
+    log.write(json.dumps(args) + "\n")
+state = json.load(open(os.environ["STUB_STATE"]))
+if args[:2] == ["list", "--json"]:
+    print(json.dumps(state["sessions"]))
+elif args[:3] == ["session", "show", "--json"]:
+    print(json.dumps(next(s for s in state["sessions"] if s["id"] == args[3])))
+elif args[:1] == ["launch"]:
+    print(json.dumps({"id": "launched-id"}))
+'''
+
+
+class DeckUpTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+        self.home = self.tmp / "home"
+        self.folder = self.tmp / "work" / "demo"
+        (self.folder / ".claude").mkdir(parents=True)
+        (self.folder / ".claude" / "sessions.json").write_text(json.dumps(
+            {"project": "demo", "sessions": [{"role": "orchestrator", "skills": ["orchestrator"]}]}))
+        self.transcripts = self.home / ".claude" / "projects" / re.sub(r"[^a-zA-Z0-9]", "-", str(self.folder))
+        self.transcripts.mkdir(parents=True)
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "agent-deck").write_text(STUB)
+        (bin_dir / "agent-deck").chmod(0o755)
+        self.state, self.log = self.tmp / "state.json", self.tmp / "calls.log"
+        self.env = {**os.environ, "HOME": str(self.home), "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                    "XDG_CONFIG_HOME": str(self.tmp / "config"), "XDG_STATE_HOME": str(self.tmp / "state"),
+                    "SOHOFFICE_MACHINE": "", "STUB_STATE": str(self.state), "STUB_LOG": str(self.log)}
+
+    def conversation(self, conversation, title, age):
+        """A transcript titled `title`, last written `age` seconds ago."""
+        f = self.transcripts / f"{conversation}.jsonl"
+        f.write_text(json.dumps({"type": "custom-title", "customTitle": title}, separators=(",", ":")) + "\n")
+        os.utime(f, (time.time() - age,) * 2)
+
+    def record(self, name, conversation):
+        """What role-context records when a session named `name` starts, clears, resumes or compacts."""
+        f = self.home / ".local/state/sohoffice-claude/conversations" / self.transcripts.name / name
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(conversation + "\n")
+
+    def deck_session(self, stored, running=False):
+        """agent-deck's record of the role's session, which resumes `stored` when started."""
+        self.state.write_text(json.dumps({"sessions": [{
+            "id": "s1", "title": "orchestrator", "group": "demo", "path": str(self.folder), "tool": "claude",
+            "claude_session_id": stored, "auto_mode": True, "extra_args": [], "tmux_session": "agentdeck_s1",
+            "tmux_binary": "true" if running else "false", "instructions_files": []}]}))
+
+    def run_deck_up(self, *args):
+        self.log.write_text("")
+        out = subprocess.run([sys.executable, str(HERE / "deck-up.py"), *args, str(self.folder)], env=self.env,
+                             capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        calls = [json.loads(line) for line in self.log.read_text().splitlines()]
+        return out.stdout, [c for c in calls if c[:2] in (["session", "start"], ["launch", str(self.folder)])
+                            or c[:4] == ["session", "set", "s1", "claude-session-id"]]
+
+    def test_stopped_session_starts_on_the_recorded_conversation(self):
+        # After a /clear, agent-deck still names the old conversation, and a wrong resume made the old one newest.
+        self.conversation(OLD, "orchestrator", 10)
+        self.conversation(NEW, "orchestrator", 600)
+        self.record("orchestrator", NEW)
+        self.deck_session(OLD)
+        out, calls = self.run_deck_up()
+        self.assertEqual(calls, [["session", "set", "s1", "claude-session-id", NEW], ["session", "start", "s1"]])
+        self.assertIn(f"started on conversation {NEW}, not agent-deck's {OLD}", out)
+
+    def test_dry_run_lists_the_switch(self):
+        self.conversation(NEW, "orchestrator", 600)
+        self.record("orchestrator", NEW)
+        self.deck_session(OLD)
+        out, calls = self.run_deck_up("--dry-run")
+        self.assertEqual(calls, [])
+        self.assertIn(f"agent-deck session set s1 claude-session-id {NEW}", out)
+        self.assertIn("agent-deck session start s1", out)
+
+    def test_recorded_conversation_already_stored(self):
+        self.conversation(NEW, "orchestrator", 600)
+        self.record("orchestrator", NEW)
+        self.deck_session(NEW)
+        _, calls = self.run_deck_up()
+        self.assertEqual(calls, [["session", "start", "s1"]])
+
+    def test_no_record_keeps_agent_decks_conversation(self):
+        self.conversation(NEWEST, "orchestrator", 10)
+        self.deck_session(OLD)
+        _, calls = self.run_deck_up()
+        self.assertEqual(calls, [["session", "start", "s1"]])
+
+    def test_record_of_a_deleted_transcript_is_ignored(self):
+        self.record("orchestrator", NEW)
+        self.deck_session(OLD)
+        _, calls = self.run_deck_up()
+        self.assertEqual(calls, [["session", "start", "s1"]])
+
+    def test_latest_record_of_the_roles_names_wins(self):
+        # The same role run by the Claude Sessions extension ("demo orchestrator"), and later by agent-deck.
+        self.conversation(NEW, "orchestrator", 600)
+        self.conversation(NEWEST, "demo orchestrator", 10)
+        self.record("demo orchestrator", NEWEST)
+        self.record("orchestrator", NEW)
+        self.deck_session(OLD)
+        _, calls = self.run_deck_up()
+        self.assertEqual(calls[0], ["session", "set", "s1", "claude-session-id", NEW])
+
+    def test_running_session_is_left_alone(self):
+        self.conversation(NEW, "orchestrator", 600)
+        self.record("orchestrator", NEW)
+        self.deck_session(OLD, running=True)
+        out, calls = self.run_deck_up()
+        self.assertEqual(calls, [])
+        self.assertIn("already running", out)
+
+    def test_launch_resumes_the_recorded_conversation_over_the_newest(self):
+        self.conversation(OLD, "orchestrator", 10)
+        self.conversation(NEW, "orchestrator", 600)
+        self.record("orchestrator", NEW)
+        self.state.write_text(json.dumps({"sessions": []}))
+        _, calls = self.run_deck_up()
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][calls[0].index("--resume-session") + 1], NEW)
+
+    def test_launch_without_a_record_resumes_the_newest(self):
+        self.conversation(OLD, "orchestrator", 600)
+        self.conversation(NEW, "orchestrator", 10)
+        self.state.write_text(json.dumps({"sessions": []}))
+        _, calls = self.run_deck_up()
+        self.assertEqual(calls[0][calls[0].index("--resume-session") + 1], NEW)
+
+
+if __name__ == "__main__":
+    unittest.main()

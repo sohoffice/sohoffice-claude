@@ -15,6 +15,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -70,6 +71,62 @@ class ContextTest(unittest.TestCase):
         self.assertIsNone(rc.context_for(["claude"], self.dir))
 
 
+CONVERSATION = "838ee7db-4f21-4f9a-969b-1c5fc3353777"
+
+
+class RecordTest(unittest.TestCase):
+    """Which conversation a named session is on is recorded, for run-deck-up and run-cmux-up to resume (#77)."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        patcher = unittest.mock.patch.dict(os.environ, {"HOME": str(self.home)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.transcripts = self.home / ".claude" / "projects" / "-work-demo"
+
+    def event(self, conversation=CONVERSATION, source="clear"):
+        return {"session_id": conversation, "source": source, "cwd": "/work/demo",
+                "transcript_path": str(self.transcripts / f"{conversation}.jsonl")}
+
+    def test_records_the_named_sessions_conversation(self):
+        for argv in (["claude", "--name", "demo orchestrator"], ["claude", "--name=demo orchestrator"],
+                     ["claude", "-n", "demo orchestrator", "--resume", "x"]):
+            path = rc.record(argv, self.event())
+            self.assertEqual(path, self.home / ".local/state/sohoffice-claude/conversations/-work-demo/demo orchestrator")
+            self.assertEqual(path.read_text(), CONVERSATION + "\n")
+
+    def test_a_later_start_replaces_the_record(self):
+        rc.record(["claude", "--name", "harness"], self.event())
+        other = "7bc0a51f-3db9-4f61-b3fb-5ddc5be9c584"
+        path = rc.record(["claude", "--name", "harness"], self.event(other, "resume"))
+        self.assertEqual(path.read_text(), other + "\n")
+        self.assertEqual([f.name for f in path.parent.iterdir()], ["harness"])
+
+    def test_skips_unnamed_print_and_malformed(self):
+        self.assertIsNone(rc.record(["claude"], self.event()))
+        self.assertIsNone(rc.record(["claude", "-p", "--name", "x", "hi"], self.event()))
+        self.assertIsNone(rc.record(["claude", "--name", "x"], self.event("../../etc")))
+        self.assertIsNone(rc.record(["claude", "--name", "x"], {"session_id": CONVERSATION}))
+        self.assertFalse((self.home / ".local").exists())
+
+    def test_name_cannot_leave_the_folder(self):
+        for name in ("..", "a/../../b", "."):
+            path = rc.record(["claude", "--name", name], self.event())
+            self.assertEqual(path.parent, self.home / ".local/state/sohoffice-claude/conversations/-work-demo")
+
+    def test_same_file_as_the_launchers_read(self):
+        sys.path.insert(0, str(HERE.parent / "scripts"))
+        try:
+            import sessions_manifest
+        finally:
+            sys.path.pop(0)
+        for name in ("orchestrator", "demo UI developer", "a/b.c", ".."):
+            self.assertEqual(rc.record_file(self.transcripts, name),
+                             sessions_manifest.record_file(self.transcripts, name))
+
+
 class ArgvTest(unittest.TestCase):
     def test_reads_arguments_with_spaces(self):
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)",
@@ -88,6 +145,19 @@ class ArgvTest(unittest.TestCase):
             out = subprocess.run([str(claude), "-c", hook, "x", "--append-system-prompt", ROLE],
                                  capture_output=True, text=True, cwd=d).stdout
         self.assertIn(ROLE, json.loads(out)["hookSpecificOutput"]["additionalContext"])
+
+    def test_hook_records_the_conversation(self):
+        with tempfile.TemporaryDirectory() as d:
+            claude = Path(d) / "claude"
+            claude.symlink_to("/bin/bash")
+            event = json.dumps({"session_id": CONVERSATION, "source": "clear",
+                                "transcript_path": f"{d}/.claude/projects/-work-demo/{CONVERSATION}.jsonl"})
+            hook = f"{sys.executable} {HERE / 'role-context'}; :"
+            run = subprocess.run([str(claude), "-c", hook, "x", "--name", "harness", "--append-system-prompt", ROLE],
+                                 input=event, capture_output=True, text=True, cwd=d, env={**os.environ, "HOME": d})
+            self.assertIn(ROLE, json.loads(run.stdout)["hookSpecificOutput"]["additionalContext"])
+            record = Path(d) / ".local/state/sohoffice-claude/conversations/-work-demo/harness"
+            self.assertEqual(record.read_text(), CONVERSATION + "\n")
 
 
 class InstallTest(unittest.TestCase):

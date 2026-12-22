@@ -7,14 +7,21 @@ claude process's own arguments (`--append-system-prompt <text>`, or `--append-sy
 agent-deck passes it) and adds it to the conversation as additionalContext. When an interactive session has no role
 prompt but its project declares roles in .claude/sessions.json, it adds a warning instead. Otherwise it prints
 nothing. It never fails the session: any error is reported on stderr and the hook exits 0.
+
+It also records, for an interactive session given a name (--name, as every launcher passes it), which conversation
+the session is on now, so run-deck-up and run-cmux-up resume that one and not one agent-deck recorded before a
+/clear or /resume (#77).
 """
 import ctypes
 import ctypes.util
 import json
 import os
+import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
+from urllib.parse import quote
 
 PROMPT, PROMPT_FILE = "--append-system-prompt", "--append-system-prompt-file"
 MAX_ANCESTORS = 6
@@ -104,6 +111,41 @@ def interactive(argv):
     return not any(a in ("-p", "--print") for a in argv[1:])
 
 
+def name_of(argv):
+    """The session name given with --name or -n, if any."""
+    for i, arg in enumerate(argv[1:], 1):
+        if arg.startswith("--name="):
+            return arg.partition("=")[2]
+        if arg in ("--name", "-n") and i + 1 < len(argv):
+            return argv[i + 1]
+    return None
+
+
+def record_file(transcripts_dir, name):
+    """Where the conversation of a session named `name` is recorded, for the project whose transcripts are in
+    `transcripts_dir`. scripts/sessions_manifest.py reads it with the same function: keep the two the same."""
+    return (Path.home() / ".local" / "state" / "sohoffice-claude" / "conversations" / Path(transcripts_dir).name
+            / quote(name, safe=" ").replace(".", "%2E"))
+
+
+def record(argv, event):
+    """Record the conversation an interactive named session is on now. Returns the record file, or None."""
+    name, conversation, transcript = name_of(argv), event.get("session_id"), event.get("transcript_path")
+    if not (name and interactive(argv) and transcript and re.fullmatch(r"[0-9a-f-]{36}", conversation or "")):
+        return None
+    path = record_file(Path(transcript).parent, name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".record.")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(conversation + "\n")
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+    return path
+
+
 def find_manifest(cwd):
     for folder in [Path(cwd), *Path(cwd).parents]:
         candidate = folder / ".claude" / "sessions.json"
@@ -142,6 +184,10 @@ def main():
     if not argv:
         print("role-context: no claude process found above this hook", file=sys.stderr)
         return
+    try:
+        record(argv, event)
+    except OSError as e:  # The role prompt still goes out.
+        print(f"role-context: cannot record the conversation: {e}", file=sys.stderr)
     context = context_for(argv, event.get("cwd") or os.getcwd())
     if context:
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}))
