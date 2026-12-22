@@ -4,6 +4,7 @@ import json
 import os
 import re
 from pathlib import Path
+from urllib.parse import quote
 
 STAND_UP = ("Stand up: load your role's instructions as your system prompt says, confirm your role in one or two "
             "lines, then wait for instructions. Do not start any work yet.")
@@ -63,10 +64,14 @@ def role_prompt(project, spec):
 TITLE = re.compile(rb'"type":"custom-title".*?"customTitle":"((?:[^"\\]|\\.)*)"')
 
 
+def projects_dir(folder: Path):
+    """The folder Claude keeps the project folder's transcripts in."""
+    return Path.home() / ".claude" / "projects" / re.sub(r"[^a-zA-Z0-9]", "-", str(folder))
+
+
 def transcripts(folder: Path):
     """The folder's Claude transcripts, newest first."""
-    path = Path.home() / ".claude" / "projects" / re.sub(r"[^a-zA-Z0-9]", "-", str(folder))
-    return sorted(path.glob("*.jsonl"), key=lambda f: f.stat().st_mtime, reverse=True)
+    return sorted(projects_dir(folder).glob("*.jsonl"), key=lambda f: f.stat().st_mtime, reverse=True)
 
 
 def title_of(transcript: Path):
@@ -84,3 +89,26 @@ def latest_conversation(folder: Path, names):
         if title_of(f) in names:
             return f.stem
     return None
+
+
+def record_file(transcripts_dir: Path, name):
+    """Where the role-context hook records the conversation a session named `name` is on, for the project whose
+    transcripts are in `transcripts_dir`. role-context has the same function: keep the two the same."""
+    return (Path.home() / ".local" / "state" / "sohoffice-claude" / "conversations" / transcripts_dir.name
+            / quote(name, safe=" ").replace(".", "%2E"))
+
+
+def recorded_conversation(folder: Path, names):
+    """The conversation the role-context hook recorded last for a session in the folder named one of the names, at
+    its start, /clear, /resume or compact; None if none is recorded or its transcript is gone. Unlike the newest
+    transcript, it is not misled when a session resumes an old conversation by mistake and writes to it (#77)."""
+    found = []
+    for name in names:
+        record = record_file(projects_dir(folder), name)
+        try:
+            conversation, at = record.read_text().strip(), record.stat().st_mtime
+        except OSError:
+            continue
+        if re.fullmatch(r"[0-9a-f-]{36}", conversation) and (projects_dir(folder) / f"{conversation}.jsonl").is_file():
+            found.append((at, conversation))
+    return max(found)[1] if found else None

@@ -6,9 +6,12 @@ Usage: deck-up.py (or run-deck-up, which finds PROJECT_DIR from the current dire
 
 Each declared session becomes an agent-deck Claude session titled with its role, in the group named by
 --group (default: the one group this folder's agent-deck sessions are already in, else the manifest's "project"). A session that is already running is left alone; a stopped one is
-started again, resuming its conversation. A missing one is launched resuming the role's newest conversation in the
-folder (titled with the role, or "<project> <role>" as the Claude Sessions extension names it); only a role with no
-such conversation is launched anew, with the stand-up message. The role prompt
+started again, resuming its conversation. A missing one is launched resuming the role's conversation in the folder
+(titled with the role, or "<project> <role>" as the Claude Sessions extension names it); only a role with no such
+conversation is launched anew, with the stand-up message. The role's conversation is the one the role-context hook
+recorded last, at the session's start, /clear, /resume or compact; a stopped session whose agent-deck record names
+another is pointed at it before it starts. With no record, a stopped session keeps agent-deck's conversation, and a
+missing one takes the role's newest. The role prompt
 (the same one the Claude Sessions VS Code extension appends as system prompt) is written to a file that
 agent-deck appends at every start, restart and resume, so editing sessions.json and re-running updates it.
 Every session runs in auto mode (claude --permission-mode auto), whatever agent-deck's own default is.
@@ -25,7 +28,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-from sessions_manifest import STAND_UP, by_machine, latest_conversation, read_manifest, role_prompt, this_machine
+from sessions_manifest import (STAND_UP, by_machine, latest_conversation, read_manifest, recorded_conversation,
+                               role_prompt, this_machine)
 
 
 def resolve_group(selector, groups):
@@ -121,6 +125,8 @@ def main():
     for spec in specs:
         role = spec["role"]
         tag = f"{role}:".ljust(width)
+        # The names a role's session goes by: agent-deck's title (the role), and the Claude Sessions extension's.
+        names = {role, f"{project} {role}", f"{group} {role}"}
         slug = re.sub(r"[^A-Za-z0-9]+", "-", role).strip("-").lower()
         prompt_file = state / f"{slug}-{hashlib.sha1(role.encode()).hexdigest()[:8]}.md"
         if not opts.dry_run:
@@ -186,14 +192,25 @@ def main():
         if current:
             cmd = ["session", "start", current["id"]]
             label = "started"
+            # agent-deck resumes the conversation it recorded, which a /clear or /resume in the session does not
+            # update (#77): point it at the one role-context recorded last, when that is another.
+            stored, recorded = shown.get("claude_session_id"), recorded_conversation(folder, names)
+            if recorded and recorded != stored:
+                set_cmd = ["session", "set", current["id"], "claude-session-id", recorded]
+                if opts.dry_run:
+                    print(f"{tag} conversation {recorded}, not agent-deck's {stored or 'none'}")
+                    print(quoted(set_cmd))
+                else:
+                    deck(*set_cmd)
+                label = f"started on conversation {recorded}, not agent-deck's {stored or 'none'}"
         else:
             cmd = ["launch", str(folder), "-c", "claude", "-t", role, "-g", group,
                    "--instructions-file", str(prompt_file), "--no-assert-done", "--no-tag", "--json",
                    # Auto mode, with skip-permissions off: agent-deck's dangerous_mode default would override it.
                    "--auto-mode", "--skip-permissions=false"]
-            # Resume the role's previous conversation in this folder: named by agent-deck (the role) or by the
-            # Claude Sessions extension ("<project> <role>"). Only a role with none stands up anew.
-            resume = latest_conversation(folder, {role, f"{project} {role}", f"{group} {role}"})
+            # Resume the role's previous conversation in this folder: the one role-context recorded last, else the
+            # newest one named for the role. Only a role with none stands up anew.
+            resume = recorded_conversation(folder, names) or latest_conversation(folder, names)
             if resume:
                 cmd += ["--resume-session", resume]
                 label = f"resumed conversation {resume}"

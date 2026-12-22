@@ -29,6 +29,8 @@ hook 往上找最近的 `claude` 程序，讀它原本的啟動參數（Linux �
 | 兩者都沒有、是互動 session，而所在資料夾或上層有 `.claude/sessions.json` | 警告：列出專案的角色，要 session 在 Owner 指定角色前不開始工作，並提醒 Owner 用 `run-cmux-up --restart` 或 `run-deck-up` 重開 |
 | 其他情況，包括 `claude -p` | 不送任何內容 |
 
+有 `--name`（或 `-n`）的互動 session，hook 也記下它現在在哪段對話：寫到 `~/.local/state/sohoffice-claude/conversations/<transcript 資料夾>/<名稱>`，內容是對話 ID。每次啟動、`/clear`、`/resume` 和 compact 都會覆寫，所以記錄的永遠是 session 最後所在的那段。`run-deck-up` 和 `run-cmux-up` 接回角色時以它為準（#77）。
+
 送進去的內容是一則加在對話尾端的訊息，不會改動系統提示，所以不會讓 prompt cache 失效。每次多花的只有角色提示本身的 token。hook 出錯時只寫到 stderr，並以 exit 0 結束，不會擋住 session 啟動。
 
 ## 為什麼需要它
@@ -41,4 +43,4 @@ hook 往上找最近的 `claude` 程序，讀它原本的啟動參數（Linux �
 python3 role-context/test-role-context.py
 ```
 
-涵蓋：角色提示是文字、`=` 寫法、檔案；檔案讀不到；沒有角色但有 `sessions.json`（警告）；`claude -p`；什麼都沒有；讀取含空白的參數；hook 在 shell 底下時仍找到 claude；安裝程式重複執行只註冊一次、保留其他設定。
+涵蓋：角色提示是文字、`=` 寫法、檔案；記錄對話（`--name`、`--name=`、`-n`，後來的覆寫先前的，沒有名稱、`claude -p`、格式不對的不記，名稱不能跳出資料夾，路徑和 `sessions_manifest.py` 讀的相同）；檔案讀不到；沒有角色但有 `sessions.json`（警告）；`claude -p`；什麼都沒有；讀取含空白的參數；hook 在 shell 底下時仍找到 claude；安裝程式重複執行只註冊一次、保留其他設定。

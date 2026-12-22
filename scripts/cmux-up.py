@@ -9,8 +9,9 @@ it; else a new one in the project folder. Each role is a tab titled "<project> <
 arguments the Claude Sessions VS Code extension passes. cmux records a tab's launch arguments and replays them, with
 the conversation's id, whenever it restores the tab, so a tab started here keeps its role prompt, model, effort and
 Remote Control. A running tab started with other arguments is reported, and with --restart closed and reopened on
-the same conversation. A missing tab resumes the role's newest conversation in the folder (titled "<project> <role>"
-or "<role>"); only a role with none starts anew, with the stand-up message.
+the same conversation. A missing tab resumes the role's conversation in the folder (titled "<project> <role>"
+or "<role>"): the one the role-context hook recorded last, else the newest; only a role with none starts anew, with
+the stand-up message.
 
 A role whose "machine" names another host runs there: after checking the ssh key (see remote_sessions.py), the
 script runs that host's run-deck-up over SSH, then gives the role a tab titled "<project> <role> @<machine>" that
@@ -27,8 +28,8 @@ import time
 from pathlib import Path
 
 from remote_sessions import SESSION_ID, SSH_OPTIONS, connect_problem, destination, key_problem, login_shell
-from sessions_manifest import (STAND_UP, by_machine, latest_conversation, parse_manifest, read_manifest, role_prompt,
-                               this_machine, title_of, transcripts)
+from sessions_manifest import (STAND_UP, by_machine, latest_conversation, parse_manifest, read_manifest,
+                               recorded_conversation, role_prompt, this_machine, title_of, transcripts)
 
 ENV = {**os.environ, "CMUX_QUIET": "1"}  # Silence the legacy-command notices.
 
@@ -214,7 +215,8 @@ def main():
             run("close-surface", "--workspace", ws["ref"], "--surface", tab["ref"], "--force")
 
         # A conversation with no message yet has no transcript, and claude cannot resume it.
-        resume = (session if tab and session in history else None) or latest_conversation(folder, names)
+        resume = ((session if tab and session in history else None) or recorded_conversation(folder, names)
+                  or latest_conversation(folder, names))
         command = shlex.join(["claude", *(["--resume", resume] if resume else []), *wanted])
         label = ("restarted" if tab else "resumed") + f" conversation {resume}" if resume else "launched"
         ref = new_tab(role, command)
