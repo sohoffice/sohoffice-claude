@@ -231,22 +231,24 @@ This section is not upstream: sohoffice-claude adds it to the official skill, as
 ### Setup
 
 - **One project per deck.** Each deck is a folder with its own `package.json`; create it where the work it belongs to says, never in this skill's folder.
-- **Create it without prompts.** `pnpm create slidev` asks questions an agent's shell cannot answer, offers to start a dev server that never returns, and empties a folder that is not empty. Create the deck by hand instead, in a new folder:
+- **Create it without prompts.** `pnpm create slidev` asks questions an agent's shell cannot answer, offers to start a dev server that never returns, and empties a folder that is not empty. Create the deck by hand instead, in a new folder, with npm, whether or not pnpm is there:
 
   ```bash
   mkdir <deck> && cd <deck>
   npm init -y
   npm install -D @slidev/cli @slidev/theme-default playwright-chromium
+  npx playwright install chromium
+  printf '%s\n' node_modules .DS_Store dist '*.local' .vite-inspect .remote-assets components.d.ts > .gitignore
   ```
 
-  Then write `slides.md`. Install every theme or addon the headmatter names in the same way: Slidev asks before installing a missing one. Use pnpm in place of npm where `pnpm -v` works; where it fails, as for the `claude` account on `modern-caffeine`, keep npm instead of installing a package manager.
-- **Run the project's CLI.** The `slidev` commands in this skill and its references run the deck's own CLI: `npx slidev …` in the deck's folder (`pnpm exec slidev …` with pnpm). Never install `@slidev/cli` globally.
-- **Export.** `playwright-chromium` is what PDF, PNG and PPTX export need. If Chromium then fails to start for missing system libraries, installing them needs `sudo`: hand that to the Owner with the `runme` skill.
+  Then write `slides.md`. Install every theme or addon the headmatter names in the same way: Slidev asks before installing a missing one. `npx playwright install chromium` fetches the browser that PDF, PNG and PPTX export use, since newer package managers do not run the install script that would. The `.gitignore` is the one `create slidev` writes.
+- **Run the project's CLI.** The `slidev` commands in this skill and its references run the deck's own CLI: `npx slidev …` in the deck's folder. Never install `@slidev/cli` globally.
+- **System libraries.** If Chromium fails to start for missing system libraries, installing them needs `sudo`: hand that to the Owner with the `runme` skill.
 
 ### Preview and check
 
 - **Local only.** Start the dev server without `--remote`, `--bind 0.0.0.0` or `--tunnel`, and in the background: `--tunnel` publishes the deck on the internet. Use them only when the Owner asks.
-- **Check what renders.** A session with no browser checks a slide by exporting it as an image and reading the image, as [layout-content-fit](references/layout-content-fit.md) asks: `npx slidev export --format png --range <n> --output <folder>` writes `<folder>/<n>.png`. The MCP server below moves to a slide but returns no picture.
+- **Check what renders.** A session with no browser checks a slide by exporting it as an image and reading the image, as [layout-content-fit](references/layout-content-fit.md) asks: `npx slidev export --format png --range <n> --output <folder>` writes `<folder>/<n>.png`, and `--range 2,5-7` several at once. It first deletes everything in `<folder>`, so give it a folder of its own, such as `/tmp/<deck>-check`, never one that holds other files, such as `public/` or the outbox. The MCP server below moves to a slide but returns no picture.
 - **PlantUML.** It sends each diagram's source to `plantuml.com` unless `plantUmlServer` names another; for content that must not leave the machine, use Mermaid.
 
 ### MCP server
