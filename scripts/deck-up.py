@@ -9,8 +9,9 @@ Each declared session becomes an agent-deck Claude session titled with its role,
 started again, resuming its conversation. A missing one is launched resuming the role's conversation in the folder
 (titled with the role, or "<project> <role>" as the Claude Sessions extension names it); only a role with no such
 conversation is launched anew, with the stand-up message. The role's conversation is the one the role-context hook
-recorded last, at the session's start, /clear, /resume or compact, else the newest one; a stopped session whose
-agent-deck record names another is pointed at it before it starts. The role prompt
+recorded last, at the session's start, /clear, /resume or compact; a stopped session whose agent-deck record names
+another is pointed at it before it starts. With no record, a stopped session keeps agent-deck's conversation, and a
+missing one takes the role's newest. The role prompt
 (the same one the Claude Sessions VS Code extension appends as system prompt) is written to a file that
 agent-deck appends at every start, restart and resume, so editing sessions.json and re-running updates it.
 Every session runs in auto mode (claude --permission-mode auto), whatever agent-deck's own default is.
