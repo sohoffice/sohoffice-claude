@@ -230,33 +230,43 @@ This section is not upstream: sohoffice-claude adds it to the official skill, as
 
 ### Setup
 
-- **pnpm.** Where `pnpm -v` fails, as for the `claude` account on `modern-caffeine`, use npm in its place (`npm create slidev@latest`, `npm run dev`) instead of installing a package manager globally.
 - **One project per deck.** Each deck is a folder with its own `package.json`; create it where the work it belongs to says, never in this skill's folder.
-- **Export.** PDF, PNG and PPTX export need `playwright-chromium` in the deck's own project (`pnpm add -D playwright-chromium`). If Chromium then fails to start for missing system libraries, installing them needs `sudo`: hand that to the Owner with the `runme` skill.
+- **Create it without prompts.** `pnpm create slidev` asks questions an agent's shell cannot answer, offers to start a dev server that never returns, and empties a folder that is not empty. Create the deck by hand instead, in a new folder:
+
+  ```bash
+  mkdir <deck> && cd <deck>
+  npm init -y
+  npm install -D @slidev/cli @slidev/theme-default playwright-chromium
+  ```
+
+  Then write `slides.md`. Install every theme or addon the headmatter names in the same way: Slidev asks before installing a missing one. Use pnpm in place of npm where `pnpm -v` works; where it fails, as for the `claude` account on `modern-caffeine`, keep npm instead of installing a package manager.
+- **Run the project's CLI.** The `slidev` commands in this skill and its references run the deck's own CLI: `npx slidev …` in the deck's folder (`pnpm exec slidev …` with pnpm). Never install `@slidev/cli` globally.
+- **Export.** `playwright-chromium` is what PDF, PNG and PPTX export need. If Chromium then fails to start for missing system libraries, installing them needs `sudo`: hand that to the Owner with the `runme` skill.
 
 ### Preview and check
 
-- **Local only.** Start the dev server without `--remote`, `--bind 0.0.0.0` or `--tunnel`: `--tunnel` publishes the deck on the internet. Use them only when the Owner asks.
-- **Check what renders.** A session with no browser checks a slide by exporting it as an image (`slidev export --format png --range <n>`) and reading the image, as [layout-content-fit](references/layout-content-fit.md) asks; the MCP server below moves to a slide but returns no picture.
+- **Local only.** Start the dev server without `--remote`, `--bind 0.0.0.0` or `--tunnel`, and in the background: `--tunnel` publishes the deck on the internet. Use them only when the Owner asks.
+- **Check what renders.** A session with no browser checks a slide by exporting it as an image and reading the image, as [layout-content-fit](references/layout-content-fit.md) asks: `npx slidev export --format png --range <n> --output <folder>` writes `<folder>/<n>.png`. The MCP server below moves to a slide but returns no picture.
 - **PlantUML.** It sends each diagram's source to `plantuml.com` unless `plantUmlServer` names another; for content that must not leave the machine, use Mermaid.
 
 ### MCP server
 
-Slidev's built-in MCP server ([tool-mcp](references/tool-mcp.md)) gives tools to list, read, edit, insert, remove and move slides. Where it is connected, use it for slide-level edits; otherwise edit the Markdown directly.
+Slidev's built-in MCP server ([tool-mcp](references/tool-mcp.md)) gives tools to list, read, edit, insert, remove and move slides. It is optional: editing the Markdown directly works as well.
 
-- **With a dev server.** Start it on a fixed port (`slidev --port <port>`), then, in the deck's folder, `claude mcp add --transport http slidev http://localhost:<port>/__mcp`. The endpoint exists only while that server runs.
-- **Without one.** `claude mcp add slidev -- npx slidev mcp slides.md` in the deck's folder; it edits the files and has no live navigation.
-- **Scope.** Keep the default local scope, so the server is configured for that folder alone and no other session gets a server that is not running.
-- **When it connects.** An MCP server connects when a session starts, so the session that adds it uses it only after a restart. A role session asks the Owner before restarting; a deck worth that is a long one.
+- **Who gets it.** `claude mcp add` keeps the server in the local scope of the repository the command runs in, and every worktree of that repository shares it: each session started in any of them gets the server, connects to it, and can edit the deck. Add it only where that is wanted, and remove it when the deck is done (`claude mcp remove slidev-<deck>`).
+- **Name and paths.** Name it `slidev-<deck>`, and give absolute paths, since sessions start in other folders.
+  - With a dev server, started on a fixed port (`npx slidev --port <port>`): `claude mcp add --transport http slidev-<deck> http://localhost:<port>/__mcp`. The endpoint exists only while that server runs.
+  - Without one: `claude mcp add slidev-<deck> -- <deck folder>/node_modules/.bin/slidev mcp <deck folder>/slides.md`. It edits the files and has no live navigation.
+- **When it connects.** An MCP server connects when a session starts, so the session that adds it uses it only after a restart. A role session asks the Owner before restarting.
 
 ### Hand the deck to the Owner
 
 Give the Owner a file that opens without Node:
 
-- **PDF** for reading and sharing: `slidev export --output <name>.pdf`.
-- **Standalone HTML** for the interactive deck, with clicks and animations: `slidev export --format html --output <name>.html`, one file that opens in a browser without a server and without Playwright.
+- **PDF** for reading and sharing: `npx slidev export --output <name>.pdf`.
+- **Standalone HTML** for the interactive deck, with clicks and animations: `npx slidev export --format html --output <name>.html`, one file that opens in a browser without a server.
 
 Where the session runs decides how the file reaches the Owner:
 
 - **On the Owner's Mac:** give the file's absolute path, or its md-preview URL where md-preview can show it.
-- **On another machine,** such as `modern-caffeine`: put the files in `~/outbox/<name>/`, replacing what an earlier hand-over left there, and tell the Owner to run `outbox-pull <name>`, which copies them to `~/Desktop/<name>-playtest` on the Mac (the `sohoffice-claude` README, 〈把檔案交給 Owner（outbox）〉). `<name>` holds only letters, digits, `_`, `-` and a `.` not at its start. `outbox-pull` reads the `agent` account's outbox; a session running as another account tells the Owner which account holds the files.
+- **On another machine,** such as `modern-caffeine`: put the files in `~/outbox/<name>/`, replacing what an earlier hand-over left there, and tell the Owner the command that copies them to `~/Desktop/<name>-playtest` on the Mac (the `sohoffice-claude` README, 〈把檔案交給 Owner（outbox）〉). From the `agent` account it is `outbox-pull <name>`; from another account, such as `claude`, it is `OUTBOX_HOST=<account>@<machine> outbox-pull <name>`. `<name>` holds only letters, digits, `_`, `-` and a `.` not at its start.
