@@ -226,7 +226,7 @@ Presenter notes go here
 
 ## sohoffice: local notes
 
-This section is not upstream: sohoffice-claude adds it to the official skill, as [UPSTREAM.md](UPSTREAM.md) says. Where it differs from the sections above, it wins.
+This section is not upstream: sohoffice-claude adds it to the official skill, as [UPSTREAM.md](UPSTREAM.md) says. Where it differs from the sections above, it wins. A project's own instructions win over both: where they say how its decks are built, served or handed to the Owner, such as a presenting role that serves decks at a URL, follow them and not this section.
 
 ### Setup
 
