@@ -9,8 +9,9 @@ it; else a new one in the project folder. Each role is a tab titled "<project> <
 arguments the Claude Sessions VS Code extension passes. cmux records a tab's launch arguments and replays them, with
 the conversation's id, whenever it restores the tab, so a tab started here keeps its role prompt, model, effort and
 Remote Control. A running tab started with other arguments is reported, and with --restart closed and reopened on
-the same conversation. A missing tab resumes the role's newest conversation in the folder (titled "<project> <role>"
-or "<role>"); only a role with none starts anew, with the stand-up message.
+the same conversation. A missing tab resumes the role's conversation in the folder (titled "<project> <role>"
+or "<role>"): the one the role-context hook recorded last, else the newest; only a role with none starts anew, with
+the stand-up message.
 
 A role whose "machine" names another host runs there: after checking the ssh key (see remote_sessions.py), the
 script runs that host's run-deck-up over SSH, then gives the role a tab titled "<project> <role> @<machine>" that
