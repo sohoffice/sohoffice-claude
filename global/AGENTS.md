@@ -61,3 +61,17 @@
   md-preview's source is `md-preview/` in the `sohoffice-claude` repository: change it
   there through a PR, then install it with `just install-md-preview`, never by editing
   `~/.claude/md-preview` in place.
+
+# Agents other than Claude Code
+
+These rules, and a project's `AGENTS.md`, also reach Codex and Antigravity (`agy`).
+
+- A skill named in the instructions, such as the `way-of-working` skill, is the file
+  `<project>/.claude/skills/<name>/SKILL.md`, or `~/.claude/skills/<name>/SKILL.md` for
+  a global one. Read it with your file tools and follow it.
+- Claude Code's hooks, the permission rules in `.claude/settings*.json` and the subagent
+  definitions in `.claude/agents/` do not bind you, but the rules they enforce still
+  apply: keep them yourself. Where an instruction says a hook enforces a rule, such as
+  the language of a reply, the rule applies to you as well.
+- An agent run as a PR reviewer by the `pr-review` skill, Claude Code included, follows
+  its review prompt. A project's role rules are for the sessions that do the work.
