@@ -15,9 +15,9 @@ from datetime import datetime
 
 KINDS = ("subagent", "shell", "monitoring")  # in order of precedence
 SHELL_HOLD = 180  # seconds a long-lived background shell counts as work
-# A shell's command splits into the commands it runs one after another: at a newline, ";", "&&", "||" and a lone
-# "&" (not "2>&1", "&>" or "|&"). The shell ends when the last of them ends, so only that one, the first program of
-# its pipeline, tells a long-lived shell.
+# A shell's command splits into the commands it runs one after another: at a newline that does not end in "\", ";",
+# "&&", "||" and a lone "&" (not "2>&1", "&>" or "|&"). The shell ends when the last of them ends, so only that one,
+# the first program of its pipeline, tells a long-lived shell; a last "wait" waits on the one before it.
 STEPS = re.compile(r"\n|;|&&|\|\||(?<![<>&|])&(?![>&])")
 # Words before the program that only start it: variable settings, launchers, a path, "python -m".
 PREFIX = re.compile(r"(?:\w+=\S*\s+|(?:exec|nohup|env|time|npx|bunx|uv\s+run|poetry\s+run|bundle\s+exec)\s+"
@@ -25,21 +25,27 @@ PREFIX = re.compile(r"(?:\w+=\S*\s+|(?:exec|nohup|env|time|npx|bunx|uv\s+run|poe
 # Programs that run until stopped: a session that leaves one going is not waiting for it to end.
 LONG_LIVED = re.compile(
     r"gh-tickets-watch\b"
-    r"|tail\s+(?:\S+\s+)*?(?:-[a-zA-Z0-9]*[fF]|--follow(?:=\S*)?)(?:\s|$)"
+    r"|tail(?!.*\s--pid\b)\s+(?:\S+\s+)*?(?:-[a-zA-Z0-9]*[fF]|--follow(?:=\S*)?)(?:\s|$)"
     r"|(?:npm|pnpm|yarn|bun)(?:\s+-\S+(?:\s+[^-\s]\S*)?)*\s+(?:run\s+)?(?:dev|start|serve|watch|preview)(?![\w:-])"
     r"|(?:next|nuxt|astro)\s+dev\b"
-    r"|vite(?:\s+(?:dev|serve|preview))?(?:\s+-.*)?$"
+    r"|vite(?![\w:.-])(?!\s+(?:build|optimize)\b)"
     r"|(?:uvicorn|gunicorn|hypercorn)\b"
     r"|flask\s+run\b|python[\d.]*\s+(?:\S*/)?manage\.py\s+runserver\b|http\.server\b|rails\s+s(?:erver)?\b"
-    r"|docker[ -]compose\b.*\bup\b(?!.*\s(?:-d|--detach)\b)")
+    r"|docker[ -]compose\b.*\bup\b(?!.*\s(?:-d|--detach|--wait|--abort-on-container-exit|--exit-code-from)\b)")
+# A later program of the pipeline that ends it: grep that stops at a match, head.
+ENDS_PIPELINE = re.compile(r"(?:grep|egrep|rg)\b.*\s(?:-[a-zA-Z]*[mq]|--max-count\b|--quiet\b)|head\b")
 
 
 def long_lived(command):
     """Whether a background shell running this command waits on a program that runs until stopped (#112)."""
-    steps = [step.strip() for step in STEPS.split(command or "") if step.strip()]
+    steps = [step.strip() for step in STEPS.split((command or "").replace("\\\n", " ")) if step.strip()]
+    while len(steps) > 1 and steps[-1] == "wait":
+        steps.pop()
     if not steps:
         return False
-    program = steps[-1].split("|")[0].strip()
+    program, *rest = (part.strip() for part in steps[-1].split("|"))
+    if any(ENDS_PIPELINE.match(part, PREFIX.match(part).end()) for part in rest):
+        return False
     return bool(LONG_LIVED.match(program, PREFIX.match(program).end()))
 
 

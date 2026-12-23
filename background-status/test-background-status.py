@@ -152,14 +152,20 @@ class WorkTest(unittest.TestCase):
                         "cd web && npm run dev", "PORT=3001 npm run dev 2>&1 | tee dev.log", "next dev", "npx vite",
                         "vite --port 3000", "uvicorn app:app", "python -m uvicorn app:app",
                         "python3 -m http.server 8000", "flask run", "python manage.py runserver",
-                        "bin/rails server", "docker compose up", "docker-compose up web", "npm run dev &"):
+                        "bin/rails server", "docker compose up", "docker-compose up web", "npm run dev &",
+                        "gh-tickets-watch -- --project o/1 --label harness \\\n  -- --project o/1 --type Bug",
+                        "uvicorn app:app \\\n  --port 8000", "npx vite > vite.log 2>&1", "vite dev 2>&1 | tee vite.log",
+                        "npm run api & npm run dev & wait", "tail -f app.log | grep error"):
             self.assertTrue(background_work.long_lived(command), command)
         for command in ("~/.claude/skills/pr-review/run-review.sh p.md out.md", "gh pr checks 74 --watch", "npm test",
                         "npm run build", "npm run dev:build", "npm run start:ci", "vite build", "docker compose up -d",
                         "tail -3 x", "tail -n 20 a | grep -f b", "just test > log 2>&1\ntail -3 log\nrm -f log",
                         "npm run dev & npx playwright test", "python3 gh-tickets/test-gh-tickets-watch.py",
                         "uv pip install uvicorn && pytest", "claude -p 'review the uvicorn app'",
-                        "while kill -0 1; do sleep 5; done", "pytest", "", None):
+                        "tail --pid=123 -f build.log", "tail -f app.log | grep -m1 ready", "tail -f a.log | grep -q ready",
+                        "tail -f a.log | head -5", "docker compose up --abort-on-container-exit",
+                        "docker compose up --exit-code-from tests", "docker compose up --wait", "npx vite build",
+                        "while kill -0 1; do sleep 5; done", "pytest", "wait", "", None):
             self.assertFalse(background_work.long_lived(command), command)
 
     def test_shell_that_ended_does_not_count(self):
