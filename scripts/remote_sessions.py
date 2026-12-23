@@ -11,7 +11,9 @@ attaches to the session and ends when the user detaches; when the connection dro
 checking the key again, when Enter is pressed.
 
 While it runs, it also shows the session's agent-deck status at the end of its own tab's title, as
-"<title> · <status>", for the agents-tree sidebar: cmux's hooks cannot see a session on another machine. It reads
+"<title> · <status>", for the agents-tree sidebar: cmux's hooks cannot see a session on another machine. While the
+session's turn is over, it follows that with the requests its last reply leaves for the Owner, " · owner <n>"
+(#90), counted on the machine by background-status/owner_requests.py over the same connection. It reads
 the status every 10 seconds over a shared SSH connection, every 60 while the machine cannot be reached. With
 cmux's default socket setting (cmuxOnly), only a program started in a cmux terminal may rename a tab, which is
 why the tab's own program does it rather than a background service.
@@ -93,6 +95,10 @@ STALLED = ("interactive-menu", "usage-limit", "model-limit", "account-blocked")
 BACKGROUND = {"agent": "subagent", "workflow": "subagent", "bash": "shell", "monitor": "monitoring",
               "watcher": "monitoring"}
 STATUS_SUFFIX = re.compile(r" · (?:" + "|".join(STATES) + r")$")
+OWNER_SUFFIX = re.compile(r" · owner \d+$")
+# The states of a session whose turn is over, so its last reply may be waiting for the Owner.
+TURN_OVER = ("idle", "waiting", "subagent", "shell", "monitoring")
+OWNER_REQUESTS = Path(__file__).resolve().parent.parent / "background-status" / "owner_requests.py"
 POLL_SECONDS = 10
 OFFLINE_POLL_SECONDS = 60
 CMUX_ENV = {**os.environ, "CMUX_QUIET": "1"}  # Silence the legacy-command notices.
@@ -119,13 +125,24 @@ def control_options():
     return ["-o", f"ControlPath={folder}/%C"]
 
 
+def read_options(control):
+    """SSH options for a read that never prompts and gives up in about 5 seconds, with control_options()."""
+    return [*SSH_OPTIONS, "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", *control]
+
+
 def deck_status(dest, session_id):
     """The session's status on dest, one of STATES. Never prompts, and gives up on an unreachable machine in about
     5 seconds."""
+    return deck_read(dest, session_id)[0]
+
+
+def deck_read(dest, session_id):
+    """(status, transcript path) of the session on dest: the status as deck_status gives it, and the path agent-deck
+    lists for its transcript on that machine, or None."""
     if key_problem(dest):
-        return "offline"
+        return "offline", None
     control = control_options()
-    options = [*SSH_OPTIONS, "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", *control]
+    options = read_options(control)
     quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
     try:
         # A shared connection is started on its own, with no pipes: one started by a command whose output is
@@ -137,16 +154,22 @@ def deck_status(dest, session_id):
         out = subprocess.run(["ssh", *options, "-o", "ControlMaster=no", dest, login_shell("agent-deck list --json")],
                              capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
-        return "offline"
+        return "offline", None
     if out.returncode != 0:
-        return "offline"
+        return "offline", None
     try:
         sessions = [s for s in json.loads(out.stdout) if isinstance(s, dict)]
     except ValueError:
-        return "offline"
+        return "offline", None
     session = next((s for s in sessions if s.get("id") == session_id and not s.get("archived")), None)
     if session is None:
-        return "not running"
+        return "not running", None
+    path = session.get("transcript_path")
+    return session_status(session), (path if isinstance(path, str) and path else None)
+
+
+def session_status(session):
+    """One of STATES for agent-deck's record of a session."""
     status, substate = session.get("status"), session.get("substate")
     work = session.get("background_work")
     work = BACKGROUND.get(work.get("kind")) if isinstance(work, dict) else None
@@ -185,15 +208,29 @@ def this_tab():
     return None
 
 
-def show_status(state):
-    """End this tab's title with " · <state>", or with nothing when state is None. The title is read each time,
-    so a rename by run-cmux-up or by hand is kept."""
+def owner_requests(dest, path):
+    """The requests the session's last reply leaves for the Owner, counted on dest from its transcript; 0 when the
+    Owner has written since, or when it cannot be read."""
+    try:
+        script = OWNER_REQUESTS.read_text()
+        out = subprocess.run(["ssh", *read_options(control_options()), "-o", "ControlMaster=no", dest,
+                              login_shell(shlex.join(["python3", "-", path]))],
+                             input=script, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return 0
+    text = out.stdout.strip()
+    return int(text) if out.returncode == 0 and text.isdigit() else 0
+
+
+def show_status(state, owner=0):
+    """End this tab's title with " · <state>", then " · owner <n>" while the Owner has requests, or with nothing
+    when state is None. The title is read each time, so a rename by run-cmux-up or by hand is kept."""
     tab = this_tab()
     if not tab:
         return
     ws, surface, title = tab
-    base = STATUS_SUFFIX.sub("", title)
-    want = f"{base} · {state}" if state else base
+    base = STATUS_SUFFIX.sub("", OWNER_SUFFIX.sub("", title))
+    want = (f"{base} · {state}" if state else base) + (f" · owner {owner}" if state and owner else "")
     if base and ws and want != title:
         try:
             subprocess.run(["cmux", "rename-tab", "--workspace", ws, "--surface", surface, want],
@@ -205,10 +242,11 @@ def show_status(state):
 def report_status(dest, session_id, stop):
     """Show the session's status on this tab every 10 seconds, every 60 while it is offline, until stop is set."""
     while not stop.is_set():
-        state = deck_status(dest, session_id)
+        state, path = deck_read(dest, session_id)
+        owner = owner_requests(dest, path) if state in TURN_OVER and path else 0
         if stop.is_set():
             break
-        show_status(state)
+        show_status(state, owner)
         stop.wait(OFFLINE_POLL_SECONDS if state == "offline" else POLL_SECONDS)
 
 

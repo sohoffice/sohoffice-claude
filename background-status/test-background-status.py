@@ -28,6 +28,7 @@ SESSION = "9976af41-0000-0000-0000-000000000000"
 loader = importlib.machinery.SourceFileLoader("background_status", str(HOOK))
 bs = importlib.util.module_from_spec(importlib.util.spec_from_loader("background_status", loader))
 loader.exec_module(bs)
+import owner_requests  # noqa: E402  (beside the hook, which put its folder on sys.path)
 
 # The fake cmux: answers `tree` with one tab whose title it keeps in a state file, applies rename and clear-name to
 # it, and logs every call.
@@ -213,6 +214,76 @@ class WorkTest(unittest.TestCase):
         self.assertEqual(self.work(), (None, None))
 
 
+REPLY = """Done.
+
+---
+
+**Summary:** it works.
+
+---
+
+### 需要你做的事
+
+1. **Choose a colour:**
+   a. amber (recommended)
+   b. red
+2. **Approve the design:**
+   a. yes
+   b. no
+"""
+
+
+class OwnerRequestsTest(unittest.TestCase):
+    """owner_requests: the requests under the reply's heading, and the last reply in a transcript."""
+
+    def test_counts_requests_not_options(self):
+        self.assertEqual(owner_requests.count(REPLY), 2)
+
+    def test_english_heading_and_bold_heading(self):
+        self.assertEqual(owner_requests.count("## Actions required from you\n\n1. **Merge**\n"), 1)
+        self.assertEqual(owner_requests.count("**需要你做的事：**\n1. a\n2. b\n3. c\n"), 3)
+
+    def test_no_heading_or_no_items_is_zero(self):
+        self.assertEqual(owner_requests.count("1. one\n2. two\n"), 0)
+        self.assertEqual(owner_requests.count("### 需要你做的事\n\nNothing.\n"), 0)
+        self.assertEqual(owner_requests.count(None), 0)
+
+    def test_stops_at_the_next_heading_or_rule(self):
+        self.assertEqual(owner_requests.count("### 需要你做的事\n1. a\n---\n2. b\n"), 1)
+        self.assertEqual(owner_requests.count("### 需要你做的事\n1. a\n## Notes\n2. b\n"), 1)
+
+    def test_last_heading_counts(self):
+        self.assertEqual(owner_requests.count("### 需要你做的事\n1. a\n2. b\n\n### 需要你做的事\n1. c\n"), 1)
+
+    def transcript(self, *entries):
+        return [json.dumps(e) for e in entries]
+
+    def reply(self, text):
+        return {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}
+
+    def test_last_reply_until_the_owner_writes(self):
+        reply = self.reply(REPLY)
+        tool = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t", "content": "x"}]}}
+        task = {"type": "user", "message": {"content": "<task-notification>\n<task-id>b1</task-id>"}}
+        meta = {"type": "user", "isMeta": True, "message": {"content": "reminder"}}
+        side = {"type": "user", "isSidechain": True, "message": {"content": "brief"}}
+        self.assertEqual(owner_requests.last_reply(self.transcript(reply, tool, task, meta, side)), REPLY)
+        owner = {"type": "user", "message": {"content": "1. a 2. a"}}
+        self.assertIsNone(owner_requests.last_reply(self.transcript(reply, owner)))
+        image = {"type": "user", "message": {"content": [{"type": "image"}, {"type": "text", "text": "[Image #1]"}]}}
+        self.assertIsNone(owner_requests.last_reply(self.transcript(reply, image)))
+
+    def test_from_transcript_runs_as_a_program(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "t.jsonl"
+            path.write_text("\n".join(self.transcript(self.reply(REPLY))) + "\n")
+            source = (HERE / "owner_requests.py").read_text()
+            out = subprocess.run([sys.executable, "-", str(path)], input=source, capture_output=True, text=True,
+                                 cwd=d, check=True).stdout
+            self.assertEqual(out, "2\n")
+            self.assertEqual(owner_requests.from_transcript(Path(d) / "missing.jsonl"), 0)
+
+
 class HookTest(unittest.TestCase):
     """The hook as Claude Code runs it, against a fake cmux."""
 
@@ -319,6 +390,42 @@ class HookTest(unittest.TestCase):
         self.assertEqual(self.actions(), [])
         self.assertTrue(self.wait_for(lambda: self.title() == "sohoffice-claude harness", 10), self.calls())
 
+    def test_owner_requests_are_put_on_the_title(self):
+        self.run_hook(last_assistant_message=REPLY)
+        self.assertEqual(self.title(), "sohoffice-claude harness · owner 2")
+
+    def test_owner_requests_come_after_the_background_work(self):
+        self.t.agent(time.time() - 10, "a1")  # no time limit, so no check is left running after the test
+        self.run_hook(last_assistant_message=REPLY)
+        self.assertEqual(self.title(), "sohoffice-claude harness · subagent · owner 2")
+
+    def test_a_reply_with_no_requests_takes_the_count_off(self):
+        self.set_title("sohoffice-claude harness · owner 2")
+        self.run_hook(last_assistant_message="Done.")
+        self.assertEqual(self.title(), "sohoffice-claude harness")
+        self.assertEqual(self.actions(), ["clear-name"])
+
+    def test_without_the_reply_in_its_input_it_reads_the_transcript(self):
+        self.t.add({"type": "assistant", "message": {"content": [{"type": "text", "text": REPLY}]}})
+        self.run_hook()
+        self.assertEqual(self.title(), "sohoffice-claude harness · owner 2")
+        self.t.add({"type": "user", "message": {"content": "1. a 2. a"}})
+        self.run_hook()
+        self.assertEqual(self.title(), "sohoffice-claude harness")
+
+    def test_owner_writing_takes_the_count_off_and_keeps_the_work(self):
+        self.set_title("sohoffice-claude harness · shell · owner 2")
+        self.run_hook("UserPromptSubmit", prompt="1. a")
+        self.assertEqual(self.title(), "sohoffice-claude harness · shell")
+        self.set_title("sohoffice-claude harness · owner 1")
+        self.run_hook("UserPromptSubmit", prompt="1. a")
+        self.assertEqual(self.title(), "sohoffice-claude harness")
+
+    def test_owner_writing_with_no_count_changes_nothing(self):
+        self.set_title("sohoffice-claude harness · subagent")
+        self.run_hook("UserPromptSubmit", prompt="go on")
+        self.assertEqual(self.actions(), [])
+
     def test_session_end_clears_the_title(self):
         self.set_title("sohoffice-claude harness · subagent")
         self.t.agent(time.time() - 10, "a1")
@@ -373,7 +480,7 @@ class InstallTest(unittest.TestCase):
         return json.loads(self.settings.read_text())
 
     @unittest.skipUnless(sys.platform == "darwin", "the installer is for macOS")
-    def test_registers_three_hooks_once_and_keeps_the_rest(self):
+    def test_registers_four_hooks_once_and_keeps_the_rest(self):
         other = {"hooks": [{"type": "command", "command": "other"}]}
         self.settings.write_text(json.dumps({"language": "x", "hooks": {"Stop": [other]}}))
         self.settings.chmod(0o600)
@@ -381,12 +488,13 @@ class InstallTest(unittest.TestCase):
         settings = self.install()
         self.assertEqual(settings["language"], "x")
         command = f"/usr/bin/python3 {self.home}/.claude/background-status/background-status"
-        for event in ("Stop", "SessionStart", "SessionEnd"):
+        for event in ("Stop", "SessionStart", "SessionEnd", "UserPromptSubmit"):
             commands = [h["command"] for g in settings["hooks"][event] for h in g["hooks"]]
             self.assertEqual(commands.count(command), 1, event)
         self.assertIn(other, settings["hooks"]["Stop"])
         self.assertEqual(self.settings.stat().st_mode & 0o777, 0o600)
         self.assertTrue(os.access(self.home / ".claude" / "background-status" / "background-status", os.X_OK))
+        self.assertTrue((self.home / ".claude" / "background-status" / "owner_requests.py").is_file())
 
 
 if __name__ == "__main__":

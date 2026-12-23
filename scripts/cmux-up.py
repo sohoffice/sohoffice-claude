@@ -33,8 +33,9 @@ from sessions_manifest import (STAND_UP, by_machine, latest_conversation, parse_
                                recorded_conversation, role_prompt, this_machine, title_of, transcripts)
 
 ENV = {**os.environ, "CMUX_QUIET": "1"}  # Silence the legacy-command notices.
-# The background work the background-status hook appends to a local session's tab title (#83).
-BACKGROUND_SUFFIX = re.compile(r" · (subagent|shell|monitoring)$")
+# What the background-status hook appends to a local session's tab title: its background work (#83), then the
+# Owner's requests (#90).
+BACKGROUND_SUFFIX = re.compile(r"(?: · (?:subagent|shell|monitoring))?(?: · owner \d+)?$")
 
 
 def cmux(*args, check=True):
@@ -53,7 +54,7 @@ def workspaces():
 
 
 def tab_title(surface):
-    """The tab's title without the background work the background-status hook appends to it."""
+    """The tab's title without what the background-status hook appends to it."""
     return BACKGROUND_SUFFIX.sub("", surface.get("title") or "")
 
 
