@@ -47,6 +47,7 @@ just install-md-preview-tunnel agent@modern-caffeine 18721
 - 要再加一台機器，用另一個本機埠再執行一次；同一台機器再執行一次，就換成新的設定。
 - 轉發只綁在 Mac 的 `127.0.0.1`，md-preview 不會開放給網路上的其他機器。
 - `ServerAliveInterval=15`、`ServerAliveCountMax=3`：休眠或換網路後斷掉的連線，45 秒內會結束，服務再開新的連線。
+- 沒有網路或沒連 VPN 時，ssh 連不上就結束，服務約每 10 秒重試一次（launchd 的重啟間隔），本機埠這段時間沒人在聽，網址會打不開。網路恢復後，下一次重試就會連上，不用手動做什麼。每次失敗會在 log 記一行，log 不會自動輪替，一整天離線約多 8,600 行。
 - `ExitOnForwardFailure=yes`：本機埠被別的程式佔用時，ssh 直接報錯結束，不會看起來連上了卻沒在轉。這時服務會一再重試，log 裡一直出現 `Address already in use`，直到埠空出來。
 - 登入不能需要輸入：服務沒有終端機可以問密碼，所以金鑰要在 ssh-agent 裡，或沒有密碼。ssh 設定照根目錄 README 的〈[從 Mac 連到 agent 帳號](../README.md#從-mac-連到-agent-帳號)〉，那台的 `authorized_keys` 要允許轉到 `127.0.0.1:8721`。
 - 紀錄在 `~/.claude/md-preview/tunnel-<host>.log`。macOS 上看狀態：`launchctl print gui/$(id -u)/local.md-preview-tunnel.<host>`。停用的方法見〈[常駐服務](../README.md#常駐服務)〉。
