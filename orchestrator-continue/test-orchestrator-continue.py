@@ -24,7 +24,9 @@ SCRIPT = Path(__file__).resolve().parent / "orchestrator-continue"
 # Installed as both cmux and agent-deck. Logs each call but `session show` to $STUB_DIR/calls.jsonl, and acts on
 # flag files in $STUB_DIR: `draft` makes the /clear fail, as both refuse it over a draft; the /clear moves the
 # session record to the conversation "after-clear" unless `no-clear` exists, or deletes the record if `record-gone`
-# exists; `clear-times-out` makes it fail after it took (or, with `no-clear`, without taking); `send-fails` makes a send fail, after writing a message to
+# exists; `clear-times-out` makes it fail after it took (or, with `no-clear`, without taking), `dialog-open` makes it see a
+# dialog after submitting it, and `slow-check` makes it take a minute to report it took, as agent-deck does with Claude Code
+# 2.1.355 (#97); `send-fails` makes a send fail, after writing a message to
 # the new conversation if `send-delivers` exists; `hand-clear` makes a refused /clear be followed by one the human
 # sends; `garbled` makes agent-deck's result for a /clear unreadable; `substate` holds what agent-deck sees. As
 # agent-deck, the /clear prints the JSON result of `session command --json`, with a `code` only on a failure. As tmux, it lists $STUB_PANE_PID as the agent-deck session's pane.
@@ -49,8 +51,8 @@ STUB = textwrap.dedent("""\
     def result(**fields):
         if deck:
             print("not JSON" if (stub / "garbled").exists() else json.dumps(fields))
-    def fail(why, code=None):
-        result(ok=False, kind="clear", code=code)
+    def fail(why, code=None, steps=()):
+        result(ok=False, kind="clear", code=code, steps=list(steps))
         print(why, file=sys.stderr)
         sys.exit(1)
     if args[:1] == ["send"] and args[-1] == "/clear\\\\n" or deck:
@@ -58,14 +60,20 @@ STUB = textwrap.dedent("""\
             if (stub / "hand-clear").exists():
                 record = Path(os.environ["STUB_RECORD"])
                 record.write_text(json.dumps({**json.loads(record.read_text()), "sessionId": "cleared-by-hand"}))
-            fail("the agent prompt holds text someone is typing, so nothing was sent", "composer_draft")
+            fail("the agent prompt holds text someone is typing, so nothing was sent", "composer_draft",
+                 ["preflight: the composer holds text"])
         record = Path(os.environ["STUB_RECORD"])
         if (stub / "record-gone").exists():
             record.unlink()
         elif not (stub / "no-clear").exists():
             record.write_text(json.dumps({**json.loads(record.read_text()), "sessionId": "after-clear"}))
+        submitted = ["preflight: composer empty, idle", "typed \\"/clear \\"", "submitted"]
+        if (stub / "slow-check").exists():
+            import time; time.sleep(60)
         if (stub / "clear-times-out").exists():
-            fail("submitted, outcome not seen in time", "verify_timeout")
+            fail("submitted, outcome not seen in time", "verify_timeout", submitted)
+        if (stub / "dialog-open").exists():
+            fail("a dialog is open and the command echo is not visible", "dialog_open", submitted)
         result(ok=True, kind="clear", after="cleared")
     elif (stub / "send-fails").exists():
         if (stub / "send-delivers").exists():
@@ -141,7 +149,11 @@ class Units(unittest.TestCase):
             subprocess.CompletedProcess([], code, out, ""))
         self.assertEqual(outcome('{"ok": true, "kind": "clear", "after": "cleared"}', 0), self.m.SENT)
         self.assertEqual(outcome('{"ok": false, "code": "verify_timeout"}'), self.m.UNSEEN)
-        for refused in ('{"ok": false, "code": "composer_draft"}', '{"ok": false}', "[]", "not JSON", ""):
+        self.assertEqual(outcome('{"ok": false, "code": "dialog_open", "steps": ["typed", "submitted", "a dialog"]}'),
+                         self.m.UNSEEN)  # a failure after the /clear was submitted
+        for refused in ('{"ok": false, "code": "composer_draft"}', '{"ok": false}', "[]", "not JSON", "",
+                        '{"ok": false, "code": "dialog_open", "steps": ["typed", "a dialog is open"]}',
+                        '{"ok": false, "code": "dialog_open", "steps": "submitted"}'):
             self.assertEqual(outcome(refused), self.m.REFUSED, refused)
         self.assertEqual(outcome("", 0), self.m.REFUSED)
 
@@ -201,6 +213,43 @@ class Units(unittest.TestCase):
 
     def test_send_gives_up_when_the_record_stays_unreadable(self):
         self.assertEqual(self.fake_send(iter(lambda: self.m.UNREAD, None)), (1, []))
+
+    def test_send_names_the_file_when_it_gives_up(self):
+        lines = []
+        self.m.log = lines.append
+        self.m.why_not_send = lambda *a: "the conversation changed again"
+        self.assertEqual(self.m.send(1, None, "after-clear", Path("/nowhere"), "next.md"), 1)
+        self.assertEqual(lines, ["gave up: the conversation changed again; nothing sent; the conversation was cleared,"
+                                 " and the next piece of work is in next.md"])
+
+    def test_clear_reads_a_result_that_came_in_with_the_new_conversation(self):
+        class Proc:  # refuses the /clear just after the first poll, as the human clears by hand
+            args, returncode, polls = [], None, 0
+            def poll(self):
+                self.polls += 1
+                if self.polls > 1:
+                    self.returncode = 1
+                return self.returncode
+            def communicate(self):
+                return '{"ok": false, "code": "composer_draft"}', ""
+        backend = self.m.AgentDeck("deck-1")
+        backend.clear = Proc
+        self.m.alive = lambda pid: True
+        self.m.claude_state = lambda pid: {"sessionId": "cleared-by-hand"}
+        lines = []
+        self.m.log = lines.append
+        self.assertIsNone(self.m.clear(1, backend, "before"))
+        self.assertIn("gave up: /clear was not sent", lines[-1])
+
+    def test_stop_kills_a_command_that_ignores_terminate(self):
+        proc = subprocess.Popen([sys.executable, "-c", "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN);"
+                                 " print('ready', flush=True); time.sleep(60)"],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        proc.stdout.readline()
+        began = time.time()
+        self.m.stop(proc)
+        self.assertLess(time.time() - began, 15)
+        self.assertIsNotNone(proc.returncode)
 
     def test_acted_since(self):
         with tempfile.NamedTemporaryFile("wb", delete=False) as f:
@@ -572,6 +621,34 @@ class EndToEnd(unittest.TestCase):
         self.finished()
         self.assertIn("the conversation was cleared", self.log())
         self.assertEqual([c["args"][1] for c in self.calls()], ["command", "send"])
+
+    def test_agent_deck_sends_once_the_conversation_changes_without_waiting_for_its_check(self):
+        self.use_agent_deck()
+        (self.stub / "slow-check").touch()
+        began = time.time()
+        self.start("--next-file", str(self.proposal), "--now")
+        self.finished(timeout=20)
+        self.assertLess(time.time() - began, 20)
+        self.assertIn("the conversation changed while agent-deck was still checking the /clear; check stopped", self.log())
+        self.assertEqual([c["args"][1] for c in self.calls()], ["command", "send"])
+
+    def test_agent_deck_dialog_after_a_submitted_clear_still_sends(self):
+        self.use_agent_deck()
+        (self.stub / "dialog-open").touch()
+        self.start("--next-file", str(self.proposal), "--now")
+        self.finished()
+        self.assertNotIn("/clear was not sent", self.log())
+        self.assertIn("the conversation was cleared", self.log())
+        self.assertEqual([c["args"][1] for c in self.calls()], ["command", "send"])
+
+    def test_agent_deck_conversation_changed_again_after_the_clear_sends_nothing(self):
+        self.use_agent_deck()
+        (self.stub / "dialog-open").touch()
+        (self.project / "after-clear.jsonl").write_text('{"type":"user","message":{"content":"an older talk"}}\n')
+        self.start("--next-file", str(self.proposal), "--now")
+        self.finished()
+        self.assertIn("the conversation was cleared, and the next piece of work is in", self.log())
+        self.assertEqual([c["args"][1] for c in self.calls()], ["command"])
 
     def test_agent_deck_failed_send_is_not_sent_again(self):
         self.use_agent_deck()
