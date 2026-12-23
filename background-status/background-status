@@ -6,12 +6,13 @@ seen end (background_work.py, which scripts/remote_sessions.py also runs for a s
 appends the kind to the tab's title, which the agents-tree sidebar shows while cmux says Idle:
 
     " · subagent"    a background Agent or Workflow
-    " · shell"       a background Bash, for its first 3 minutes (a long-lived one, such as a dev server, then shows Idle)
+    " · shell"       a background Bash, until it ends; a long-lived one, such as a dev server, for its first 3 minutes,
+                     then shows Idle (#112)
     " · monitoring"  a Monitor
 
 Only the first that applies is shown, in that order. With none, it clears the title it set, so the tab shows
 claude's own title again. Work that ends wakes the session, and that turn's Stop updates the title; for the
-3 minutes of a shell, and a Monitor's expiry, it leaves a process that checks again at that time.
+3 minutes of a long-lived shell, and a Monitor's expiry, it leaves a process that checks again at that time.
 SessionStart checks again shortly after the start, which clears a title left by an earlier process; SessionEnd
 clears it.
 
