@@ -34,7 +34,7 @@
 | [run-cmux-up](scripts/run-cmux-up) | 腳本 | 讀專案的 `.claude/sessions.json`，把宣告的 session 開成 cmux 一個 workspace 裡的分頁，別台機器的角色在那台機器啟動後以 SSH 接上；在專案資料夾執行 `run-cmux-up` |
 | [Markdown Preview Fluent](vscode/markdown-preview-fluent/README.md) | VS Code 擴充套件 | 調整內建 Markdown 預覽的樣式：白底、易讀的字體、左側 H1 到 H3 導覽，以及在預覽編輯器中用 Cmd+Left/Right 上一頁、下一頁 |
 | [outbox-pull](scripts/outbox-pull) | 腳本 | 在 Mac 上把 agent-host 的 session 留給 Owner 的檔案（例如 playtest build）從 `~/outbox/<name>/` 拉到 `~/Desktop/<name>-playtest`；以 `just install-outbox-pull` 安裝 |
-| [md-preview](md-preview/README.md) | 腳本 | 本機的唯讀檔案瀏覽器：左側檔案樹，Markdown 照 GitHub 排版（含 Mermaid 與大綱），由 launchd（macOS）或 systemd（Linux）常駐；Claude session 用它把檔案給 Owner 看，以 `just install-md-preview` 安裝 |
+| [md-preview](md-preview/README.md) | 腳本 | 本機的唯讀檔案瀏覽器：左側檔案樹，Markdown 照 GitHub 排版（含 Mermaid 與大綱），由 launchd（macOS）或 systemd（Linux）常駐；Claude session 用它把檔案給 Owner 看，以 `just install-md-preview` 安裝；Mac 看別台機器的 md-preview 用 `just install-md-preview-tunnel` 裝的常駐 SSH tunnel |
 | [session-watchdog](session-watchdog/README.md) | 腳本 | 每 10 分鐘檢查 agent-deck 的 Claude session：subagent 或 session 本身的對話紀錄 20 分鐘沒有寫入、工作又還沒結束時，傳訊請那個 session 確認；由 launchd（macOS）或 systemd timer（Linux）執行，以 `just install-session-watchdog` 安裝 |
 | [gh-tickets](gh-tickets/README.md) | 腳本 | 列出 GitHub project board 上符合條件的 issue，可依 issue type、label、board 的 Status 和 issue 狀態篩選，輸出 JSON；`gh-tickets-watch` 在背景等到有符合的 issue 才結束，讓 session 自己找到排隊中的工作、沒有工作時不花用量，兩者以 `just install-gh-tickets` 安裝 |
 | [role-context](role-context/README.md) | Claude Code hook | SessionStart hook：每次啟動、resume、compact 時，把啟動工具交給 session 的角色提示再送進對話，因為 resume 不會套用新的 `--append-system-prompt`；沒有角色的角色 session 會收到警告。以 `just install-role-context` 安裝 |
@@ -180,16 +180,16 @@ run-cmux-up --restart   # 參數不對的本機分頁也關掉重開，接回原
 
 ### 常駐服務
 
-`just install-md-preview`、`just install-session-watchdog`、`just install-skills-sync` 都用 `scripts/service.sh` 安裝服務：每個服務只描述一次（label、執行檔與參數、常駐或間隔、log），再依系統產生設定。
+`just install-md-preview`、`just install-md-preview-tunnel`（只在 macOS）、`just install-session-watchdog`、`just install-skills-sync` 都用 `scripts/service.sh` 安裝服務：每個服務只描述一次（label、執行檔與參數、常駐或間隔、log），再依系統產生設定。
 
 | | macOS | Linux |
 |---|---|---|
 | 設定檔 | `~/Library/LaunchAgents/<label>.plist`，以 `plutil -lint` 檢查 | `~/.config/systemd/user/<label>.service`；週期性的工作另有 `<label>.timer` |
 | 載入 | `launchctl bootout` 再 `bootstrap` | `systemctl --user daemon-reload`、`enable`、`restart` |
-| 常駐（md-preview） | `KeepAlive` | `Restart=always` |
+| 常駐（md-preview；md-preview-tunnel 只在 macOS） | `KeepAlive` | `Restart=always` |
 | 每 10 分鐘（session-watchdog） | `StartInterval` 600 | timer 的 `OnUnitActiveSec=600s`，載入時先跑一次 |
 
-- label 兩邊相同：`local.md-preview`、`local.session-watchdog`。查看 Linux 上的狀態：`systemctl --user status local.md-preview`、`systemctl --user list-timers local.session-watchdog.timer`。
+- label 兩邊相同：`local.md-preview`、`local.session-watchdog`。只在 macOS 的 tunnel 是 `local.md-preview-tunnel.<host>`。查看 Linux 上的狀態：`systemctl --user status local.md-preview`、`systemctl --user list-timers local.session-watchdog.timer`。
 - Linux 上服務要在登出後繼續跑，該帳號要開 linger（`loginctl enable-linger`）。這是主機設定的工作（agent-host 由 sohoffice/sohoffice-lab#101 設好），安裝腳本只檢查，沒開就警告，不會自己用 sudo。
 - 停用：macOS `launchctl bootout gui/$(id -u)/<label>`；Linux `systemctl --user disable --now <label>.service`（或 `.timer`），再刪掉 unit 檔。
 
@@ -198,7 +198,7 @@ run-cmux-up --restart   # 參數不對的本機分頁也關掉重開，接回原
 - 外部工具（`agent-deck`、`codex`、`claude`、`gh`、`tmux`）從 `PATH` 找。launchd 和 systemd 給服務的 `PATH` 很短：systemd unit 的 `PATH` 會加上 `~/.local/bin` 和 `/usr/local/bin`；session-watchdog 找 `agent-deck` 時，`PATH` 之後依序再試 `~/.local/bin`、`/opt/homebrew/bin`、`/usr/local/bin`。
 - Claude 的 scratchpad 在 macOS 是 `/private/tmp/claude-<uid>`，在 Linux 是 `/tmp/claude-<uid>`（已在 agent-host 上確認）；md-preview 的 `scratchpad` 根目錄依系統選擇。
 - worktree 一樣放在該帳號的 `~/checkouts`，md-preview 的 `checkouts` 根目錄跟著帳號的家目錄走。
-- Owner 從 Mac 看 agent-host 的 md-preview：用 SSH port forward，不開對外的埠。Mac 自己的 md-preview 已經佔用 8721，所以轉到別的本機埠，例如 `ssh -N -L 18721:127.0.0.1:8721 agent@<agent-host>`，再開 `http://127.0.0.1:18721/`。md-preview 接受任何埠上的 `127.0.0.1` 和 `localhost`。在 agent 帳號的 `~/.claude/settings.json` 的 `env` 設 `"MD_PREVIEW_URL": "http://127.0.0.1:18721"`，session 印出的網址就會是 Mac 上能直接開的那個。
+- Owner 從 Mac 看 agent-host 的 md-preview：用 SSH port forward，不開對外的埠。Mac 自己的 md-preview 已經佔用 8721，所以轉到別的本機埠：`just install-md-preview-tunnel agent@<agent-host> 18721` 裝一個常駐的 SSH tunnel，再開 `http://127.0.0.1:18721/`（見 md-preview 的〈[從 Mac 看別台機器](md-preview/README.md#從-mac-看別台機器)〉）。md-preview 接受任何埠上的 `127.0.0.1` 和 `localhost`。在 agent 帳號的 `~/.claude/settings.json` 的 `env` 設 `"MD_PREVIEW_URL": "http://127.0.0.1:18721"`，session 印出的網址就會是 Mac 上能直接開的那個。
 
 ### 只有 macOS 才有的整合
 
@@ -208,7 +208,7 @@ iTerm2、cmux、`osascript`、`open`、Brilliant、Claude in Chrome、computer u
 
 使用者層級的 `~/.claude/settings.json`、status line 腳本不在這個 repo 裡。在新的帳號（例如 agent-host 的 `agent`）上要自己設定：
 
-- `just deploy-skills` 部署全域 skills 和 `CLAUDE.md`；`just install-role-context` 註冊角色提示的 SessionStart hook；`just install-compact-language` 註冊讓壓縮摘要維持設定語言的 hook；`just install-background-status`（只在 Mac）註冊把背景工作和請求數接在 cmux 分頁標題後面的 hook；`just install-run-deck-up` 連結 `run-deck-up`；`just install-md-preview`、`just install-session-watchdog` 安裝服務；harness 不在這台機器上時，`just install-skills-sync` 讓全域 skills 和 `CLAUDE.md` 自動部署。
+- `just deploy-skills` 部署全域 skills 和 `CLAUDE.md`；`just install-role-context` 註冊角色提示的 SessionStart hook；`just install-compact-language` 註冊讓壓縮摘要維持設定語言的 hook；`just install-background-status`（只在 Mac）註冊把背景工作和請求數接在 cmux 分頁標題後面的 hook；`just install-run-deck-up` 連結 `run-deck-up`；`just install-md-preview`、`just install-session-watchdog` 安裝服務，Mac 上 `just install-md-preview-tunnel` 裝看 agent-host md-preview 的 tunnel；harness 不在這台機器上時，`just install-skills-sync` 讓全域 skills 和 `CLAUDE.md` 自動部署。
 - `agent-deck` 的 hook 指向該帳號自己的 `agent-deck` 路徑（例如 `~/.local/bin/agent-deck`）。
 - iTerm2 的 hook 只在 macOS 設定，Linux 上不要加。
 - 機器標籤（見下一節）、Slack 秘密、reviewer App 設定目錄，由 Owner 放置。
