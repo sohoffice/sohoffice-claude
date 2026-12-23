@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""Claude Code hook that keeps a session in its reply language across a compaction (#85).
+
+PreCompact: prints instructions for the summary, which Claude Code adds to its summary prompt, so the summary is
+written in the language of the `language` setting in ~/.claude/settings.json, and says that replies are too.
+SessionStart with matcher compact: prints a reminder of that language, which Claude Code adds to the new context.
+
+It prints nothing for a subagent (its input has `agent_id`), whose reports stay in English, and nothing when no
+language is set. It never fails a compaction or a start: errors go to stderr and it exits 0.
+"""
+import json
+import os
+import sys
+
+SUMMARY = (
+    "Write this summary in {lang}, so the conversation goes on in {lang} after compaction. Keep in their original "
+    "form, untranslated: commands, file names, paths, variables, identifiers, issue and PR numbers, commit SHAs, "
+    "code, and quotes of the user's or other people's exact words. State the rule that every reply to the user, "
+    "and any text written for people such as Slack messages, issues and pull requests, is in {lang}, whatever "
+    "language the user writes in, with technical terms and identifiers kept as they are."
+)
+REMINDER = (
+    "The conversation was just compacted. Write every reply to the user, and any text for people such as Slack "
+    "messages, issues and pull requests, in {lang}, whatever language the user writes in; keep commands, file "
+    "names, identifiers and other names that must be typed exactly as they are."
+)
+
+
+def language():
+    path = os.path.join(os.path.expanduser("~"), ".claude", "settings.json")
+    try:
+        with open(path) as f:
+            lang = json.load(f).get("language")
+    except FileNotFoundError:
+        return None
+    return lang.strip() if isinstance(lang, str) and lang.strip() else None
+
+
+def main():
+    raw = sys.stdin.read()
+    try:
+        event = json.loads(raw) if raw.strip() else {}
+    except ValueError:
+        event = {}
+    if not isinstance(event, dict) or event.get("agent_id"):
+        return
+    lang = language()
+    if not lang:
+        return
+    name = event.get("hook_event_name")
+    if name == "SessionStart":
+        print(REMINDER.format(lang=lang))
+    elif name in ("PreCompact", None):
+        print(SUMMARY.format(lang=lang))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as e:  # never block a compaction or a start
+        print(f"compact-language: {e}", file=sys.stderr)
+    sys.exit(0)
