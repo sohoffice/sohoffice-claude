@@ -43,9 +43,9 @@ just install-background-status
 
 | 狀態 | transcript 裡的開始 | 什麼時候不再算 |
 |---|---|---|
-| `subagent` | 背景 Agent 的結果（`status: async_launched`、`agentId`）；Workflow 的結果 | 收到它的 `<task-notification>`，`<status>` 不是 `running` |
-| `shell` | 背景 Bash 的結果（`backgroundTaskId`），包括自動轉到背景的長指令 | 收到它的通知；或啟動滿 3 分鐘 |
-| `monitoring` | Monitor 的結果（`taskId`、`timeoutMs`、`persistent`） | 收到 `Monitor expired` 的事件；或非 persistent 的過了 `timeoutMs` |
+| `subagent` | 背景 Agent 的結果（`status: async_launched`、`agentId`）；Workflow 的結果 | 收到它的 `<task-notification>`，`<status>` 不是 `running`；或用 `TaskStop` 停掉 |
+| `shell` | 背景 Bash 的結果（`backgroundTaskId`），包括自動轉到背景的長指令 | 收到它的通知；用 `TaskStop` 停掉；或啟動滿 3 分鐘 |
+| `monitoring` | Monitor 的結果（`taskId`、`timeoutMs`、`persistent`） | 收到 `Monitor expired` 的事件；用 `TaskStop` 停掉；或非 persistent 的過了 `timeoutMs` |
 
 shell 只算 3 分鐘，和別台機器的 `background_shell_hold` 一樣：之後還開著的長駐 shell，例如 dev server 或 `gh-tickets-watch`，顯示 Idle，因為開著它的 session 只是在等外面的事，可以接新工作。
 
@@ -68,4 +68,4 @@ shell 只算 3 分鐘，和別台機器的 `background_shell_hold` 一樣：之�
 python3 -B background-status/test-background-status.py
 ```
 
-用假的 `cmux`（放在 `PATH` 最前面）和暫時的 HOME 跑，不會呼叫真的 cmux。涵蓋：三種工作的開始和結束，包括三種通知寫法、`running` 不算結束、`failed` 和 `killed` 算；shell 的 3 分鐘、Monitor 的期限、persistent 的 Monitor 和 `Monitor expired` 事件；程序啟動前的工作不算；三種狀態的順序；下次檢查的時間；子代理的 transcript 和壞掉的行不算；改標題、狀態沒變不再改、換狀態、清掉後綴、沒有後綴時不動；shell 滿 3 分鐘後自動清掉；`SessionStart` 之後清掉舊後綴；`SessionEnd` 清掉；四種不動的情況和程序已經不在的紀錄；cmux 出錯和輸入不是 JSON 時 exit 0；安裝程式註冊三個 hook、重複執行只註冊一次、保留其他設定和檔案權限。
+用假的 `cmux`（放在 `PATH` 最前面）和暫時的 HOME 跑，不會呼叫真的 cmux。涵蓋：三種工作的開始和結束，包括三種通知寫法、`running` 不算結束、`failed` 和 `killed` 算、`TaskStop` 停掉的不算；shell 的 3 分鐘、Monitor 的期限、persistent 的 Monitor 和 `Monitor expired` 事件；程序啟動前的工作不算；三種狀態的順序；下次檢查的時間；子代理的 transcript 和壞掉的行不算；改標題、狀態沒變不再改、換狀態、清掉後綴、沒有後綴時不動；shell 滿 3 分鐘後自動清掉；`SessionStart` 之後清掉舊後綴；`SessionEnd` 清掉；四種不動的情況和程序已經不在的紀錄；cmux 出錯和輸入不是 JSON 時 exit 0；安裝程式註冊三個 hook、重複執行只註冊一次、保留其他設定和檔案權限。

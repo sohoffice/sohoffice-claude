@@ -32,7 +32,8 @@ SUFFIX = re.compile(r" · (subagent|shell|monitoring)$")
 SHELL_HOLD = 180  # seconds a background shell counts as work
 START_DELAY = 3  # seconds after SessionStart, for cmux to record the session on the tab
 # Only lines holding one of these can start or end background work.
-MARKERS = ("backgroundTaskId", "async_launched", '"taskId"', "<task-notification>", '"Workflow"', '"Monitor"')
+MARKERS = ("backgroundTaskId", "async_launched", '"taskId"', "<task-notification>", '"Workflow"', '"Monitor"',
+           '"TaskStop"', '"task_id"')
 TASK_ID = re.compile(r"<task-id>([^<]+)</task-id>")
 STATUS = re.compile(r"<status>([^<]+)</status>")
 
@@ -62,7 +63,7 @@ def background_work(lines, since, now):
     """The kind of background work still going, and when to check again (an epoch), from transcript lines.
 
     Only work started at or after `since`, the process's start, counts: work of an earlier process is gone."""
-    tools = {}  # tool_use id -> name, for the tools a result's fields do not tell apart
+    tools = {}  # tool_use id -> name, for the tools a result's fields do not tell apart, and TaskStop
     started = {}  # task id -> (kind, until): until is when it stops counting, or None
     ended = set()
     for line in lines:
@@ -88,11 +89,16 @@ def background_work(lines, since, now):
         for block in content:
             if not isinstance(block, dict):
                 continue
-            if block.get("type") == "tool_use" and block.get("name") in ("Workflow", "Monitor"):
+            if block.get("type") == "tool_use" and block.get("name") in ("Workflow", "Monitor", "TaskStop"):
                 tools[block.get("id")] = block["name"]
-            if block.get("type") != "tool_result" or not isinstance(result, dict) or at is None or at < since:
+            if block.get("type") != "tool_result" or not isinstance(result, dict):
                 continue
             tool = tools.get(block.get("tool_use_id"))
+            # A task stopped with TaskStop gets no notification; its result names it.
+            if tool == "TaskStop" and result.get("task_id"):
+                ended.add(result["task_id"])
+            if at is None or at < since:
+                continue
             if tool == "Workflow":
                 task = next((result[k] for k in ("taskId", "task_id", "runId", "backgroundTaskId") if result.get(k)),
                             None)

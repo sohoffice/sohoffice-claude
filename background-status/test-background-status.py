@@ -91,6 +91,9 @@ class Transcript:
         text = f"<task-notification>\n<task-id>{task}</task-id>\n<status>{status}</status>\n</task-notification>"
         self.notify(at, text, how)
 
+    def stopped(self, at, task, kind="local_agent"):
+        self.tool(at, "TaskStop", {"message": f"Successfully stopped task: {task}", "task_id": task, "task_type": kind})
+
     def monitor_event(self, at, task, event):
         text = (f"<task-notification>\n<task-id>{task}</task-id>\n<summary>Monitor event: x</summary>\n"
                 f"<event>{event}</event>\n</task-notification>")
@@ -134,6 +137,16 @@ class WorkTest(unittest.TestCase):
             self.t.shell(self.now - 60, "b1")
             self.t.ended(self.now - 30, "b1", how=how)
             self.assertEqual(self.work(), (None, None), how)
+
+    def test_task_stopped_with_task_stop_does_not_count(self):
+        self.t.agent(self.now - 60, "a1")
+        self.t.monitor(self.now - 60, "m1", persistent=True)
+        self.t.shell(self.now - 60, "b1")
+        self.t.stopped(self.now - 30, "a1")
+        self.t.stopped(self.now - 30, "b1", kind="local_bash")
+        self.assertEqual(self.work(), ("monitoring", None))
+        self.t.stopped(self.now - 20, "m1", kind="monitor")
+        self.assertEqual(self.work(), (None, None))
 
     def test_running_status_is_not_an_end(self):
         self.t.agent(self.now - 60, "a1")
