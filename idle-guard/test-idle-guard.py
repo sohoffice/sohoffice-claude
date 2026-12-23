@@ -119,8 +119,7 @@ class HookTest(unittest.TestCase):
                        "Another Claude session sent a message while you were working:",
                        "The coordinator sent a message while you were working:",
                        "[SYSTEM NOTIFICATION - NOT USER INPUT] This is an automated event",
-                       "Your claude.ai usage limit has reset. Continue.", '<wake reason="mention">',
-                       ):
+                       "Your claude.ai usage limit has reset. Continue.", '<wake reason="mention">'):
             self.assertIsNone(self.blocked(home.run(prompt)), prompt)
         self.assertFalse(home.state.exists())
 

@@ -6,10 +6,10 @@ conversation to the cache again. The hook blocks that prompt before it reaches t
 write would take and what it would cost, and suggests /clear. The same session's next prompt within 10 minutes, of
 any content, goes through.
 
-It blocks only prompts the Owner typed: slash commands, subagents, and prompts Claude Code makes itself (background
-task notifications, scheduled tasks, other sessions' messages) and messages scripts type into the session always go through, recognised by how their text
-starts, since the hook's input does not say where a prompt came from. It never blocks on an error: errors go to
-stderr and it exits 0.
+It blocks only prompts the Owner typed. Slash commands, subagents, prompts Claude Code makes itself (background task
+notifications, scheduled tasks, other sessions' messages) and messages scripts type into the session always go
+through. The last two are recognised by how their text starts, since the hook's input does not say where a prompt
+came from. It never blocks on an error: errors go to stderr and it exits 0.
 """
 import json
 import os
