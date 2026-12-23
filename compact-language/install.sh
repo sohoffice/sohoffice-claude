@@ -44,7 +44,15 @@ except BaseException:
     os.unlink(tmp)
     raise
 EOF
-lang=$(/usr/bin/python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("language") or "")' "$settings")
+# The hook's own rule for the language, so the installer warns exactly when the hook would print nothing.
+lang=$(/usr/bin/python3 - "$dest/compact-language" <<'EOF'
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("compact_language", sys.argv[1])
+module = importlib.util.module_from_spec(importlib.util.spec_from_loader("compact_language", loader))
+loader.exec_module(module)
+print(module.language() or "")
+EOF
+)
 echo "compact-language is registered as a PreCompact and a SessionStart (compact) hook in $settings; restart running sessions to load it"
 [ -n "$lang" ] && echo "compaction summaries will be written in: $lang" ||
   echo "warning: $settings sets no \"language\", so compact-language prints nothing until it does" >&2

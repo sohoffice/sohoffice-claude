@@ -136,10 +136,12 @@ class InstallTest(unittest.TestCase):
         self.assertIn("Write this summary in Traditional Chinese", r.stdout)
 
     def test_warns_without_a_language(self):
-        self.home.settings.write_text("{}")
-        r = self.install()
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn('sets no "language"', r.stderr)
+        for settings in ({}, {"language": " "}, {"language": 5}):
+            self.home.settings.write_text(json.dumps(settings))
+            r = self.install()
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn('sets no "language"', r.stderr, settings)
+            self.assertNotIn("written in", r.stdout, settings)
 
 
 if __name__ == "__main__":
