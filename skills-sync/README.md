@@ -47,6 +47,6 @@ skills-sync/test-skills-sync.sh
 
 ## 限制
 
-- 只部署全域 skills 和 `CLAUDE.md`；其他項目（md-preview、session-watchdog、`gh-tickets` 等）的安裝仍要手動執行。`gh-tickets` 和 `run-deck-up` 是連到主 clone 的 symlink，主 clone 更新後就跟著更新。
+- 只部署全域 skills 和全域規則；其他項目（md-preview、session-watchdog、`gh-tickets` 等）的安裝仍要手動執行。`gh-tickets` 和 `run-deck-up` 是連到主 clone 的 symlink，主 clone 更新後就跟著更新。
 - 部署停下來時只寫紀錄，不另外通知；`just check-skills` 和每天的檢查（根目錄 README 的〈每天檢查〉）會看到同樣的差異。
 - fetch 用主 clone 自己的 git 設定和憑證；在 macOS 上，launchd 以登入使用者的身分執行，可以用鑰匙圈裡的憑證。

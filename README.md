@@ -42,7 +42,7 @@
 | [background-status](background-status/README.md) | Claude Code hook | Stop、SessionStart、SessionEnd、UserPromptSubmit hook：本機 cmux 分頁裡的 session 回合結束、背景的 subagent、shell 或 Monitor 還在跑時，把狀態接在分頁標題後面，並加上回覆裡等 Owner 處理的請求數，給 cmux 側邊欄顯示；只裝在 Mac，以 `just install-background-status` 安裝 |
 | [cmux 側邊欄](cmux-sidebar/README.md) | cmux 自訂側邊欄 | 依群組列出 cmux 工作區，每個工作區底下列出它的 agent session 和狀態（Running、Idle 等），本機和別台機器上回合結束、背景工作還在跑的 session 顯示 Waiting for subagent、Waiting for shell 或 Monitoring；點 session 就切到它的分頁。以 `just install-cmux-sidebar` 安裝 |
 | [orchestrator-continue](orchestrator-continue/README.md) | 腳本 | 協調者做完一件事後，等這一輪結束、給人一段緩衝時間插手，再自己清空對話並送出下一件事；cmux 和 agent-deck 都能用，以 `just install-orchestrator-continue` 安裝 |
-| [skills-sync](skills-sync/README.md) | 腳本 | 每 10 分鐘把主 clone 更新到最新的 `main`，有新的 commit 就部署全域 skills 和 `CLAUDE.md`，讓 harness 不在的那台機器也跟得上；由 launchd（macOS）或 systemd timer（Linux）執行，以 `just install-skills-sync` 安裝 |
+| [skills-sync](skills-sync/README.md) | 腳本 | 每 10 分鐘把主 clone 更新到最新的 `main`，有新的 commit 就部署全域 skills 和全域規則，讓 harness 不在的那台機器也跟得上；由 launchd（macOS）或 systemd timer（Linux）執行，以 `just install-skills-sync` 安裝 |
 
 ## 目錄結構
 
@@ -59,7 +59,7 @@ role-context/       每次 session 啟動都送回角色提示的 SessionStart h
 compact-language/   讓壓縮的摘要和之後的回覆維持設定語言的 hook，以 just install-compact-language 安裝
 background-status/  把本機 session 的背景工作和等 Owner 處理的請求數接在 cmux 分頁標題後面的 hook，以 just install-background-status 安裝
 orchestrator-continue/ 協調者自己清空對話並接下一件事的腳本，以 just install-orchestrator-continue 安裝
-skills-sync/        定時把主 clone 更新到最新 main 並部署全域 skills 和 CLAUDE.md 的腳本，以 just install-skills-sync 安裝
+skills-sync/        定時把主 clone 更新到最新 main 並部署全域 skills 和全域規則的腳本，以 just install-skills-sync 安裝
 cmux-sidebar/       cmux 的自訂側邊欄 agents-tree，以 just install-cmux-sidebar 安裝
 ```
 
@@ -76,11 +76,11 @@ just deploy-skills
 - 如果 `~/.claude/skills/` 在上次部署之後被 repo 以外的方式改過，會停下來並顯示差異。這包括部署出去的 skill 被修改或刪除，或多了一個 repo 沒有的 skill 目錄。處理方式：把修改搬回 `skills/` 再部署，或以 `just deploy-skills force` 捨棄那些修改。內容跟 repo 完全相同的 skill（例如別人手動複製過去）不算修改，不會擋下部署，部署時會更新它的紀錄。
 - `global/AGENTS.md` 複製到三個地方，每份都跟 skill 一樣記在部署紀錄裡（#98、#103）：
   - Claude Code 的 `~/.claude/CLAUDE.md`，名稱是 `CLAUDE.md`。
-  - Codex 的 `~/.codex/AGENTS.md`（有設 `CODEX_HOME` 時放在那裡），名稱是 `codex:AGENTS.md`。
+  - Codex 的 `~/.codex/AGENTS.md`，名稱是 `codex:AGENTS.md`。
   - Antigravity（`agy`）的 `~/.gemini/config/AGENTS.md`，名稱是 `agy:AGENTS.md`。
   
   任何一份部署後被直接修改或刪除，下一次部署會停下來並顯示差異；從沒部署過、內容又跟 repo 不同的也一樣，要搬回 `global/AGENTS.md` 或以 `force` 覆蓋。
-- 三個工具讀到的全域規則是同一份，包括當審查者時：Claude 的 `--setting-sources user` 本來就讀 `~/.claude/CLAUDE.md`；Codex 的 `--ignore-user-config` 依 `codex exec --help` 只跳過 `config.toml`，所以應該也讀 `~/.codex/AGENTS.md`。規則裡沒有只適用於作者、會妨礙審查的內容，所以不另外排除。
+- 三個工具讀到的全域規則是同一份，包括當審查者時：Claude 的 `--setting-sources user` 本來就讀 `~/.claude/CLAUDE.md`；Codex 的 `--ignore-user-config` 依 `codex exec --help` 只跳過 `config.toml`，所以應該也讀 `~/.codex/AGENTS.md`，但這點尚未實測。審查者因此會照規則在輸出裡加 `▸` 階段行和執行摘要；審查的結論以 GitHub 上的 review 或核准留言為準，不看輸出，所以不另外排除。
 - 只檢查、不部署：`just check-skills`。
 - 測試：`scripts/test-skills.sh` 以暫時的 repo 和部署目標驗證全域規則三份的部署、手動修改與刪除的偵測，不碰 `~/.claude`、`~/.codex`、`~/.gemini`。
 - 執行中的 session 只在啟動時載入 skills 和全域規則，部署後要請它們重讀改過的檔案。
@@ -215,7 +215,7 @@ iTerm2、cmux、`osascript`、`open`、Brilliant、Claude in Chrome、computer u
 
 使用者層級的 `~/.claude/settings.json`、status line 腳本不在這個 repo 裡。在新的帳號（例如 agent-host 的 `agent`）上要自己設定：
 
-- `just deploy-skills` 部署全域 skills 和 `CLAUDE.md`；`just install-role-context` 註冊角色提示的 SessionStart hook；`just install-compact-language` 註冊讓壓縮摘要維持設定語言的 hook；`just install-background-status`（只在 Mac）註冊把背景工作和請求數接在 cmux 分頁標題後面的 hook；`just install-run-deck-up` 連結 `run-deck-up`；`just install-md-preview`、`just install-session-watchdog` 安裝服務，Mac 上 `just install-md-preview-tunnel` 裝看 agent-host md-preview 的 tunnel；harness 不在這台機器上時，`just install-skills-sync` 讓全域 skills 和 `CLAUDE.md` 自動部署。
+- `just deploy-skills` 部署全域 skills 和全域規則；`just install-role-context` 註冊角色提示的 SessionStart hook；`just install-compact-language` 註冊讓壓縮摘要維持設定語言的 hook；`just install-background-status`（只在 Mac）註冊把背景工作和請求數接在 cmux 分頁標題後面的 hook；`just install-run-deck-up` 連結 `run-deck-up`；`just install-md-preview`、`just install-session-watchdog` 安裝服務，Mac 上 `just install-md-preview-tunnel` 裝看 agent-host md-preview 的 tunnel；harness 不在這台機器上時，`just install-skills-sync` 讓全域 skills 和全域規則自動部署。
 - `agent-deck` 的 hook 指向該帳號自己的 `agent-deck` 路徑（例如 `~/.local/bin/agent-deck`）。
 - iTerm2 的 hook 只在 macOS 設定，Linux 上不要加。
 - 機器標籤（見下一節）、Slack 秘密、reviewer App 設定目錄，由 Owner 放置。

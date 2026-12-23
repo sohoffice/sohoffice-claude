@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tests scripts/skills.sh against a throwaway copy of the repo and throwaway deploy targets: nothing touches ~/.claude.
+# Tests scripts/skills.sh against a throwaway copy of the repo and throwaway deploy targets: nothing touches ~/.claude,
+# ~/.codex or ~/.gemini.
 # Usage: scripts/test-skills.sh
 set -euo pipefail
 
@@ -73,5 +74,12 @@ run deploy force
 check "deploy force: restores both" '[ $rc = 0 ] && [ "$(cat "$codex")" = "global two" ] && [ "$(cat "$agy")" = "global two" ]'
 run check
 check "check: clean again" '[ $rc = 0 ]'
+
+# Without the overrides, the copies go to the default paths under $HOME.
+fake="$tmp/fakehome"
+out=$(env -u CLAUDE_SKILLS_DIR -u CLAUDE_MD -u CODEX_AGENTS_MD -u AGY_AGENTS_MD HOME="$fake" "$repo/scripts/skills.sh" deploy 2>&1) \
+  && rc=0 || rc=$?
+check "deploy: default paths are ~/.claude/CLAUDE.md, ~/.codex/AGENTS.md and ~/.gemini/config/AGENTS.md" \
+  '[ $rc = 0 ] && [ "$(cat "$fake/.claude/CLAUDE.md")" = "global two" ] && [ "$(cat "$fake/.codex/AGENTS.md")" = "global two" ] && [ "$(cat "$fake/.gemini/config/AGENTS.md")" = "global two" ]'
 
 exit $failed

@@ -58,7 +58,7 @@ install-compact-language:
 install-background-status:
     @background-status/install.sh
 
-# Copy skills-sync to ~/.claude/skills-sync and (re)load local.skills-sync, which deploys the global skills and CLAUDE.md from this clone's latest main every 10 minutes
+# Copy skills-sync to ~/.claude/skills-sync and (re)load local.skills-sync, which deploys the global skills and rules from this clone's latest main every 10 minutes
 install-skills-sync:
     @skills-sync/install.sh
 

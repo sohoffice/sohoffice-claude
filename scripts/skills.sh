@@ -18,7 +18,7 @@ dest="${CLAUDE_SKILLS_DIR:-$HOME/.claude/skills}"
 md_src="$repo/global/AGENTS.md"
 # Each copy's name in the record, which no skill folder takes, and its path: Claude Code's, Codex's, Antigravity's.
 md_keys=(CLAUDE.md codex:AGENTS.md agy:AGENTS.md)
-md_dests=("${CLAUDE_MD:-$HOME/.claude/CLAUDE.md}" "${CODEX_AGENTS_MD:-${CODEX_HOME:-$HOME/.codex}/AGENTS.md}"
+md_dests=("${CLAUDE_MD:-$HOME/.claude/CLAUDE.md}" "${CODEX_AGENTS_MD:-$HOME/.codex/AGENTS.md}"
   "${AGY_AGENTS_MD:-$HOME/.gemini/config/AGENTS.md}")
 # One line per skill this repo deployed: "<name> <content hash>", and one for each copy of the rules, under its key.
 record="$dest/.sohoffice-claude-deployed"

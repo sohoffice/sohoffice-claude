@@ -30,8 +30,8 @@ installation and tests. `just --list` lists the deploy and install commands.
   clone after the merge.
 - The same scripts run on macOS and on Linux (the agent host); what differs is kept in the few places `README.md`'s
   〈在 macOS 和 Linux 上使用〉 names.
-- Code, comments and commit messages are in English. READMEs, issues, PRs and messages to people are in Traditional
-  Chinese.
+- Code, comments, skills, `AGENTS.md` files and the commits on a branch are in English. READMEs, issues, PRs (whose
+  title becomes the squash commit's title on `main`) and messages to people are in Traditional Chinese.
 
 ## Review settings
 
