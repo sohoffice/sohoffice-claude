@@ -140,7 +140,7 @@ run-cmux-up --restart   # 參數不對的本機分頁也關掉重開，接回原
   - 連線斷掉時，分頁顯示「Disconnected」，按 Enter 才重新連線，連線前重做金鑰檢查，不會自動一直重試。
   - 再執行一次 `run-cmux-up` 也會重開斷線的分頁。
 - **狀態：** cmux 的 hook 看不到別台機器上的 session，所以分頁裡的 `remote_sessions.py` 在連線期間每 10 秒讀一次 agent-deck 的狀態，接在自己分頁標題的後面，例如 `duck-king harness @modern-caffeine · idle`，給 [cmux 側邊欄](cmux-sidebar/README.md)顯示。
-  - 狀態是 agent-deck 的 `running`、`waiting`、`idle`、`stopped`、`error`；agent-deck 沒列出這個 session 時是 `not running`，連不上或讀不到時是 `offline`，agent-deck 之後新增的狀態是 `unknown`。
+  - 狀態是 agent-deck 的 `running`、`waiting`、`idle`、`stopped`、`error`，只是 `waiting` 只留給要有人處理的 substate：`interactive-menu`（開著問題或權限提示）、`usage-limit`、`model-limit`、`account-blocked`（用量上限、model 不能用、帳號被擋，停住了）。agent-deck 的 `waiting` 也包括做完一輪、停在空提示列、還沒在 agent-deck 裡看過的 session，這種算 `idle`；agent-deck 沒列出這個 session 時是 `not running`，連不上或讀不到時是 `offline`，agent-deck 之後新增的狀態是 `unknown`。
   - 以同一組金鑰檢查和 ssh 選項，加上 `BatchMode=yes`、5 秒連線逾時，不會跳出提示、也不會卡住；`offline` 時改成每 60 秒讀一次。
   - 同一台機器的分頁共用一條 SSH 連線（`~/.ssh/sohoffice-cm/` 下的 ControlPath，閒置 60 秒後關閉；家目錄路徑長到 socket 放不下時不共用，每次各自登入），不會每 10 秒重新登入一次。在遠端只執行 `agent-deck list --json`。
   - 由分頁自己的程式改名，是因為 cmux 預設（`cmuxOnly`）只讓從 cmux 終端機啟動的程式操作它；背景服務做不到。
