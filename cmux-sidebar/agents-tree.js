@@ -437,11 +437,15 @@ Object.assign(AGENT_STATUS, {
   "not running": { color: GREY, label: "Not running" },
   offline: { color: GREY, label: "Offline" },
   unknown: { color: GREY, label: "Unknown" },
+  // A finished turn whose background work goes on (#83): blue, as it is still working.
+  subagent: { color: AGENT_STATUS.working.color, label: "Waiting for subagent" },
+  shell: { color: AGENT_STATUS.working.color, label: "Waiting for shell" },
+  monitoring: { color: AGENT_STATUS.working.color, label: "Monitoring" },
 });
 const agentStatus = (a) => AGENT_STATUS[a?.status] ?? { color: "#7f7f7f66", label: a?.status ?? "" };
 
 const REMOTE_TAB =
-  /^(.*\s@[\w.-]+)(?: · (running|waiting|idle|stopped|error|not running|offline|unknown))?$/;
+  /^(.*\s@[\w.-]+)(?: · (running|waiting|idle|stopped|error|not running|offline|unknown|subagent|shell|monitoring))?$/;
 
 // One row per terminal tab that hosts a session: a tab with a live agent
 // record (matched by panelId), or a remote tab. The tab title is the

@@ -49,6 +49,24 @@ expect "session stopped by a usage limit" waiting \
 expect "finished turn at an empty prompt" idle \
   "$(status '[{"id":"abc-123","status":"waiting","substate":"idle-at-empty-prompt"}]')"
 expect "waiting with no substate" idle "$(status '[{"id":"abc-123","status":"waiting"}]')"
+expect "turn over, a background subagent running" subagent \
+  "$(status '[{"id":"abc-123","status":"running","substate":"background-work","background_work":{"kind":"agent"}}]')"
+expect "turn over, a workflow running" subagent \
+  "$(status '[{"id":"abc-123","status":"running","substate":"background-work","background_work":{"kind":"workflow","step":1,"steps":3}}]')"
+expect "turn over, a background shell running" shell \
+  "$(status '[{"id":"abc-123","status":"running","substate":"background-work","background_work":{"kind":"bash"}}]')"
+expect "a background kind agent-deck adds later" running \
+  "$(status '[{"id":"abc-123","status":"running","substate":"background-work","background_work":{"kind":"cron"}}]')"
+expect "a turn still running beside a background shell" running \
+  "$(status '[{"id":"abc-123","status":"running","background_work":{"kind":"bash"}}]')"
+expect "at the prompt with a monitor" monitoring \
+  "$(status '[{"id":"abc-123","status":"waiting","substate":"watching","background_work":{"kind":"monitor","count":1}}]')"
+expect "idle with a watcher" monitoring \
+  "$(status '[{"id":"abc-123","status":"idle","substate":"watching","background_work":{"kind":"watcher","count":1}}]')"
+expect "a question beside a monitor" waiting \
+  "$(status '[{"id":"abc-123","status":"waiting","substate":"interactive-menu","background_work":{"kind":"monitor"}}]')"
+expect "no background work" idle \
+  "$(status '[{"id":"abc-123","status":"waiting","substate":"idle-at-empty-prompt","background_work":null}]')"
 expect "stopped session" stopped "$(status '[{"id":"abc-123","status":"stopped"}]')"
 expect "session not listed" "not running" "$(status '[{"id":"other","status":"idle"}]')"
 expect "archived session" "not running" "$(status '[{"id":"abc-123","status":"idle","archived":true}]')"
@@ -77,6 +95,8 @@ expect "replaces the status" \
 expect "leaves an unchanged title alone" "" "$(show 'duck-king harness @modern-caffeine · idle' '"idle"')"
 expect "takes the status off" \
   "rename-tab --workspace WS --surface SURF duck-king harness @modern-caffeine" "$(show 'duck-king harness @modern-caffeine · offline' None)"
+expect "replaces a background state" \
+  "rename-tab --workspace WS --surface SURF duck-king harness @modern-caffeine · idle" "$(show 'duck-king harness @modern-caffeine · monitoring' '"idle"')"
 expect "leaves an untitled tab alone" "" "$(show '' '"idle"')"
 
 exit $failed
