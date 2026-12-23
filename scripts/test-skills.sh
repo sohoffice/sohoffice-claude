@@ -10,12 +10,18 @@ repo="$tmp/repo"
 mkdir -p "$repo/scripts" "$repo/skills/a" "$repo/global"
 cp "$here/skills.sh" "$repo/scripts/"
 echo "skill a" > "$repo/skills/a/SKILL.md"
-echo "global one" > "$repo/global/CLAUDE.md"
+echo "global one" > "$repo/global/user-CLAUDE.md"
 export CLAUDE_SKILLS_DIR="$tmp/home/skills" CLAUDE_MD="$tmp/home/CLAUDE.md"
 md="$CLAUDE_MD"
 failed=0
 check() { if eval "$2"; then echo "ok: $1"; else echo "FAIL: $1"; failed=1; fi; }
 run() { out=$("$repo/scripts/skills.sh" "$@" 2>&1) && rc=0 || rc=$?; }
+
+run check
+check "no CLAUDE.md and no record is no problem" '[ $rc = 0 ]'
+run deploy
+check "deploy: creates a missing CLAUDE.md, and its folder, without force" '[ $rc = 0 ] && [ "$(cat "$md")" = "global one" ]'
+rm -rf "$tmp/home"
 
 mkdir -p "$tmp/home"
 echo "global one" > "$md"
@@ -33,7 +39,7 @@ check "deploy: records CLAUDE.md beside the skills" 'grep -q "^CLAUDE.md [0-9a-f
 run check
 check "check: clean after a deploy" '[ $rc = 0 ]'
 
-echo "global two" > "$repo/global/CLAUDE.md"
+echo "global two" > "$repo/global/user-CLAUDE.md"
 run deploy
 check "deploy: a change in the repo is copied without stopping" '[ $rc = 0 ] && [ "$(cat "$md")" = "global two" ] && ! grep -q "^removed" <<<"$out"'
 

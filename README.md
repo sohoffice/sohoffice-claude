@@ -28,7 +28,7 @@
 | 項目 | 類型 | 說明 |
 |---|---|---|
 | [全域 skills](skills/) | Claude Code skills | 所有專案共用的 skills（checkout、commit-pr、harness、orchestrator-continue、pr-review、requirement-design、runme、slidev、task-execution、task-planning、testing-document），以 `just deploy-skills` 部署到 `~/.claude/skills/` |
-| [全域 CLAUDE.md](global/CLAUDE.md) | Claude Code 指示 | 所有專案共用的使用者層級指示（核心原則、溝通規則、文件規則、md-preview），以 `just deploy-skills` 部署到 `~/.claude/CLAUDE.md` |
+| [全域 CLAUDE.md](global/user-CLAUDE.md) | Claude Code 指示 | 所有專案共用的使用者層級指示（核心原則、溝通規則、文件規則、md-preview），以 `just deploy-skills` 部署到 `~/.claude/CLAUDE.md` |
 | [Claude Sessions](vscode/claude-sessions/README.md) | VS Code 擴充套件 | 在側邊欄列出目前專案所有 Claude Code session 與狀態（busy、需要回應、idle、未執行），點一下就切到該 session 的終端機 |
 | [run-deck-up](scripts/run-deck-up) | 腳本 | 讀專案的 `.claude/sessions.json`，把宣告的 session 一次在 agent-deck 啟動起來；在專案資料夾執行 `run-deck-up` |
 | [run-cmux-up](scripts/run-cmux-up) | 腳本 | 讀專案的 `.claude/sessions.json`，把宣告的 session 開成 cmux 一個 workspace 裡的分頁，別台機器的角色在那台機器啟動後以 SSH 接上；在專案資料夾執行 `run-cmux-up` |
@@ -48,7 +48,7 @@
 
 ```text
 skills/<skill>/      全域 Claude Code skill，部署到 ~/.claude/skills/<skill>/
-global/CLAUDE.md    全域 CLAUDE.md，部署到 ~/.claude/CLAUDE.md
+global/user-CLAUDE.md 全域 CLAUDE.md，部署到 ~/.claude/CLAUDE.md；不叫 CLAUDE.md，Claude Code 才不會把它當成這個資料夾的指示自動載入
 scripts/            部署與檢查 skills 的腳本（skills.sh）、在 agent-deck 啟動 session 的腳本（run-deck-up、deck-up.py）、在 cmux 啟動 session 的腳本（run-cmux-up、cmux-up.py，以及接上別台機器 session 的 remote_sessions.py），以及兩者共用的 sessions_manifest.py；兩個常駐服務共用的安裝程式（service.sh）
 vscode/<擴充套件>/   VS Code 擴充套件
 md-preview/         本機檔案瀏覽器 md-preview，以 just install-md-preview 安裝
@@ -64,7 +64,7 @@ cmux-sidebar/       cmux 的自訂側邊欄 agents-tree，以 just install-cmux-
 
 ## 部署全域 skills
 
-全域 skills 一律在 `skills/` 修改，全域 `CLAUDE.md` 一律在 `global/CLAUDE.md` 修改，經過 PR 合併後，再執行：
+全域 skills 一律在 `skills/` 修改，全域 `CLAUDE.md` 一律在 `global/user-CLAUDE.md` 修改，經過 PR 合併後，再執行：
 
 ```sh
 just deploy-skills
@@ -73,7 +73,7 @@ just deploy-skills
 - 把 `skills/` 底下的每個 skill 複製到 `~/.claude/skills/`：repo 裡刪除的檔案，部署後也會刪除；以前部署過、但 repo 已經移除的 skill，也會整個刪除。
 - 不是這個 repo 部署的 skill 不會動到。`synced/` 是 Claude Code 自己管理的目錄，也不檢查。部署紀錄在 `~/.claude/skills/.sohoffice-claude-deployed`。
 - 如果 `~/.claude/skills/` 在上次部署之後被 repo 以外的方式改過，會停下來並顯示差異。這包括部署出去的 skill 被修改或刪除，或多了一個 repo 沒有的 skill 目錄。處理方式：把修改搬回 `skills/` 再部署，或以 `just deploy-skills force` 捨棄那些修改。內容跟 repo 完全相同的 skill（例如別人手動複製過去）不算修改，不會擋下部署，部署時會更新它的紀錄。
-- `global/CLAUDE.md` 複製到 `~/.claude/CLAUDE.md`，跟 skill 一樣記在部署紀錄裡（名稱是 `CLAUDE.md`）。部署後被直接修改或刪除，下一次部署會停下來並顯示差異；從沒部署過、內容又跟 repo 不同的 `~/.claude/CLAUDE.md` 也一樣，要搬回 `global/CLAUDE.md` 或以 `force` 覆蓋（#98）。
+- `global/user-CLAUDE.md` 複製到 `~/.claude/CLAUDE.md`，跟 skill 一樣記在部署紀錄裡（名稱是 `CLAUDE.md`）。部署後被直接修改或刪除，下一次部署會停下來並顯示差異；從沒部署過、內容又跟 repo 不同的 `~/.claude/CLAUDE.md` 也一樣，要搬回 `global/user-CLAUDE.md` 或以 `force` 覆蓋（#98）。
 - 只檢查、不部署：`just check-skills`。
 - 測試：`scripts/test-skills.sh` 以暫時的 repo 和部署目標驗證 `CLAUDE.md` 的部署、手動修改與刪除的偵測，不碰 `~/.claude`。
 - 執行中的 session 只在啟動時載入 skills 和 `CLAUDE.md`，部署後要請它們重讀改過的檔案。

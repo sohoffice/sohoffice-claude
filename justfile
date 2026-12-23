@@ -2,7 +2,7 @@
 help:
     @just --list
 
-# Copy the skills in skills/ to ~/.claude/skills, deleting what the repo deleted, and global/CLAUDE.md to ~/.claude/CLAUDE.md; stops on changes made there
+# Copy the skills in skills/ to ~/.claude/skills, deleting what the repo deleted, and global/user-CLAUDE.md to ~/.claude/CLAUDE.md; stops on changes made there
 deploy-skills force="":
     @scripts/skills.sh deploy {{force}}
 

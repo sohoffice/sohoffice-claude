@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Deploys the global skills in skills/ to ~/.claude/skills and global/CLAUDE.md to ~/.claude/CLAUDE.md, or checks the
+# Deploys the global skills in skills/ to ~/.claude/skills and global/user-CLAUDE.md to ~/.claude/CLAUDE.md, or checks the
 # deployed copies for changes made there.
 # Usage: skills.sh check            report changes made to the deployed copies since the last deploy; exit 1 if any
 #        skills.sh deploy [force]   copy skills/ and CLAUDE.md over; stop on changes made there unless "force"
@@ -13,8 +13,9 @@ export LC_ALL=C
 repo=$(cd "$(dirname "$0")/.." && pwd)
 src="$repo/skills"
 dest="${CLAUDE_SKILLS_DIR:-$HOME/.claude/skills}"
-# The global CLAUDE.md, deployed like a skill.
-md_src="$repo/global/CLAUDE.md"
+# The global CLAUDE.md, deployed like a skill. Its source is not named CLAUDE.md, which Claude Code would load as the
+# instructions of global/ for a session that reads a file there.
+md_src="$repo/global/user-CLAUDE.md"
 md_dest="${CLAUDE_MD:-$HOME/.claude/CLAUDE.md}"
 # One line per skill this repo deployed: "<name> <content hash>", and one for the global CLAUDE.md, under the name
 # CLAUDE.md, which no skill folder takes.
@@ -72,7 +73,7 @@ show() {
     if [ "$name" = "$md_key" ]; then
       case $kind in
         edited) diff -u "$md_src" "$md_dest" || true ;;
-        deleted) echo "Only in $repo/global: CLAUDE.md (deleted from $md_dest)" ;;
+        deleted) echo "Only in $md_src (deleted from $md_dest)" ;;
       esac
       continue
     fi
