@@ -37,13 +37,21 @@ just install-md-preview
 
 ### 從 Mac 看別台機器
 
-伺服器只聽 `127.0.0.1`，所以 Owner 用 SSH port forward 看 agent-host 上的檔案，不開對外的埠。Mac 自己的 md-preview 已經用了 8721，所以轉到別的本機埠：
+伺服器只聽 `127.0.0.1`，所以 Owner 用 SSH port forward 看 agent-host 上的檔案，不開對外的埠。Mac 自己的 md-preview 已經用了 8721，所以每台機器轉到自己的本機埠，例如 modern-caffeine 用 18721：
 
 ```sh
-ssh -N -L 18721:127.0.0.1:8721 agent@<agent-host>
+just install-md-preview-tunnel agent@modern-caffeine 18721
 ```
 
-再開 `http://127.0.0.1:18721/`。在那台機器上設 `MD_PREVIEW_URL=http://127.0.0.1:18721`（例如放進該帳號 `~/.claude/settings.json` 的 `env`），`md-preview url` 印出的就是 Mac 上能直接開的網址。
+- 安裝常駐服務 `local.md-preview-tunnel.<host>`，執行 `ssh -N -L 127.0.0.1:<本機埠>:127.0.0.1:8721 <帳號>@<host>`：登入時啟動，結束了會自動重啟。macOS 上是 launchd agent（`~/Library/LaunchAgents/local.md-preview-tunnel.<host>.plist`），一樣由 `scripts/service.sh` 產生。腳本在 Linux 上會裝成 systemd 使用者 unit，但只在 Mac 上測過。
+- 要再加一台機器，用另一個本機埠再執行一次；同一台機器再執行一次，就換成新的設定。
+- 轉發只綁在 Mac 的 `127.0.0.1`，md-preview 不會開放給網路上的其他機器。
+- `ServerAliveInterval=15`、`ServerAliveCountMax=3`：休眠或換網路後斷掉的連線，45 秒內會結束，服務再開新的連線。
+- `ExitOnForwardFailure=yes`：本機埠被別的程式佔用時，ssh 直接報錯結束，不會看起來連上了卻沒在轉。這時服務會一再重試，log 裡一直出現 `Address already in use`，直到埠空出來。
+- 登入不能需要輸入：服務沒有終端機可以問密碼，所以金鑰要在 ssh-agent 裡，或沒有密碼。ssh 設定照根目錄 README 的〈[從 Mac 連到 agent 帳號](../README.md#從-mac-連到-agent-帳號)〉，那台的 `authorized_keys` 要允許轉到 `127.0.0.1:8721`。
+- 紀錄在 `~/.claude/md-preview/tunnel-<host>.log`。macOS 上看狀態：`launchctl print gui/$(id -u)/local.md-preview-tunnel.<host>`。停用的方法見〈[常駐服務](../README.md#常駐服務)〉。
+
+裝好後開 `http://127.0.0.1:18721/`。在那台機器上設 `MD_PREVIEW_URL=http://127.0.0.1:18721`（例如放進該帳號 `~/.claude/settings.json` 的 `env`），`md-preview url` 印出的就是 Mac 上能直接開的網址。
 
 ## 顯示什麼
 
