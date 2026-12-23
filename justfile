@@ -50,6 +50,10 @@ install-role-context:
 install-compact-language:
     @compact-language/install.sh
 
+# Copy background-status to ~/.claude/background-status and register it as a Stop, a SessionStart and a SessionEnd hook, so a local cmux tab's title shows the session's background work (macOS only; install the cmux sidebar first)
+install-background-status:
+    @background-status/install.sh
+
 # Copy skills-sync to ~/.claude/skills-sync and (re)load local.skills-sync, which deploys the global skills from this clone's latest main every 10 minutes
 install-skills-sync:
     @skills-sync/install.sh

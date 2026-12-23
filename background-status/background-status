@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+"""Claude Code hook that shows a local session's background work on its cmux tab (#83).
+
+When a turn ends (Stop), it reads the session's transcript for background work this process started and has not
+seen end, and appends the kind to the tab's title, which the agents-tree sidebar shows while cmux says Idle:
+
+    " · subagent"    a background Agent or Workflow
+    " · shell"       a background Bash, for its first 3 minutes (a long-lived one, such as a dev server, then shows Idle)
+    " · monitoring"  a Monitor
+
+Only the first that applies is shown, in that order. With none, it clears the title it set, so the tab shows
+claude's own title again. Work that ends wakes the session, and that turn's Stop updates the title; for the
+3 minutes of a shell, and a Monitor's expiry, it leaves a process that checks again at that time.
+SessionStart checks again shortly after the start, which clears a title left by an earlier process; SessionEnd
+clears it.
+
+It changes only its own tab, and only for the session cmux shows there: not in a subagent (its input has
+`agent_id`), not with CMUX_CLAUDE_HOOKS_DISABLED=1 (run-review.sh sets it for reviewers), and not for another
+claude run in the tab, such as `claude -p` started from a tool. It never fails a turn: errors go to stderr and it
+exits 0.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from datetime import datetime
+
+KINDS = ("subagent", "shell", "monitoring")  # in order of precedence
+SUFFIX = re.compile(r" · (subagent|shell|monitoring)$")
+SHELL_HOLD = 180  # seconds a background shell counts as work
+START_DELAY = 3  # seconds after SessionStart, for cmux to record the session on the tab
+# Only lines holding one of these can start or end background work.
+MARKERS = ("backgroundTaskId", "async_launched", '"taskId"', "<task-notification>", '"Workflow"', '"Monitor"',
+           '"TaskStop"', '"task_id"')
+TASK_ID = re.compile(r"<task-id>([^<]+)</task-id>")
+STATUS = re.compile(r"<status>([^<]+)</status>")
+
+
+def epoch(stamp):
+    try:
+        return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+    except (AttributeError, ValueError):
+        return None
+
+
+def notifications(entry):
+    """The task notifications an entry delivers: queued, attached or sent to the model as a user message."""
+    texts = []
+    if entry.get("type") == "queue-operation":
+        texts.append(entry.get("content"))
+    elif entry.get("type") == "attachment":
+        attachment = entry.get("attachment") or {}
+        if attachment.get("commandMode") == "task-notification":
+            texts.append(attachment.get("prompt"))
+    elif entry.get("type") == "user":
+        texts.append((entry.get("message") or {}).get("content"))
+    return [t for t in texts if isinstance(t, str) and t.startswith("<task-notification>")]
+
+
+def background_work(lines, since, now):
+    """The kind of background work still going, and when to check again (an epoch), from transcript lines.
+
+    Only work started at or after `since`, the process's start, counts: work of an earlier process is gone."""
+    tools = {}  # tool_use id -> name, for the tools a result's fields do not tell apart, and TaskStop
+    started = {}  # task id -> (kind, until): until is when it stops counting, or None
+    ended = set()
+    for line in lines:
+        if not any(m in line for m in MARKERS):
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict) or entry.get("isSidechain"):
+            continue
+        for text in notifications(entry):
+            task = TASK_ID.search(text)
+            status = STATUS.search(text)
+            # A Monitor event carries no status; its last one says it expired.
+            if task and ((status and status.group(1) != "running") or "Monitor expired" in text):
+                ended.add(task.group(1))
+        content = (entry.get("message") or {}).get("content")
+        if not isinstance(content, list):
+            continue
+        at = epoch(entry.get("timestamp"))
+        result = entry.get("toolUseResult")
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "tool_use" and block.get("name") in ("Workflow", "Monitor", "TaskStop"):
+                tools[block.get("id")] = block["name"]
+            if block.get("type") != "tool_result" or not isinstance(result, dict):
+                continue
+            tool = tools.get(block.get("tool_use_id"))
+            # A task stopped with TaskStop gets no notification; its result names it.
+            if tool == "TaskStop" and result.get("task_id"):
+                ended.add(result["task_id"])
+            if at is None or at < since:
+                continue
+            if tool == "Workflow":
+                task = next((result[k] for k in ("taskId", "task_id", "runId", "backgroundTaskId") if result.get(k)),
+                            None)
+                if task:
+                    started[task] = ("subagent", None)
+            elif tool == "Monitor" and result.get("taskId"):
+                timeout = result.get("timeoutMs")
+                until = None if result.get("persistent") or not timeout else at + timeout / 1000
+                started[result["taskId"]] = ("monitoring", until)
+            elif result.get("backgroundTaskId"):
+                started[result["backgroundTaskId"]] = ("shell", at + SHELL_HOLD)
+            elif result.get("status") == "async_launched" and result.get("agentId"):
+                started[result["agentId"]] = ("subagent", None)
+    going = {}
+    for task, (kind, until) in started.items():
+        if task in ended or (until is not None and until <= now):
+            continue
+        going.setdefault(kind, []).append(until)
+    kind = next((k for k in KINDS if k in going), None)
+    # Check again when the first of the timed works that are going stops counting.
+    times = [u for us in going.values() for u in us if u is not None]
+    return kind, (min(times) if times else None)
+
+
+def cmux(*args):
+    env = {**os.environ, "CMUX_QUIET": "1"}
+    return subprocess.run(["cmux", *args], check=True, capture_output=True, text=True, env=env, timeout=10).stdout
+
+
+def own_record(session):
+    """cmux's record of this session, if cmux shows it on this process's tab and its process is alive."""
+    path = os.path.join(os.path.expanduser("~"), ".cmuxterm", "claude-hook-sessions.json")
+    try:
+        with open(path) as f:
+            hooks = json.load(f)
+    except FileNotFoundError:
+        return None
+    surface = os.environ.get("CMUX_SURFACE_ID")
+    active = (hooks.get("activeSessionsBySurface") or {}).get(surface) or {}
+    if not session or active.get("sessionId") != session:
+        return None
+    record = next((r for r in (hooks.get("sessions") or {}).values() if r.get("sessionId") == session), None)
+    if not record or not record.get("pid"):
+        return None
+    try:
+        os.kill(record["pid"], 0)
+    except ProcessLookupError:
+        return None
+    except PermissionError:
+        pass
+    return record
+
+
+def own_tab():
+    """The workspace id and title of this process's tab."""
+    surface = os.environ.get("CMUX_SURFACE_ID")
+    tree = json.loads(cmux("--json", "--id-format", "both", "tree", "--all"))
+    for window in tree.get("windows") or []:
+        for ws in window.get("workspaces") or []:
+            for pane in ws.get("panes") or []:
+                for s in pane.get("surfaces") or []:
+                    if s.get("id") == surface:
+                        return ws.get("id"), s.get("title") or ""
+    return None, None
+
+
+def show(kind):
+    """Put the kind on this tab's title, or take ours off."""
+    surface = os.environ["CMUX_SURFACE_ID"]
+    ws, title = own_tab()
+    if title is None:
+        return
+    base = SUFFIX.sub("", title)
+    target = ["--tab", surface, "--workspace", ws]
+    if kind:
+        wanted = f"{base} · {kind}"
+        if title != wanted:
+            cmux("tab-action", "--action", "rename", *target, "--title", wanted)
+    elif base != title:
+        cmux("tab-action", "--action", "clear-name", *target)
+
+
+def later(event, at):
+    """Leave a process that runs this check again at `at`, detached so the hook returns now."""
+    delay = max(0, at - time.time()) + 1
+    subprocess.Popen([sys.executable, os.path.abspath(__file__), "--again", str(delay), json.dumps(event)],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True, close_fds=True)
+
+
+def check(event):
+    session = event.get("session_id")
+    record = own_record(session)
+    if record is None:
+        return
+    if event.get("hook_event_name") == "SessionEnd":
+        show(None)
+        return
+    since = float(record.get("pidStartSeconds") or 0) + float(record.get("pidStartMicroseconds") or 0) / 1e6
+    path = event.get("transcript_path") or record.get("transcriptPath")
+    now = time.time()
+    try:
+        with open(path, errors="replace") as f:
+            kind, until = background_work(f, since, now)
+    except (FileNotFoundError, TypeError):
+        kind, until = None, None
+    show(kind)
+    if until is not None:
+        later({"session_id": session, "transcript_path": path, "hook_event_name": "Stop"}, until)
+
+
+def main(argv):
+    if len(argv) == 3 and argv[0] == "--again":
+        time.sleep(float(argv[1]))
+        event = json.loads(argv[2])
+    else:
+        raw = sys.stdin.read()
+        try:
+            event = json.loads(raw) if raw.strip() else {}
+        except ValueError:
+            return
+    if not isinstance(event, dict) or event.get("agent_id"):
+        return
+    if not os.environ.get("CMUX_SURFACE_ID") or os.environ.get("CMUX_CLAUDE_HOOKS_DISABLED") == "1":
+        return
+    if event.get("hook_event_name") == "SessionStart":
+        # cmux records the session on the tab in its own SessionStart hook, which may not have run yet.
+        later({"session_id": event.get("session_id"), "transcript_path": event.get("transcript_path"),
+               "hook_event_name": "Stop"}, time.time() + START_DELAY)
+        return
+    check(event)
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except Exception as e:  # never block a turn, a start or an end
+        print(f"background-status: {e}", file=sys.stderr)
+    sys.exit(0)
