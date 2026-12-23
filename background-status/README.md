@@ -65,7 +65,7 @@ shell 只算 3 分鐘，和別台機器的 `background_shell_hold` 一樣：之�
 
 - `Stop` 用 hook 輸入裡的 `last_assistant_message`，就是這一回合的最後一則回覆。
 - 之後再算的檢查（shell 滿 3 分鐘、Monitor 到期、`SessionStart` 之後）沒有這個欄位，就從 transcript 最後 4 MB 往回找主線最後一則有文字的回覆；中間如果有 Owner 寫的訊息（不算 tool 結果、`<task-notification>`、別的 session 的訊息、系統加的訊息），就是 0。
-- 別台機器上的 session 由 `scripts/remote_sessions.py` 把 `owner_requests.py` 透過 SSH 送到那台，用 `python3 - <transcript> [<stamp>]` 照同樣的規則算；transcript 的修改時間和大小沒變時，那台不再讀它，沿用上次的數字，見 [cmux 側邊欄 README](../cmux-sidebar/README.md#別台機器上的-session)。
+- 別台機器上的 session 由 `scripts/remote_sessions.py` 把 `owner_requests.py` 透過 SSH 送到那台，照同樣的規則算。讀的 transcript 是 role-context hook 為那個 session 記下的當下對話，沒有紀錄時才用 agent-deck 列的那份，因為 agent-deck 的紀錄不會跟著 `/clear` 換（#93）；transcript 的修改時間和大小沒變時，那台不再讀它，沿用上次的數字，見 [cmux 側邊欄 README](../cmux-sidebar/README.md#別台機器上的-session)。
 
 ## 為什麼這樣做
 
