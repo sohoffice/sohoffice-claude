@@ -57,7 +57,7 @@ shell 只算 3 分鐘，和別台機器的 `background_shell_hold` 一樣：之�
 
 `owner_requests.py` 數回覆裡留給 Owner 的請求，和 Owner 在「需要你做的事」底下看到的編號項目一樣多：
 
-- 找「需要你做的事」或 "Actions required from you" 標題，前面可以有 `#`、可以是粗體、後面可以有冒號；有好幾個時取最後一個。
+- 找「需要你做的事」、「需要你處理的事項」（VS Code 擴充功能認的寫法）或 "Actions required from you" 標題，前面可以有 `#`、可以是粗體、後面可以有冒號；有好幾個時取最後一個。
 - 數標題底下不縮排、以 `<數字>. ` 開頭的行，到下一個標題或 `---` 為止。縮排的 `a.`、`b.` 選項不算。
 - 沒有標題，或標題底下沒有編號項目，就是 0，不顯示 badge。
 
@@ -65,7 +65,7 @@ shell 只算 3 分鐘，和別台機器的 `background_shell_hold` 一樣：之�
 
 - `Stop` 用 hook 輸入裡的 `last_assistant_message`，就是這一回合的最後一則回覆。
 - 之後再算的檢查（shell 滿 3 分鐘、Monitor 到期、`SessionStart` 之後）沒有這個欄位，就從 transcript 最後 4 MB 往回找主線最後一則有文字的回覆；中間如果有 Owner 寫的訊息（不算 tool 結果、`<task-notification>`、別的 session 的訊息、系統加的訊息），就是 0。
-- 別台機器上的 session 由 `scripts/remote_sessions.py` 把 `owner_requests.py` 透過 SSH 送到那台，用 `python3 - <transcript>` 照同樣的規則算，見 [cmux 側邊欄 README](../cmux-sidebar/README.md#別台機器上的-session)。
+- 別台機器上的 session 由 `scripts/remote_sessions.py` 把 `owner_requests.py` 透過 SSH 送到那台，用 `python3 - <transcript> [<stamp>]` 照同樣的規則算；transcript 的修改時間和大小沒變時，那台不再讀它，沿用上次的數字，見 [cmux 側邊欄 README](../cmux-sidebar/README.md#別台機器上的-session)。
 
 ## 為什麼這樣做
 
@@ -88,4 +88,4 @@ shell 只算 3 分鐘，和別台機器的 `background_shell_hold` 一樣：之�
 python3 -B background-status/test-background-status.py
 ```
 
-用假的 `cmux`（放在 `PATH` 最前面）和暫時的 HOME 跑，不會呼叫真的 cmux。涵蓋：三種工作的開始和結束，包括三種通知寫法、`running` 不算結束、`failed` 和 `killed` 算、`TaskStop` 停掉的不算；shell 的 3 分鐘、Monitor 的期限、persistent 的 Monitor 和 `Monitor expired` 事件；程序啟動前的工作不算；三種狀態的順序；下次檢查的時間；子代理的 transcript 和壞掉的行不算；改標題、狀態沒變不再改、換狀態、清掉後綴、沒有後綴時不動；shell 滿 3 分鐘後自動清掉；`SessionStart` 之後清掉舊後綴；`SessionEnd` 清掉；四種不動的情況和程序已經不在的紀錄；cmux 出錯和輸入不是 JSON 時 exit 0；數請求（兩種標題、粗體標題、選項不算、到下一個標題或 `---` 為止、取最後一個標題、沒有標題或項目時是 0）；從 transcript 找最後一則回覆（tool 結果、通知、系統訊息和子代理不算 Owner 寫的，Owner 的文字或圖片算）；`owner_requests.py` 當程式從 stdin 跑；標題加上請求數、接在背景工作後面、沒有請求時清掉、輸入沒有回覆時讀 transcript；`UserPromptSubmit` 只拿掉請求數、沒有請求數時不改；安裝程式註冊四個 hook、重複執行只註冊一次、保留其他設定和檔案權限，並複製 `owner_requests.py`。
+用假的 `cmux`（放在 `PATH` 最前面）和暫時的 HOME 跑，不會呼叫真的 cmux。涵蓋：三種工作的開始和結束，包括三種通知寫法、`running` 不算結束、`failed` 和 `killed` 算、`TaskStop` 停掉的不算；shell 的 3 分鐘、Monitor 的期限、persistent 的 Monitor 和 `Monitor expired` 事件；程序啟動前的工作不算；三種狀態的順序；下次檢查的時間；子代理的 transcript 和壞掉的行不算；改標題、狀態沒變不再改、換狀態、清掉後綴、沒有後綴時不動；shell 滿 3 分鐘後自動清掉；`SessionStart` 之後清掉舊後綴；`SessionEnd` 清掉；四種不動的情況和程序已經不在的紀錄；cmux 出錯和輸入不是 JSON 時 exit 0；數請求（三種標題、粗體標題、選項不算、到下一個標題或 `---` 為止、取最後一個標題、沒有標題或項目時是 0）；從 transcript 找最後一則回覆（tool 結果、通知、系統訊息和子代理不算 Owner 寫的，Owner 的文字或圖片算）；`owner_requests.py` 當程式從 stdin 跑，transcript 沒變時只印 stamp、變了再算；標題加上請求數、接在背景工作後面、沒有請求時清掉、輸入沒有回覆時讀 transcript；`UserPromptSubmit` 只拿掉請求數、沒有請求數時不改；安裝程式註冊四個 hook、重複執行只註冊一次、保留其他設定和檔案權限，並複製 `owner_requests.py`。

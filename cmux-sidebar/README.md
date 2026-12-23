@@ -66,7 +66,7 @@ cmux 的 hook 看不到別台機器上的 session。`run-cmux-up` 替它開的�
 - `unknown`：agent-deck 之後新增、這裡還不認得的狀態。
 - 標題後面沒有狀態（顯示 Remote）：分頁是這個功能加入前開的，或還沒讀到第一次。
 
-回合結束時（`idle`、`waiting`、`subagent`、`shell`、`monitoring`），它也把 `background-status/owner_requests.py` 透過同一條 SSH 連線送到那台機器，從 agent-deck 列出的 `transcript_path` 數最後一則回覆的請求，在狀態後面加上 ` · owner <n>`。Owner 回覆後，transcript 一有新訊息就算 0，最多晚 10 秒。
+回合結束時（`idle`、`waiting`、`subagent`、`shell`、`monitoring`），它也把 `background-status/owner_requests.py` 透過同一條 SSH 連線送到那台機器，從 agent-deck 列出的 `transcript_path` 數最後一則回覆的請求，在狀態後面加上 ` · owner <n>`。Owner 回覆後，transcript 一有新訊息就算 0，最多晚 10 秒。transcript 的修改時間和大小沒變時，那台只回報這兩者，不再讀 transcript，沿用上次的數字。
 
 ## 等 Owner 處理的請求
 

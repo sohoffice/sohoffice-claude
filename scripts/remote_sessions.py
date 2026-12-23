@@ -208,18 +208,24 @@ def this_tab():
     return None
 
 
-def owner_requests(dest, path):
-    """The requests the session's last reply leaves for the Owner, counted on dest from its transcript; 0 when the
-    Owner has written since, or when it cannot be read."""
+def owner_requests(dest, path, last=None):
+    """(stamp, count): the requests the session's last reply leaves for the Owner, counted on dest from its
+    transcript, 0 when the Owner has written since; (None, 0) when it cannot be read. last is the (stamp, count) of
+    the previous read of path: while the transcript's stamp is unchanged, dest does not read it again."""
+    known = [last[0]] if last and last[0] else []
     try:
         script = OWNER_REQUESTS.read_text()
         out = subprocess.run(["ssh", *read_options(control_options()), "-o", "ControlMaster=no", dest,
-                              login_shell(shlex.join(["python3", "-", path]))],
+                              login_shell(shlex.join(["python3", "-", path, *known]))],
                              input=script, capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
-        return 0
-    text = out.stdout.strip()
-    return int(text) if out.returncode == 0 and text.isdigit() else 0
+        return None, 0
+    words = out.stdout.split()
+    if out.returncode != 0 or not words:
+        return None, 0
+    if len(words) == 1 and words == known:
+        return last
+    return (words[0], int(words[1])) if len(words) == 2 and words[1].isdigit() else (None, 0)
 
 
 def show_status(state, owner=0):
@@ -241,9 +247,13 @@ def show_status(state, owner=0):
 
 def report_status(dest, session_id, stop):
     """Show the session's status on this tab every 10 seconds, every 60 while it is offline, until stop is set."""
+    last = {}  # transcript path -> (stamp, count) of its last read
     while not stop.is_set():
         state, path = deck_read(dest, session_id)
-        owner = owner_requests(dest, path) if state in TURN_OVER and path else 0
+        owner = 0
+        if state in TURN_OVER and path:
+            last = {path: owner_requests(dest, path, last.get(path))}
+            owner = last[path][1]
         if stop.is_set():
             break
         show_status(state, owner)

@@ -242,6 +242,7 @@ class OwnerRequestsTest(unittest.TestCase):
     def test_english_heading_and_bold_heading(self):
         self.assertEqual(owner_requests.count("## Actions required from you\n\n1. **Merge**\n"), 1)
         self.assertEqual(owner_requests.count("**需要你做的事：**\n1. a\n2. b\n3. c\n"), 3)
+        self.assertEqual(owner_requests.count("### 需要你處理的事項\n1. a\n"), 1)
 
     def test_no_heading_or_no_items_is_zero(self):
         self.assertEqual(owner_requests.count("1. one\n2. two\n"), 0)
@@ -280,7 +281,17 @@ class OwnerRequestsTest(unittest.TestCase):
             source = (HERE / "owner_requests.py").read_text()
             out = subprocess.run([sys.executable, "-", str(path)], input=source, capture_output=True, text=True,
                                  cwd=d, check=True).stdout
-            self.assertEqual(out, "2\n")
+            stamp, n = out.split()
+            self.assertEqual(n, "2")
+            again = subprocess.run([sys.executable, "-", str(path), stamp], input=source, capture_output=True,
+                                   text=True, cwd=d, check=True).stdout
+            self.assertEqual(again, f"{stamp}\n", "an unchanged transcript is not read again")
+            with open(path, "a") as f:
+                f.write(json.dumps({"type": "user", "message": {"content": "ok"}}) + "\n")
+            changed = subprocess.run([sys.executable, "-", str(path), stamp], input=source, capture_output=True,
+                                     text=True, cwd=d, check=True).stdout.split()
+            self.assertNotEqual(changed[0], stamp)
+            self.assertEqual(changed[1], "0")
             self.assertEqual(owner_requests.from_transcript(Path(d) / "missing.jsonl"), 0)
 
 

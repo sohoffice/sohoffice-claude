@@ -87,15 +87,28 @@ expect "no transcript path" None "$(path_read '[{"id":"abc-123","status":"waitin
 # requests <transcript lines>: the Owner's requests counted on the machine from that transcript.
 requests() {
   printf '%s\n' "$@" > "$tmp/t.jsonl"
-  run "from remote_sessions import owner_requests; print(owner_requests('agent@modern-caffeine', '$tmp/t.jsonl'))"
+  run "from remote_sessions import owner_requests; print(owner_requests('agent@modern-caffeine', '$tmp/t.jsonl')[1])"
 }
 reply='{"type":"assistant","message":{"content":[{"type":"text","text":"Done.\n\n### 需要你做的事\n\n1. **Pick:**\n   a. x\n   b. y\n2. **Approve**\n"}]}}'
 expect "requests of the last reply" 2 "$(requests "$reply")"
 expect "none once the Owner wrote" 0 "$(requests "$reply" '{"type":"user","message":{"content":"1. a"}}')"
+# cached <transcript lines>: a second read with the first's stamp and a made-up count, then one after the transcript
+# grew: the made-up count is kept while the transcript is unchanged.
+cached() {
+  printf '%s\n' "$@" > "$tmp/t.jsonl"
+  run "
+from remote_sessions import owner_requests
+d, p = 'agent@modern-caffeine', '$tmp/t.jsonl'
+stamp, n = owner_requests(d, p)
+print(n, owner_requests(d, p, (stamp, 7))[1], end=' ')
+open(p, 'a').write('{\"type\":\"user\",\"message\":{\"content\":\"ok\"}}\\n')
+print(owner_requests(d, p, (stamp, 7))[1])"
+}
+expect "an unchanged transcript keeps the last count" "2 7 0" "$(cached "$reply")"
 expect "none for a missing transcript" 0 \
-  "$(run "from remote_sessions import owner_requests; print(owner_requests('agent@modern-caffeine', '$tmp/none.jsonl'))")"
+  "$(run "from remote_sessions import owner_requests; print(owner_requests('agent@modern-caffeine', '$tmp/none.jsonl')[1])")"
 expect "none for an unreachable machine" 0 \
-  "$(UNREACHABLE=1 run "from remote_sessions import owner_requests; print(owner_requests('agent@modern-caffeine', '$tmp/t.jsonl'))")"
+  "$(UNREACHABLE=1 run "from remote_sessions import owner_requests; print(owner_requests('agent@modern-caffeine', '$tmp/t.jsonl')[1])")"
 
 # folder <home>: where the shared connections' sockets go for that home, or None when a socket would not fit.
 folder() {
