@@ -22,10 +22,11 @@ GRACE = 600  # seconds after a block in which the next prompt goes through
 TAIL = 4 << 20  # bytes read from the end of the transcript to find the last reply
 STATE = os.path.join(os.path.expanduser("~"), ".local", "state", "sohoffice-claude", "idle-guard")
 
-# Prompts Claude Code sends on its own, as they start: task notifications and scheduled tasks are tags, the others
-# are its fixed wording for another session's or the coordinator's message and for a usage limit reset.
+# Prompts sent without the Owner typing them, as they start: task notifications and scheduled tasks are tags, the
+# next three are Claude Code's fixed wording for another session's or the coordinator's message and for a usage limit
+# reset, and the last is this repository's session-watchdog, which types its notice into the session.
 MACHINE = ("<", "[SYSTEM NOTIFICATION", "Another Claude session sent a message", "The coordinator sent a message",
-           "Your claude.ai usage limit has reset")
+           "Your claude.ai usage limit has reset", "[session-watchdog]")
 
 # Base input price in USD per million tokens, from https://platform.claude.com/docs/en/about-claude/pricing
 # (2026-12-23). A cache write costs 2x base for the 1-hour cache and 1.25x for the 5-minute one. Longest prefix wins.
@@ -37,21 +38,43 @@ BASE = {
 HAIKU_LONG = ("claude-haiku-5-5", 100_000, 0.50)  # prompts over 100,000 tokens cost more
 
 
-def last_reply(path):
-    """The last assistant row of the main conversation in the transcript, or None."""
+def context(row):
+    """The conversation's size in tokens when the model wrote this reply."""
+    usage = row.get("message", {}).get("usage") or {}
+    return sum(usage.get(k, 0) or 0 for k in ("input_tokens", "cache_creation_input_tokens",
+                                              "cache_read_input_tokens"))
+
+
+def last_activity(path):
+    """(timestamp, reply, tokens) for the main conversation's last reply or compaction, or None.
+
+    `reply` is the last reply the model wrote, which gives the model and the cache kind ({} when the transcript's tail
+    holds none); `tokens` is the conversation's size since then, None when unknown. Claude Code's own assistant rows,
+    such as an API error or "No response requested.", have the model "<synthetic>" and are not replies. A compaction
+    writes no reply, so its boundary row gives the time and the size after it."""
     with open(path, "rb") as f:
         f.seek(0, os.SEEK_END)
         f.seek(max(0, f.tell() - TAIL))
         lines = f.read().splitlines()
+    boundary = None
     for line in reversed(lines):
         try:
             row = json.loads(line)
         except ValueError:
             continue
-        if isinstance(row, dict) and row.get("type") == "assistant" and not row.get("isSidechain") \
-                and row.get("timestamp"):
-            return row
-    return None
+        if not isinstance(row, dict) or row.get("isSidechain") or not row.get("timestamp"):
+            continue
+        if row.get("type") == "system" and row.get("subtype") == "compact_boundary":
+            boundary = boundary or row
+        elif row.get("type") == "assistant" and row.get("message", {}).get("model") != "<synthetic>":
+            if boundary is None:
+                return row["timestamp"], row, context(row)
+            break
+    else:
+        row = {}
+        if boundary is None:
+            return None
+    return boundary["timestamp"], row, (boundary.get("compactMetadata") or {}).get("postTokens")
 
 
 def cost(model, usage, tokens):
@@ -68,10 +91,8 @@ def cost(model, usage, tokens):
     return tokens * base * (1.25 if five_minute else 2) / 1_000_000
 
 
-def message(idle, row):
+def message(idle, row, tokens):
     usage = row.get("message", {}).get("usage") or {}
-    tokens = sum(usage.get(k, 0) or 0 for k in ("input_tokens", "cache_creation_input_tokens",
-                                                 "cache_read_input_tokens"))
     hours, minutes = divmod(int(idle) // 60, 60)
     text = f"這段對話已閒置 {hours} 小時 {minutes} 分，提示快取已過期。"
     if tokens:
@@ -101,16 +122,17 @@ def main():
         os.unlink(state)
         if now - blocked < GRACE:
             return
-    row = last_reply(path)
-    if row is None:
+    last = last_activity(path)
+    if last is None:
         return
-    idle = now - datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00")).timestamp()
+    when, row, tokens = last
+    idle = now - datetime.fromisoformat(when.replace("Z", "+00:00")).timestamp()
     if idle < IDLE:
         return
     os.makedirs(STATE, exist_ok=True)
     with open(state, "w") as f:
         f.write(f"{now}\n")
-    print(json.dumps({"decision": "block", "reason": message(idle, row)}, ensure_ascii=False))
+    print(json.dumps({"decision": "block", "reason": message(idle, row, tokens)}, ensure_ascii=False))
 
 
 if __name__ == "__main__":

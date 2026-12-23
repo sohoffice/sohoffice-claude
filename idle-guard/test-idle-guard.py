@@ -33,6 +33,19 @@ def reply(ago, model="claude-opus-5-5", sidechain=False, ttl="1h", read=150_000,
             "message": {"model": model, "usage": usage, "content": [{"type": "text", "text": "ok"}]}}
 
 
+def synthetic(ago):
+    """An assistant row Claude Code writes itself, as for an API error or "No response requested."."""
+    usage = {"input_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}
+    return {"type": "assistant", "isSidechain": False, "timestamp": stamp(ago),
+            "message": {"model": "<synthetic>", "usage": usage, "content": [{"type": "text", "text": "API Error"}]}}
+
+
+def compacted(ago, post=26_966):
+    meta = {"trigger": "manual", "preTokens": 160_002, **({"postTokens": post} if post else {})}
+    return {"type": "system", "subtype": "compact_boundary", "isSidechain": False, "timestamp": stamp(ago),
+            "compactMetadata": meta}
+
+
 class Home:
     """A throwaway HOME holding one conversation's transcript."""
 
@@ -105,7 +118,8 @@ class HookTest(unittest.TestCase):
                        "Another Claude session sent a message while you were working:",
                        "The coordinator sent a message while you were working:",
                        "[SYSTEM NOTIFICATION - NOT USER INPUT] This is an automated event",
-                       "Your claude.ai usage limit has reset. Continue.", '<wake reason="mention">'):
+                       "Your claude.ai usage limit has reset. Continue.", '<wake reason="mention">',
+                       "[session-watchdog] Your subagent has been silent for 20 minutes"):
             self.assertIsNone(self.blocked(home.run(prompt)), prompt)
         self.assertFalse(home.state.exists())
 
@@ -131,6 +145,27 @@ class HookTest(unittest.TestCase):
     def test_the_last_reply_counts(self):
         home = self.home([reply(3 * HOUR), reply(60)])
         self.assertIsNone(self.blocked(home.run()))
+
+    def test_claude_code_s_own_assistant_rows_are_not_replies(self):
+        home = self.home([reply(90 * 60), synthetic(30 * 60)])
+        reason = self.blocked(home.run())["reason"]
+        self.assertIn("已閒置 1 小時 30 分", reason)
+        self.assertIn("約 160,002 詞元", reason)
+
+    def test_a_compaction_counts_as_activity_with_its_new_size(self):
+        home = self.home([reply(3 * HOUR), compacted(60)])
+        self.assertIsNone(self.blocked(home.run()))  # just compacted: the next prompt goes through
+        home = self.home([reply(3 * HOUR), compacted(2 * HOUR), synthetic(HOUR)])
+        reason = self.blocked(home.run())["reason"]
+        self.assertIn("已閒置 2 小時 0 分", reason)
+        self.assertIn("約 26,966 詞元", reason)
+        self.assertIn("US$0.22", reason)  # 26,966 tokens x $4 x 2, with the model of the reply before
+        home = self.home([reply(3 * HOUR), compacted(2 * HOUR, post=None)])
+        reason = self.blocked(home.run())["reason"]
+        self.assertNotIn("詞元", reason)
+        self.assertNotIn("US$", reason)
+        home = self.home([reply(3 * HOUR), compacted(2 * HOUR), reply(30)])
+        self.assertIsNone(self.blocked(home.run()))  # a reply after the compaction counts as before
 
     def test_a_five_minute_cache_and_an_unknown_model_are_priced_as_they_are(self):
         home = self.home([reply(2 * HOUR, ttl="5m", read=0, write=100_000)])
