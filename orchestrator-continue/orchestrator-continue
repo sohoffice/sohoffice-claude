@@ -505,7 +505,8 @@ def clear(pid, backend, before):
     The conversation is watched while the backend runs: agent-deck can take minutes to see a /clear that took (#97), so
     once the conversation changes its check is stopped. A /clear agent-deck submitted but did not see take may still
     have taken, so look briefly after it ends; after a refused one, never. Its result is read before the conversation,
-    so a conversation someone else cleared while agent-deck refused counts as not ours.
+    and again once the conversation has changed, so a conversation someone else cleared while agent-deck refused
+    counts as not ours. One cleared by hand while a /clear that will be refused is still running cannot be told apart.
     """
     proc = backend.clear()
     deadline = None
@@ -524,19 +525,31 @@ def clear(pid, backend, before):
             break
         cleared = claude_state(pid).get("sessionId")
         if cleared and cleared != before:
+            if deadline is None and proc.poll() is not None:
+                continue  # it has just ended: read its result first
             if deadline is None:
                 log(f"the conversation changed while {backend.name} was still checking the /clear; check stopped")
-                proc.terminate()
-                proc.communicate()
+                stop(proc)
             return cleared
         if deadline is not None and time.time() > deadline:
             log("gave up: the conversation did not change after /clear; nothing sent")
             break
         time.sleep(min(POLL, 1))
     if proc.poll() is None:
-        proc.terminate()
-        proc.communicate()
+        stop(proc)
     return None
+
+
+def stop(proc):
+    """Stop a backend command whose result is no longer needed, without waiting on pipes a child of it may hold."""
+    proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+    proc.stdout.close()
+    proc.stderr.close()
 
 
 def send(pid, backend, cleared, project, message):

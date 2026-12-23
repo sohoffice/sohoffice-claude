@@ -222,6 +222,35 @@ class Units(unittest.TestCase):
         self.assertEqual(lines, ["gave up: the conversation changed again; nothing sent; the conversation was cleared,"
                                  " and the next piece of work is in next.md"])
 
+    def test_clear_reads_a_result_that_came_in_with_the_new_conversation(self):
+        class Proc:  # refuses the /clear just after the first poll, as the human clears by hand
+            args, returncode, polls = [], None, 0
+            def poll(self):
+                self.polls += 1
+                if self.polls > 1:
+                    self.returncode = 1
+                return self.returncode
+            def communicate(self):
+                return '{"ok": false, "code": "composer_draft"}', ""
+        backend = self.m.AgentDeck("deck-1")
+        backend.clear = Proc
+        self.m.alive = lambda pid: True
+        self.m.claude_state = lambda pid: {"sessionId": "cleared-by-hand"}
+        lines = []
+        self.m.log = lines.append
+        self.assertIsNone(self.m.clear(1, backend, "before"))
+        self.assertIn("gave up: /clear was not sent", lines[-1])
+
+    def test_stop_kills_a_command_that_ignores_terminate(self):
+        proc = subprocess.Popen([sys.executable, "-c", "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN);"
+                                 " print('ready', flush=True); time.sleep(60)"],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        proc.stdout.readline()
+        began = time.time()
+        self.m.stop(proc)
+        self.assertLess(time.time() - began, 15)
+        self.assertIsNotNone(proc.returncode)
+
     def test_acted_since(self):
         with tempfile.NamedTemporaryFile("wb", delete=False) as f:
             f.write(b'{"type":"system","subtype":"away_summary"}\n{"type":"user"}\n{"type":"assi')
