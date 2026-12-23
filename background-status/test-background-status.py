@@ -81,6 +81,9 @@ class Transcript:
     def agent(self, at, task):
         self.tool(at, "Agent", {"agentId": task, "isAsync": True, "status": "async_launched"})
 
+    def resumed(self, at, task):
+        self.tool(at, "SendMessage", {"success": True, "message": f"Resuming agent {task}", "resumedAgentId": task})
+
     def monitor(self, at, task, timeout_ms=300000, persistent=False):
         self.tool(at, "Monitor", {"taskId": task, "timeoutMs": timeout_ms, "persistent": persistent},
                   f"Monitor started (task {task}, expires in 5m unless the source ends first)")
@@ -164,6 +167,34 @@ class WorkTest(unittest.TestCase):
     def test_background_agent_has_no_time_limit(self):
         self.t.agent(self.now - 3000, "a1")
         self.assertEqual(self.work(), ("subagent", None))
+
+    def test_agent_resumed_after_it_ended_counts_until_it_ends_again(self):
+        self.t.agent(self.now - 600, "a1")
+        self.t.ended(self.now - 400, "a1")
+        self.t.resumed(self.now - 300, "a1")
+        self.assertEqual(self.work(), ("subagent", None))
+        self.t.ended(self.now - 100, "a1")
+        self.assertEqual(self.work(), (None, None))
+
+    def test_end_written_after_a_resume_but_dated_before_it_does_not_end_it(self):
+        self.t.agent(self.now - 600, "a1")
+        self.t.ended(self.now - 400, "a1", how="queue")
+        self.t.resumed(self.now - 300, "a1")
+        self.t.ended(self.now - 400, "a1", how="attachment")
+        self.assertEqual(self.work(), ("subagent", None))
+
+    def test_end_dated_just_before_the_start_still_ends_work_that_was_not_resumed(self):
+        self.t.agent(self.now - 60, "a1")
+        self.t.shell(self.now - 60, "b1")
+        self.t.ended(self.now - 61, "a1", how="queue")
+        self.t.ended(self.now - 61, "b1", how="queue")
+        self.assertEqual(self.work(), (None, None))
+
+    def test_agent_resumed_before_the_process_started_does_not_count(self):
+        self.t.agent(self.start - 600, "a1")
+        self.t.ended(self.start - 400, "a1")
+        self.t.resumed(self.start - 300, "a1")
+        self.assertEqual(self.work(), (None, None))
 
     def test_workflow_is_a_subagent(self):
         self.t.workflow(self.now - 60, "w1")
