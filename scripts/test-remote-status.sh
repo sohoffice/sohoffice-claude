@@ -44,6 +44,8 @@ status() {
 expect "running session" running "$(status '[{"id":"abc-123","status":"running"},{"id":"other","status":"idle"}]')"
 expect "session at a question or permission prompt" waiting \
   "$(status '[{"id":"abc-123","status":"waiting","substate":"interactive-menu"}]')"
+expect "session stopped by a usage limit" waiting \
+  "$(status '[{"id":"abc-123","status":"waiting","substate":"usage-limit"}]')"
 expect "finished turn at an empty prompt" idle \
   "$(status '[{"id":"abc-123","status":"waiting","substate":"idle-at-empty-prompt"}]')"
 expect "waiting with no substate" idle "$(status '[{"id":"abc-123","status":"waiting"}]')"

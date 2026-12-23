@@ -44,7 +44,7 @@ just install-cmux-sidebar
 cmux 的 hook 看不到別台機器上的 session。`run-cmux-up` 替它開的分頁裡，`scripts/remote_sessions.py` 會把 agent-deck 的狀態接在分頁標題後面（`… @modern-caffeine · idle`），側邊欄再從標題讀出來，顯示時拿掉這一段。做法見根目錄 README 的〈[別台機器上的角色](../README.md#別台機器上的角色)〉。
 
 - `stopped`、`error`：agent-deck 回報的狀態。
-- `waiting`：agent-deck 回報 `waiting` 而且 substate 是 `interactive-menu`，也就是開著問題或權限提示。agent-deck 其他的 `waiting`（做完一輪、停在空提示列）顯示成 Idle。
+- `waiting`：agent-deck 回報 `waiting`，而且 substate 是要有人處理的：`interactive-menu`（開著問題或權限提示）、`usage-limit`、`model-limit`、`account-blocked`（用量上限、model 不能用、帳號被擋）。agent-deck 其他的 `waiting`（做完一輪、停在空提示列）顯示成 Idle。
 - `not running`：agent-deck 沒列出這個 session。
 - `offline`：連不上那台機器，例如沒連 VPN。
 - `unknown`：agent-deck 之後新增、這裡還不認得的狀態。
