@@ -180,7 +180,7 @@ run-cmux-up --restart   # 參數不對的本機分頁也關掉重開，接回原
 
 ### 常駐服務
 
-`just install-md-preview`、`just install-md-preview-tunnel`、`just install-session-watchdog`、`just install-skills-sync` 都用 `scripts/service.sh` 安裝服務：每個服務只描述一次（label、執行檔與參數、常駐或間隔、log），再依系統產生設定。
+`just install-md-preview`、`just install-md-preview-tunnel`（只在 macOS）、`just install-session-watchdog`、`just install-skills-sync` 都用 `scripts/service.sh` 安裝服務：每個服務只描述一次（label、執行檔與參數、常駐或間隔、log），再依系統產生設定。
 
 | | macOS | Linux |
 |---|---|---|
