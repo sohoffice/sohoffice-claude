@@ -132,6 +132,22 @@ expect "the conversation recorded after a /clear" 1 "$(recorded harness $cleared
 expect "recorded under the group's name" 1 "$(recorded "duck-king harness" $cleared "$one")"
 expect "a record whose transcript is gone" 2 "$(recorded harness 99999999-2222-3333-4444-555555555555)"
 expect "a record of another session" 2 "$(recorded orchestrator $cleared "$one")"
+# newest <older name> <newer name>: with both names recorded, the newer record wins: the one under <newer name>
+# is on the conversation holding $one, the other on one with no requests.
+newest() {
+  rm -f "$records"/*
+  printf '%s\n' "$reply" > "$tmp/t.jsonl"
+  printf '%s\n' "$one" > "$tmp/$cleared.jsonl"
+  printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"Done."}]}}' > "$tmp/$quiet.jsonl"
+  printf '%s\n' "$quiet" > "$records/$1"
+  printf '%s\n' "$cleared" > "$records/$2"
+  touch -t 202601010000 "$records/$1"
+  run "from remote_sessions import owner_requests
+print(owner_requests('agent@modern-caffeine', '$tmp/t.jsonl', None, ['harness', 'duck-king harness'])[1])"
+}
+quiet=22222222-2222-3333-4444-555555555555
+expect "the newer of two records, under the group's name" 1 "$(newest harness "duck-king harness")"
+expect "the newer of two records, under the title" 1 "$(newest "duck-king harness" harness)"
 rm -f "$records"/*
 expect "none for a missing transcript" 0 \
   "$(run "from remote_sessions import owner_requests; print(owner_requests('agent@modern-caffeine', '$tmp/none.jsonl')[1])")"
