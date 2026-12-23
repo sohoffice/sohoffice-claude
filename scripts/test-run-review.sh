@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Checks how skills/pr-review/run-review.sh picks a reviewer when Codex's sandbox does or does not start, and that the
 # reviewer runs in a copy of the committed files, kept from reading the checkout and the denied paths (#62), with
-# stub codex, claude and agy commands; no real reviewer runs. Usage: scripts/test-run-review.sh
+# cmux's hooks off (#81), with stub codex, claude and agy commands; no real reviewer runs.
+# Usage: scripts/test-run-review.sh
 set -euo pipefail
 
 script=$(cd "$(dirname "$0")/.." && pwd)/skills/pr-review/run-review.sh
@@ -29,6 +30,7 @@ if [ "$1" = sandbox ]; then
   exit 0
 fi
 printf '%s\n' "$@" > "$STUB_LOG/codex.args"; pwd -P > "$STUB_LOG/codex.cwd"; ls -A > "$STUB_LOG/codex.ls"
+env | grep -E "^CMUX_(CLAUDE|CODEX|ANTIGRAVITY)_HOOKS_DISABLED=" | sort > "$STUB_LOG/codex.env"
 while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done
 echo "bwrap: setting up uid map: Permission denied"
 echo APPROVED > "$out"
@@ -36,10 +38,14 @@ EOF
 cat > "$tmp/bin/claude" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$@" > "$STUB_LOG/claude.args"; pwd -P > "$STUB_LOG/claude.cwd"
+env | grep -E "^CMUX_(CLAUDE|CODEX|ANTIGRAVITY)_HOOKS_DISABLED=" | sort > "$STUB_LOG/claude.env"
 echo APPROVED
 EOF
 printf '#!/bin/sh\necho APPROVED\n' > "$tmp/bin/agy"
 chmod +x "$tmp/bin/codex" "$tmp/bin/claude" "$tmp/bin/agy"
+
+# The switches must come from run-review.sh, not from the caller: a reviewer that runs this test inherits them.
+unset CMUX_CLAUDE_HOOKS_DISABLED CMUX_CODEX_HOOKS_DISABLED CMUX_ANTIGRAVITY_HOOKS_DISABLED
 
 failed=0
 ok() { echo "ok: $1"; }
@@ -62,6 +68,9 @@ if [ "$(cat "$tmp/scratch/codex.cwd")" != "$repo" ]; then ok "Codex runs outside
 if grep -qx tracked.txt "$tmp/scratch/codex.ls" && ! grep -qx ignored "$tmp/scratch/codex.ls"; then
   ok "Codex's copy has the tracked file and not the ignored one"; else
   fail "Codex's copy: $(tr '\n' ' ' < "$tmp/scratch/codex.ls")"; fi
+hooks_off=$'CMUX_ANTIGRAVITY_HOOKS_DISABLED=1\nCMUX_CLAUDE_HOOKS_DISABLED=1\nCMUX_CODEX_HOOKS_DISABLED=1'
+if [ "$(cat "$tmp/scratch/codex.env")" = "$hooks_off" ]; then ok "Codex runs with cmux's hooks off"; else
+  fail "Codex's cmux hook switches: $(tr '\n' ' ' < "$tmp/scratch/codex.env")"; fi
 if grep -qx -- --ignore-user-config "$args"; then ok "Codex leaves out the user's config"; else
   fail "no --ignore-user-config"; fi
 if grep -qx 'default_permissions="review"' "$args"; then ok "Codex runs with the review profile"; else
@@ -77,6 +86,8 @@ if [ -z "$(ls -d "$tmp"/scratch/pr-review.* 2> /dev/null)" ]; then ok "the copy 
 SANDBOX=broken check "sandbox cannot start; Claude runs the round" "reviewer: claude m high"
 if [ "$(cat "$tmp/scratch/claude.cwd")" != "$repo" ]; then ok "Claude runs outside the checkout"; else
   fail "Claude ran in the checkout"; fi
+if [ "$(cat "$tmp/scratch/claude.env")" = "$hooks_off" ]; then ok "Claude runs with cmux's hooks off"; else
+  fail "Claude's cmux hook switches: $(tr '\n' ' ' < "$tmp/scratch/claude.env")"; fi
 for rule in "Read(/$repo)" "Read(/$repo/**)" "Read(/$HOME/.ssh/**)" "Read(/$tmp/extra-a/**)"; do
   if grep -qxF "$rule" "$tmp/scratch/claude.args"; then ok "Claude denies $rule"; else
     fail "Claude does not deny $rule"; fi
