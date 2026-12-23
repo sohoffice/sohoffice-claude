@@ -27,9 +27,17 @@ host=${dest#*@}
 label=local.md-preview-tunnel.$host
 log=$HOME/.claude/md-preview/tunnel-$host.log
 
+# Another host's tunnel on this port, even one that is offline or stopped now, would take it over again later.
+plist=$HOME/Library/LaunchAgents/$label.plist
+for other in "$HOME"/Library/LaunchAgents/local.md-preview-tunnel.*.plist; do
+  if [ "$other" != "$plist" ] && grep -qsF "127.0.0.1:$port:127.0.0.1:8721" "$other"; then
+    echo "127.0.0.1:$port is set for another tunnel, in $other" >&2
+    echo "pick another port, or remove that tunnel: launchctl bootout gui/$(id -u)/$(basename "$other" .plist); rm '$other'" >&2
+    exit 1
+  fi
+done
 # A port that something else listens on would answer the check below for the wrong machine. Our own service for this
 # host on this port is fine: installing replaces it.
-plist=$HOME/Library/LaunchAgents/$label.plist
 if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null && ! grep -qsF "127.0.0.1:$port:127.0.0.1:8721" "$plist"; then
   echo "127.0.0.1:$port is already in use, by: $(lsof -nP -iTCP:"$port" -sTCP:LISTEN -Fc 2>/dev/null | sed -n 's/^c//p' | head -1)" >&2
   echo "pick another port, or stop what holds it" >&2

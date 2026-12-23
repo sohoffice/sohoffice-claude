@@ -44,7 +44,7 @@ just install-md-preview-tunnel agent@modern-caffeine 18721
 ```
 
 - 安裝常駐服務 `local.md-preview-tunnel.<host>`，執行 `ssh -N -L 127.0.0.1:<本機埠>:127.0.0.1:8721 <帳號>@<host>`：登入時啟動，結束了會自動重啟。macOS 上是 launchd agent（`~/Library/LaunchAgents/local.md-preview-tunnel.<host>.plist`），一樣由 `scripts/service.sh` 產生。只支援 macOS：Linux 上的 systemd 在離線時連續失敗幾次後就不再重啟，所以腳本在 Linux 上直接報錯。
-- 要再加一台機器，用另一個本機埠再執行一次；同一台機器再執行一次，就換成新的設定。本機埠已經有別的程式在聽時（例如另一台機器的 tunnel），腳本報錯結束，不裝服務。
+- 要再加一台機器，用另一個本機埠再執行一次；同一台機器再執行一次，就換成新的設定。本機埠已經設給另一台機器的 tunnel（即使它現在離線或停用），或有別的程式在聽時，腳本報錯結束，不裝服務。
 - 轉發只綁在 Mac 的 `127.0.0.1`，md-preview 不會開放給網路上的其他機器。
 - `ServerAliveInterval=15`、`ServerAliveCountMax=3`：休眠或換網路後斷掉的連線，45 秒內會結束，服務再開新的連線。
 - 沒有網路或沒連 VPN 時，ssh 連不上就結束，服務約每 10 秒重試一次（launchd 的重啟間隔），本機埠這段時間沒人在聽，網址會打不開。網路恢復後，下一次重試就會連上，不用手動做什麼。每次失敗會在 log 記一行，log 不會自動輪替，一整天離線約多 8,600 行。

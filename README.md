@@ -186,10 +186,10 @@ run-cmux-up --restart   # 參數不對的本機分頁也關掉重開，接回原
 |---|---|---|
 | 設定檔 | `~/Library/LaunchAgents/<label>.plist`，以 `plutil -lint` 檢查 | `~/.config/systemd/user/<label>.service`；週期性的工作另有 `<label>.timer` |
 | 載入 | `launchctl bootout` 再 `bootstrap` | `systemctl --user daemon-reload`、`enable`、`restart` |
-| 常駐（md-preview、md-preview-tunnel） | `KeepAlive` | `Restart=always` |
+| 常駐（md-preview；md-preview-tunnel 只在 macOS） | `KeepAlive` | `Restart=always` |
 | 每 10 分鐘（session-watchdog） | `StartInterval` 600 | timer 的 `OnUnitActiveSec=600s`，載入時先跑一次 |
 
-- label 兩邊相同：`local.md-preview`、`local.md-preview-tunnel.<host>`、`local.session-watchdog`。查看 Linux 上的狀態：`systemctl --user status local.md-preview`、`systemctl --user list-timers local.session-watchdog.timer`。
+- label 兩邊相同：`local.md-preview`、`local.session-watchdog`。只在 macOS 的 tunnel 是 `local.md-preview-tunnel.<host>`。查看 Linux 上的狀態：`systemctl --user status local.md-preview`、`systemctl --user list-timers local.session-watchdog.timer`。
 - Linux 上服務要在登出後繼續跑，該帳號要開 linger（`loginctl enable-linger`）。這是主機設定的工作（agent-host 由 sohoffice/sohoffice-lab#101 設好），安裝腳本只檢查，沒開就警告，不會自己用 sudo。
 - 停用：macOS `launchctl bootout gui/$(id -u)/<label>`；Linux `systemctl --user disable --now <label>.service`（或 `.timer`），再刪掉 unit 檔。
 
