@@ -52,8 +52,10 @@ def background_work(lines, since, now):
         ended[task] = max(ended.get(task, at), at) if at is not None else float("inf")
 
     tools = {}  # tool_use id -> name, for the tools a result's fields do not tell apart, and TaskStop
-    started = {}  # task id -> (kind, until, at): until is when it stops counting, or None; at is when it started
-    ended = {}  # task id -> when it last ended: a resumed agent starts again after it
+    # task id -> (kind, until, woken): until is when it stops counting, or None; woken is when SendMessage woke the
+    # agent again, so that only a later end ends it, or None for a start, which any end ends
+    started = {}
+    ended = {}  # task id -> when it last ended
 
     for line in lines:
         if not any(m in line for m in MARKERS):
@@ -92,20 +94,20 @@ def background_work(lines, since, now):
                 task = next((result[k] for k in ("taskId", "task_id", "runId", "backgroundTaskId") if result.get(k)),
                             None)
                 if task:
-                    started[task] = ("subagent", None, at)
+                    started[task] = ("subagent", None, None)
             elif tool == "Monitor" and result.get("taskId"):
                 timeout = result.get("timeoutMs")
                 until = None if result.get("persistent") or not timeout else at + timeout / 1000
-                started[result["taskId"]] = ("monitoring", until, at)
+                started[result["taskId"]] = ("monitoring", until, None)
             elif result.get("backgroundTaskId"):
-                started[result["backgroundTaskId"]] = ("shell", at + SHELL_HOLD, at)
+                started[result["backgroundTaskId"]] = ("shell", at + SHELL_HOLD, None)
             elif result.get("status") == "async_launched" and result.get("agentId"):
-                started[result["agentId"]] = ("subagent", None, at)
+                started[result["agentId"]] = ("subagent", None, None)
             elif result.get("resumedAgentId"):  # SendMessage woke a background agent that had finished
                 started[result["resumedAgentId"]] = ("subagent", None, at)
     going = {}
-    for task, (kind, until, at) in started.items():
-        if (task in ended and ended[task] >= at) or (until is not None and until <= now):
+    for task, (kind, until, woken) in started.items():
+        if (task in ended and (woken is None or ended[task] >= woken)) or (until is not None and until <= now):
             continue
         going.setdefault(kind, []).append(until)
     kind = next((k for k in KINDS if k in going), None)

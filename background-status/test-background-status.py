@@ -183,6 +183,13 @@ class WorkTest(unittest.TestCase):
         self.t.ended(self.now - 400, "a1", how="attachment")
         self.assertEqual(self.work(), ("subagent", None))
 
+    def test_end_dated_just_before_the_start_still_ends_work_that_was_not_resumed(self):
+        self.t.agent(self.now - 60, "a1")
+        self.t.shell(self.now - 60, "b1")
+        self.t.ended(self.now - 61, "a1", how="queue")
+        self.t.ended(self.now - 61, "b1", how="queue")
+        self.assertEqual(self.work(), (None, None))
+
     def test_agent_resumed_before_the_process_started_does_not_count(self):
         self.t.agent(self.start - 600, "a1")
         self.t.ended(self.start - 400, "a1")
