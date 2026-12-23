@@ -505,13 +505,16 @@ function agentRow(w, a) {
           .font(12).weight("semibold").lineLimit(1).truncation("tail")
           .color(() => (isSelected(w()) ? "primary" : "secondary")),
         Spacer({ minLength: 0 }),
-        // The requests waiting for the Owner (#90).
+        // The requests waiting for the Owner (#90), always in full: the name, a truncating text at priority 1,
+        // gives up its width first (#94).
         Text(() => (a()?.owner > 0 ? String(a().owner) : ""))
           .font("caption2").bold().color("white")
           .paddingHorizontal(() => (a()?.owner > 0 ? 5 : 0))
           .paddingVertical(() => (a()?.owner > 0 ? 1 : 0))
           .background(() => (a()?.owner > 0 ? OWNER_BADGE : null))
-          .cornerRadius(7),
+          .cornerRadius(7)
+          .fixedSize()
+          .layoutPriority(2),
       ]),
       HStack({ spacing: 0 }, [
         Text(() => agentStatus(a()).label)

@@ -29,7 +29,7 @@ just install-cmux-sidebar
 - **哪些分頁算 session：** 有 cmux agent 紀錄（Claude Code、Codex 等，cmux 的 hook 回報的）的終端機分頁，以及 `run-cmux-up` 替別台機器上的角色開的分頁（標題 `<project> <role> @<machine>`）。同一個分頁有好幾筆紀錄時只取最新的一筆；已結束的不列。
 - **群組：** 群組標題就是它的錨點工作區（建立群組時選的第一個），所以那個工作區的 session 列在群組標題底下；群組收合時不列。
 - **名稱：** 分頁的標題，也就是 session 的名稱，例如 `sohoffice-lab harness`；標題後面的狀態（`· shell`、`· idle` 等）和請求數（`· owner 2`）不列在名稱裡。
-- **請求數：** 名稱右邊的琥珀色數字 badge，見〈[等 Owner 處理的請求](#等-owner-處理的請求)〉。
+- **請求數：** 名稱右邊的琥珀色數字 badge，永遠完整顯示，名稱太長時由名稱截斷讓出空間；見〈[等 Owner 處理的請求](#等-owner-處理的請求)〉。
 - **狀態：**
 
   | 狀態 | 顏色 | 來源 |
