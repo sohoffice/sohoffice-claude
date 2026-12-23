@@ -46,6 +46,10 @@ install-orchestrator-continue:
 install-role-context:
     @role-context/install.sh
 
+# Copy compact-language to ~/.claude/compact-language and register it as a PreCompact and a SessionStart (compact) hook, so compaction summaries and the replies after them keep the language setting's language
+install-compact-language:
+    @compact-language/install.sh
+
 # Copy skills-sync to ~/.claude/skills-sync and (re)load local.skills-sync, which deploys the global skills from this clone's latest main every 10 minutes
 install-skills-sync:
     @skills-sync/install.sh
