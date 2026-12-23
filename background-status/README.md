@@ -45,7 +45,7 @@ just install-background-status
 
 只算這個 claude 程序啟動之後開的工作（cmux 紀錄的 `pidStartSeconds`）；之前的程序開的工作已經跟著它結束了。
 
-判斷規則在 `background_work.py`，本機的 hook 和別台機器共用：別台機器上的 session 由 `scripts/remote_sessions.py` 把 `remote_status.py` 連同 `background_work.py`、`owner_requests.py` 透過 SSH 送到那台，讀同一份 transcript；程序的啟動時間是 agent-deck 的 tmux session 裡那個程序的（`tmux display -p '#{pane_pid}'`、`ps -o lstart=`），見 [cmux 側邊欄 README](../cmux-sidebar/README.md#別台機器上的-session)。
+判斷規則在 `background_work.py`，本機的 hook 和別台機器共用：別台機器上的 session 由 `scripts/remote_sessions.py` 把 `remote_status.py` 連同 `background_work.py`、`owner_requests.py` 透過 SSH 送到那台，讀同一份 transcript；程序的啟動時間取 agent-deck 的 tmux session（以完整名稱比對，`=<名稱>:`）裡，離 pane 的程序最近的 claude 程序（pane 的程序本身也算，所以包在外面的 shell 不算，它跑的 `claude -p` 也不算），用 `ps` 的 `lstart`；找不到時改用 agent-deck 的結果，見 [cmux 側邊欄 README](../cmux-sidebar/README.md#別台機器上的-session)。
 
 | 狀態 | transcript 裡的開始 | 什麼時候不再算 |
 |---|---|---|

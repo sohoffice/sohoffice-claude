@@ -5,7 +5,7 @@ the requests its last reply leaves for the Owner (owner_requests.py) and the bac
 
 scripts/remote_sessions.py sends this file, after owner_requests.py and background_work.py, to the machine and runs
 it there as `python3 - <transcript path> <tmux session> [<stamp>]`, the tmux session being the one agent-deck runs
-the session's claude in. It prints the stamp, then the count, the kind of work ("-" for none, "?" when it cannot
+the session's claude in ("-" when agent-deck names none). It prints the stamp, then the count, the kind of work ("-" for none, "?" when it cannot
 tell: the transcript or the claude process is not found) and when to read again because a timed work stops counting
 (an epoch, or "-"). The stamp changes with the transcript (its mtime and size) and with the claude process (its
 start), so when it is the one given, nothing changed and only the stamp is printed; a timed work's end is the
@@ -24,19 +24,47 @@ import owner_requests  # noqa: E402
 from background_work import background_work  # noqa: E402
 
 
+def is_claude(command):
+    return bool(command) and os.path.basename(command.split()[0]) == "claude"
+
+
 def started(tmux_session):
-    """When the process in the tmux session's pane started (an epoch, to the second), or None when it is not
-    found. ps gives the start itself, which does not move between reads, as an elapsed time would by a second."""
-    try:
-        pid = subprocess.run(["tmux", "display", "-p", "-t", tmux_session, "#{pane_pid}"], capture_output=True,
-                             text=True, timeout=10).stdout.strip()
-        if not pid.isdigit():
-            return None
-        out = subprocess.run(["ps", "-o", "lstart=", "-p", pid], capture_output=True, text=True, timeout=10,
-                             env={**os.environ, "LC_ALL": "C"})
-        return int(time.mktime(time.strptime(" ".join(out.stdout.split()), "%a %b %d %H:%M:%S %Y")))
-    except (OSError, subprocess.TimeoutExpired, ValueError):
+    """When the claude process in the tmux session's pane started (an epoch, to the second), or None when the session
+    or a claude in it is not found.
+
+    The session is matched by its exact name ("=<name>:"): tmux takes a bare name that matches none as a prefix or a
+    pattern, and "-" as the last session used, either of which may be another session's. The claude is the nearest
+    to the pane's process, the process itself included, so a shell wrapping it is skipped, and a claude it runs, such
+    as a reviewer's `claude -p`, is not taken for it; two at the same depth are None. ps gives each start itself,
+    which does not move between reads, as an elapsed time would by a second.
+    """
+    if tmux_session == "-":
         return None
+    try:
+        pane = subprocess.run(["tmux", "display", "-p", "-t", f"={tmux_session}:", "#{pane_pid}"],
+                              capture_output=True, text=True, timeout=10).stdout.strip()
+        out = subprocess.run(["ps", "-A", "-ww", "-o", "pid=,ppid=,lstart=,command="], capture_output=True,
+                             text=True, timeout=10, env={**os.environ, "LC_ALL": "C"}).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    procs = {}  # pid: (ppid, start, command)
+    for line in out.splitlines():
+        fields = line.split(None, 7)
+        if len(fields) >= 7 and fields[0].isdigit() and fields[1].isdigit():
+            procs[int(fields[0])] = (int(fields[1]), " ".join(fields[2:7]), fields[7] if len(fields) == 8 else "")
+    level, seen = [int(pane)] if pane.isdigit() and int(pane) in procs else [], set()
+    while level:
+        found = [pid for pid in level if is_claude(procs[pid][2])]
+        if found:
+            if len(found) > 1:
+                return None
+            try:
+                return int(time.mktime(time.strptime(procs[found[0]][1], "%a %b %d %H:%M:%S %Y")))
+            except ValueError:
+                return None
+        seen.update(level)
+        level = [pid for pid, (ppid, _, _) in procs.items() if ppid in level and pid not in seen]
+    return None
 
 
 def main(path, tmux_session, known=None):
