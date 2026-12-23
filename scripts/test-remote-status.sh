@@ -83,6 +83,13 @@ path_read() {
 expect "transcript path" /home/agent/t.jsonl \
   "$(path_read '[{"id":"abc-123","status":"waiting","transcript_path":"/home/agent/t.jsonl"}]')"
 expect "no transcript path" None "$(path_read '[{"id":"abc-123","status":"waiting"}]')"
+# The names the session may run under on its machine: its title, alone and after its group.
+expect "session names" "['harness', 'duck-king harness']" \
+  "$(DECK='[{"id":"abc-123","status":"waiting","title":"harness","group":"duck-king"}]' \
+     run 'from remote_sessions import deck_read; print(deck_read("agent@modern-caffeine", "abc-123")[2])')"
+expect "no names without a title" "[]" \
+  "$(DECK='[{"id":"abc-123","status":"waiting","group":"duck-king"}]' \
+     run 'from remote_sessions import deck_read; print(deck_read("agent@modern-caffeine", "abc-123")[2])')"
 
 # requests <transcript lines>: the Owner's requests counted on the machine from that transcript.
 requests() {
@@ -105,6 +112,43 @@ open(p, 'a').write('{\"type\":\"user\",\"message\":{\"content\":\"ok\"}}\\n')
 print(owner_requests(d, p, (stamp, 7))[1])"
 }
 expect "an unchanged transcript keeps the last count" "2 7 0" "$(cached "$reply")"
+# recorded <name> <conversation> <transcript lines>: the requests counted for a session named harness or
+# "duck-king harness", whose agent-deck transcript is t.jsonl holding $reply, after role-context recorded under
+# <name> that it is on <conversation>, whose transcript holds the lines (#93). A conversation with no lines has none.
+records="$tmp/home/.local/state/sohoffice-claude/conversations/$(basename "$tmp")"
+mkdir -p "$records"
+recorded() {
+  local name=$1 conversation=$2; shift 2
+  rm -f "$records"/*
+  printf '%s\n' "$reply" > "$tmp/t.jsonl"
+  [ $# -gt 0 ] && printf '%s\n' "$@" > "$tmp/$conversation.jsonl"
+  printf '%s\n' "$conversation" > "$records/$name"
+  run "from remote_sessions import owner_requests
+print(owner_requests('agent@modern-caffeine', '$tmp/t.jsonl', None, ['harness', 'duck-king harness'])[1])"
+}
+cleared=11111111-2222-3333-4444-555555555555
+one='{"type":"assistant","message":{"content":[{"type":"text","text":"### 需要你做的事\n\n1. **Approve**\n"}]}}'
+expect "the conversation recorded after a /clear" 1 "$(recorded harness $cleared "$one")"
+expect "recorded under the group's name" 1 "$(recorded "duck-king harness" $cleared "$one")"
+expect "a record whose transcript is gone" 2 "$(recorded harness 99999999-2222-3333-4444-555555555555)"
+expect "a record of another session" 2 "$(recorded orchestrator $cleared "$one")"
+# newest <older name> <newer name>: with both names recorded, the newer record wins: the one under <newer name>
+# is on the conversation holding $one, the other on one with no requests.
+newest() {
+  rm -f "$records"/*
+  printf '%s\n' "$reply" > "$tmp/t.jsonl"
+  printf '%s\n' "$one" > "$tmp/$cleared.jsonl"
+  printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"Done."}]}}' > "$tmp/$quiet.jsonl"
+  printf '%s\n' "$quiet" > "$records/$1"
+  printf '%s\n' "$cleared" > "$records/$2"
+  touch -t 202601010000 "$records/$1"
+  run "from remote_sessions import owner_requests
+print(owner_requests('agent@modern-caffeine', '$tmp/t.jsonl', None, ['harness', 'duck-king harness'])[1])"
+}
+quiet=22222222-2222-3333-4444-555555555555
+expect "the newer of two records, under the group's name" 1 "$(newest harness "duck-king harness")"
+expect "the newer of two records, under the title" 1 "$(newest "duck-king harness" harness)"
+rm -f "$records"/*
 expect "none for a missing transcript" 0 \
   "$(run "from remote_sessions import owner_requests; print(owner_requests('agent@modern-caffeine', '$tmp/none.jsonl')[1])")"
 expect "none for an unreachable machine" 0 \

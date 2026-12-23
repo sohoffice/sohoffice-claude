@@ -6,6 +6,8 @@ background-status imports it for a local session. scripts/remote_sessions.py sen
 and runs it there as `python3 - <transcript path> [<stamp>]`, which prints the transcript's stamp (its mtime and
 size) and the count for the session's last reply, 0 when the Owner has written since; when the stamp is the one
 given, the transcript is unchanged and only the stamp is printed. It needs nothing but Python 3 there.
+It sends this file after its CURRENT_TRANSCRIPT prelude, which runs first and rewrites sys.argv: the transcript
+path is then that of the conversation role-context recorded for the session (#93), and the arguments are as above.
 """
 import json
 import os
