@@ -13,10 +13,10 @@ checking the key again, when Enter is pressed.
 While it runs, it also shows the session's agent-deck status at the end of its own tab's title, as
 "<title> · <status>", for the agents-tree sidebar: cmux's hooks cannot see a session on another machine. While the
 session's turn is over, it follows that with the requests its last reply leaves for the Owner, " · owner <n>"
-(#90), counted on the machine by background-status/owner_requests.py over the same connection, from the
-transcript of the conversation the role-context hook recorded last for the session: agent-deck's own record misses
-a /clear (#77, #93). It reads
-the status every 10 seconds over a shared SSH connection, every 60 while the machine cannot be reached. With
+(#90), and shows the background work it left going (#92) as the local tab's hook does, both read on the machine
+by background-status/remote_status.py over the same connection, from the transcript of the conversation the
+role-context hook recorded last for the session: agent-deck's own record misses a /clear (#77, #93). It reads the
+status every 10 seconds over a shared SSH connection, every 60 while the machine cannot be reached. With
 cmux's default socket setting (cmuxOnly), only a program started in a cmux terminal may rename a tab, which is
 why the tab's own program does it rather than a background service.
 """
@@ -27,6 +27,7 @@ import shlex
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 from sessions_manifest import record_file
@@ -90,22 +91,25 @@ def attach_command(session_id):
 # The statuses a tab title can end with: agent-deck's own, "not running" when agent-deck does not list the
 # session, "offline" when the machine cannot be reached or read, and "unknown" for a status agent-deck adds later.
 # A turn that has ended while work it started in the background goes on is shown by that work instead: "subagent",
-# "shell" or "monitoring" (#83).
+# "shell" or "monitoring" (#83), read from the transcript as for a local session (#92), else from agent-deck.
 STATES = ("running", "waiting", "idle", "stopped", "error", "not running", "offline", "unknown",
           "subagent", "shell", "monitoring")
 # agent-deck substates that keep a "waiting" session waiting for someone; any other "waiting" is shown as "idle".
 STALLED = ("interactive-menu", "usage-limit", "model-limit", "account-blocked")
-# agent-deck's background_work kinds, as the states above.
+# agent-deck's background_work kinds, as the states above: used only when the transcript cannot be read, since
+# agent-deck misses some (#92).
 BACKGROUND = {"agent": "subagent", "workflow": "subagent", "bash": "shell", "monitor": "monitoring",
               "watcher": "monitoring"}
 STATUS_SUFFIX = re.compile(r" · (?:" + "|".join(STATES) + r")$")
 OWNER_SUFFIX = re.compile(r" · owner \d+$")
 # The states of a session whose turn is over, so its last reply may be waiting for the Owner.
 TURN_OVER = ("idle", "waiting", "subagent", "shell", "monitoring")
-OWNER_REQUESTS = Path(__file__).resolve().parent.parent / "background-status" / "owner_requests.py"
-# Sent before owner_requests.py, run as `python3 - <record name>... -- <transcript> [<stamp>]`: it puts in the
+BACKGROUND_STATUS = Path(__file__).resolve().parent.parent / "background-status"
+# The modules remote_status.py imports, sent ahead of it.
+REMOTE_MODULES = ("owner_requests", "background_work")
+# Sent first, run as `python3 - <record name>... -- <transcript> <tmux session> [<stamp>]`: it puts in the
 # transcript's place that of the conversation role-context recorded last under one of the names in the
-# transcript's project, as sessions_manifest.recorded_conversation picks it, so owner_requests.py reads that one.
+# transcript's project, as sessions_manifest.recorded_conversation picks it, so remote_status.py reads that one.
 CURRENT_TRANSCRIPT = '''
 import os as _os, re as _re, sys as _sys
 def _current(path, names):
@@ -163,11 +167,12 @@ def deck_status(dest, session_id):
 
 
 def deck_read(dest, session_id):
-    """(status, transcript path, names) of the session on dest: the status as deck_status gives it, the path
-    agent-deck lists for its transcript on that machine, or None, and the names the session may run under there,
-    its title alone and after its group, as run-deck-up names it."""
+    """(status, transcript path, names, tmux session) of the session on dest: the status as deck_status gives it,
+    the path agent-deck lists for its transcript on that machine, or None, the names the session may run under
+    there, its title alone and after its group, as run-deck-up names it, and the tmux session agent-deck runs it
+    in, or None."""
     if key_problem(dest):
-        return "offline", None, []
+        return "offline", None, [], None
     control = control_options()
     options = read_options(control)
     quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
@@ -181,19 +186,20 @@ def deck_read(dest, session_id):
         out = subprocess.run(["ssh", *options, "-o", "ControlMaster=no", dest, login_shell("agent-deck list --json")],
                              capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
-        return "offline", None, []
+        return "offline", None, [], None
     if out.returncode != 0:
-        return "offline", None, []
+        return "offline", None, [], None
     try:
         sessions = [s for s in json.loads(out.stdout) if isinstance(s, dict)]
     except ValueError:
-        return "offline", None, []
+        return "offline", None, [], None
     session = next((s for s in sessions if s.get("id") == session_id and not s.get("archived")), None)
     if session is None:
-        return "not running", None, []
-    path, title, group = (session.get(k) for k in ("transcript_path", "title", "group"))
+        return "not running", None, [], None
+    path, title, group, tmux = (session.get(k) for k in ("transcript_path", "title", "group", "tmux_session"))
     names = [n for n in (title, f"{group} {title}" if group and title else None) if isinstance(n, str) and n]
-    return session_status(session), (path if isinstance(path, str) and path else None), names
+    tmux = tmux if isinstance(tmux, str) and SESSION_ID.match(tmux) else None
+    return session_status(session), (path if isinstance(path, str) and path else None), names, tmux
 
 
 def session_status(session):
@@ -236,27 +242,46 @@ def this_tab():
     return None
 
 
-def owner_requests(dest, path, last=None, names=()):
-    """(stamp, count): the requests the session's last reply leaves for the Owner, counted on dest from its
-    transcript, 0 when the Owner has written since; (None, 0) when it cannot be read. The transcript is that of the
-    conversation role-context recorded last for one of the session's names in path's project, else path. last is
-    the (stamp, count) of the previous read: while the transcript's stamp is unchanged, dest does not read it
-    again."""
-    known = [last[0]] if last and last[0] else []
+def remote_script():
+    """The program remote_read runs on the machine: the CURRENT_TRANSCRIPT prelude, the modules remote_status.py
+    imports, then remote_status.py."""
+    load = ["import sys as _sys, types as _types"]
+    for name in REMOTE_MODULES:
+        source = (BACKGROUND_STATUS / f"{name}.py").read_text()
+        load.append(f"_module = _types.ModuleType({name!r}); _sys.modules[{name!r}] = _module; "
+                    f"exec(compile({source!r}, {name + '.py'!r}, 'exec'), _module.__dict__)")
+    return CURRENT_TRANSCRIPT + "\n".join(load) + "\n" + (BACKGROUND_STATUS / "remote_status.py").read_text()
+
+
+def remote_read(dest, path, last=None, names=(), tmux=None):
+    """(stamp, requests, work, until) of the session on dest, read there by remote_status.py from its transcript:
+    the requests its last reply leaves for the Owner, 0 when the Owner has written since; the kind of background
+    work it left going, "" for none, or None when that cannot be told, as when the transcript or the claude process
+    in the tmux session is not found; and when a timed work stops counting (an epoch), or None. (None, 0, None,
+    None) when the machine cannot be read. The transcript is that of the conversation role-context recorded last
+    for one of the session's names in path's project, else path. last is the result of the previous read: while
+    its stamp is unchanged and no timed work has stopped counting, dest does not read the transcript again."""
+    known = [last[0]] if last and last[0] and (last[3] is None or last[3] > time.time()) else []
     records = [record_file(Path(path).parent, name).name for name in names]
     try:
-        script = CURRENT_TRANSCRIPT + OWNER_REQUESTS.read_text()
         out = subprocess.run(["ssh", *read_options(control_options()), "-o", "ControlMaster=no", dest,
-                              login_shell(shlex.join(["python3", "-", *records, "--", path, *known]))],
-                             input=script, capture_output=True, text=True, timeout=30)
+                              login_shell(shlex.join(["python3", "-", *records, "--", path, tmux or "-", *known]))],
+                             input=remote_script(), capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
-        return None, 0
+        return None, 0, None, None
     words = out.stdout.split()
     if out.returncode != 0 or not words:
-        return None, 0
+        return None, 0, None, None
     if len(words) == 1 and words == known:
         return last
-    return (words[0], int(words[1])) if len(words) == 2 and words[1].isdigit() else (None, 0)
+    if len(words) != 4 or not words[1].isdigit():
+        return None, 0, None, None
+    work = {"-": "", "?": None}.get(words[2], words[2])
+    try:
+        until = None if words[3] == "-" else float(words[3])
+    except ValueError:
+        return None, 0, None, None
+    return words[0], int(words[1]), (work if work in ("", None, *BACKGROUND.values()) else None), until
 
 
 def show_status(state, owner=0):
@@ -276,15 +301,25 @@ def show_status(state, owner=0):
             pass
 
 
+def read_state(dest, session_id, last):
+    """(state, requests, last): the state the session's tab shows, one of STATES, the requests its last reply leaves
+    for the Owner while its turn is over, and last, remote_read's result for its transcript, given the one before."""
+    state, path, names, tmux = deck_read(dest, session_id)
+    owner = 0
+    if state in TURN_OVER and path:
+        last = {path: remote_read(dest, path, last.get(path), names, tmux)}
+        _, owner, work, _ = last[path]
+        # The transcript tells the background work, as on a local tab; a session waiting for someone stays so.
+        if work is not None and state != "waiting":
+            state = work or "idle"
+    return state, owner, last
+
+
 def report_status(dest, session_id, stop):
     """Show the session's status on this tab every 10 seconds, every 60 while it is offline, until stop is set."""
-    last = {}  # transcript path -> (stamp, count) of its last read
+    last = {}  # transcript path -> remote_read's result for it
     while not stop.is_set():
-        state, path, names = deck_read(dest, session_id)
-        owner = 0
-        if state in TURN_OVER and path:
-            last = {path: owner_requests(dest, path, last.get(path), names)}
-            owner = last[path][1]
+        state, owner, last = read_state(dest, session_id, last)
         if stop.is_set():
             break
         show_status(state, owner)

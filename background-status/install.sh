@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Install background-status: copy it and owner_requests.py to ~/.claude/background-status/ and register it in
-# ~/.claude/settings.json as a Stop, a SessionStart, a SessionEnd and a UserPromptSubmit hook, keeping everything
-# else in that file.
+# Install background-status: copy it, owner_requests.py and background_work.py to ~/.claude/background-status/
+# and register it in ~/.claude/settings.json as a Stop, a SessionStart, a SessionEnd and a UserPromptSubmit hook,
+# keeping everything else in that file.
 # Safe to run again; run it after every change. macOS only: it changes cmux tab titles, and cmux runs on macOS.
 set -euo pipefail
 
@@ -13,6 +13,7 @@ settings=$HOME/.claude/settings.json
 
 mkdir -p "$dest"
 install -m 644 "$here/owner_requests.py" "$dest/owner_requests.py"
+install -m 644 "$here/background_work.py" "$dest/background_work.py"
 install -m 755 "$here/background-status" "$dest/background-status"
 
 # Check that it runs before registering it: a subagent's input must print nothing and change nothing.
