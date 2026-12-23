@@ -9,7 +9,7 @@
 
 ## 用途
 
-讓一台機器的全域 skills 和全域 `CLAUDE.md` 自動跟上 sohoffice-claude 最新的 `main`，不用有人在那台機器上執行 `just deploy-skills`。
+讓一台機器的全域 skills 和全域規則（`~/.claude/CLAUDE.md` 等，見[根目錄 README](../README.md#部署全域-skills)）自動跟上 sohoffice-claude 最新的 `main`，不用有人在那台機器上執行 `just deploy-skills`。
 
 起因：antoninus 的 harness 搬到 agent-host（sohoffice/sohoffice-lab#116），而 orchestrator 等 session 還在 Mac 上。`just deploy-skills` 只部署到執行它的那台機器，所以 harness 合併的全域 skill 改動，沒有人會部署到 Mac（Owner 2026-12-05 決定，#50）。
 
@@ -29,7 +29,7 @@ just install-skills-sync
 
 1. 主 clone 不在 `main`，或有還沒 commit 的追蹤檔案改動：記一行「skipped」就結束，不動 clone。
 2. `git fetch origin main`，落後的話 fast-forward 到 `origin/main`。本機的 `main` 有 `origin/main` 沒有的 commit（超前或分岔）時不部署，記下原因、結束，所以只會部署已經在遠端 `main` 上的內容。
-3. HEAD 不是上次成功部署的 commit 時，執行 `scripts/skills.sh deploy`，跟 `just deploy-skills` 一樣：`~/.claude/skills` 或 `~/.claude/CLAUDE.md` 在上次部署後被 repo 以外的方式改過時會停下來，不會用 `force`。成功才記下這個 commit（`~/.claude/skills-sync/deployed-commit`），所以停下來的部署，下次執行會再試，直到有人處理那些改動。
+3. HEAD 不是上次成功部署的 commit 時，執行 `scripts/skills.sh deploy`，跟 `just deploy-skills` 一樣：`~/.claude/skills` 或部署出去的全域規則在上次部署後被 repo 以外的方式改過時會停下來，不會用 `force`。成功才記下這個 commit（`~/.claude/skills-sync/deployed-commit`），所以停下來的部署，下次執行會再試，直到有人處理那些改動。
 
 執行中的 session 不會自己重讀 skill；harness 廣播時要說明，另一台機器上的部署會在 10 分鐘內完成（harness skill 的〈Message content〉）。
 
@@ -47,6 +47,6 @@ skills-sync/test-skills-sync.sh
 
 ## 限制
 
-- 只部署全域 skills 和 `CLAUDE.md`；其他項目（md-preview、session-watchdog、`gh-tickets` 等）的安裝仍要手動執行。`gh-tickets` 和 `run-deck-up` 是連到主 clone 的 symlink，主 clone 更新後就跟著更新。
+- 只部署全域 skills 和全域規則；其他項目（md-preview、session-watchdog、`gh-tickets` 等）的安裝仍要手動執行。`gh-tickets` 和 `run-deck-up` 是連到主 clone 的 symlink，主 clone 更新後就跟著更新。
 - 部署停下來時只寫紀錄，不另外通知；`just check-skills` 和每天的檢查（根目錄 README 的〈每天檢查〉）會看到同樣的差異。
 - fetch 用主 clone 自己的 git 設定和憑證；在 macOS 上，launchd 以登入使用者的身分執行，可以用鑰匙圈裡的憑證。

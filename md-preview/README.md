@@ -10,7 +10,7 @@
 
 ## 用途
 
-本機的唯讀檔案瀏覽器，所有專案的 Claude session 共用。左邊是檔案樹，右邊顯示檔案：Markdown 跟 GitHub 一樣排版，包括 Mermaid 圖，右側有可點的大綱。session 要給 Owner 看檔案時，給它在 md-preview 上的網址，不只是路徑；全域 `CLAUDE.md`（repo 的 [`global/user-CLAUDE.md`](../global/user-CLAUDE.md)，部署到 `~/.claude/CLAUDE.md`）的〈Showing Markdown to the user〉一節這樣規定。
+本機的唯讀檔案瀏覽器，所有專案的 Claude session 共用。左邊是檔案樹，右邊顯示檔案：Markdown 跟 GitHub 一樣排版，包括 Mermaid 圖，右側有可點的大綱。session 要給 Owner 看檔案時，給它在 md-preview 上的網址，不只是路徑；全域 `CLAUDE.md`（repo 的 [`global/AGENTS.md`](../global/AGENTS.md)，部署到 `~/.claude/CLAUDE.md`）的〈Showing Markdown to the user〉一節這樣規定。
 
 ## 安裝
 

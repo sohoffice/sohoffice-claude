@@ -1,0 +1,57 @@
+# sohoffice-claude
+
+- [What this repository is](#what-this-repository-is)
+- [Layout](#layout)
+- [Making a change](#making-a-change)
+- [Review settings](#review-settings)
+- [Tests](#tests)
+
+## What this repository is
+
+Tools every project shares for working with coding agents: the global skills and global rules, hooks, scripts and
+the services they install. `README.md` is the overview for people; each component has its own README with its use,
+installation and tests. `just --list` lists the deploy and install commands.
+
+## Layout
+
+- `skills/<skill>/`: a global skill, deployed to `~/.claude/skills/<skill>/` by `just deploy-skills`.
+- `global/AGENTS.md`: the global rules, deployed by the same command to `~/.claude/CLAUDE.md` (Claude Code),
+  `~/.codex/AGENTS.md` (Codex) and `~/.gemini/config/AGENTS.md` (Antigravity).
+- `scripts/`: the deploy script, the session launchers and the service installer that the components share.
+- One top-level folder for each other component, such as `md-preview/` or `background-status/`, as `README.md`'s
+  〈目錄結構〉 lists them.
+
+## Making a change
+
+- Every change goes through a PR linked to an issue of this repository, as the `commit-pr` skill says.
+- Edit the global skills and rules here, never their deployed copies: a deploy stops on a copy changed outside this
+  repository. After the merge, deploy from the main clone, `~/workspaces/sohoffice-claude`.
+- A component that a `just install-...` command installs runs from its installed copy: install it again from the main
+  clone after the merge.
+- The same scripts run on macOS and on Linux (the agent host); what differs is kept in the few places `README.md`'s
+  〈在 macOS 和 Linux 上使用〉 names.
+- Code, comments, skills, `AGENTS.md` files and the commits on a branch are in English. READMEs, issues, PRs (whose
+  title becomes the squash commit's title on `main`) and messages to people are in Traditional Chinese.
+
+## Review settings
+
+For the `pr-review` skill, this repository uses the defaults: no reviewer App (the reviewer approves with a PR
+comment), no PR channel, the human's approval for every PR, and the default reviewer effort.
+
+## Tests
+
+Run the tests of what you changed; none needs network access or touches the installed copies.
+
+| Component | Command |
+| :--- | :--- |
+| Skill and rules deploy | `scripts/test-skills.sh` |
+| skills-sync | `skills-sync/test-skills-sync.sh` |
+| pr-review's `run-review.sh`, Codex hook | `scripts/test-run-review.sh`, `python3 scripts/test-codex-hook.py` |
+| run-deck-up, run-cmux-up | `python3 scripts/test-deck-up.py`, `python3 scripts/test-cmux-up.py` |
+| Sessions on another machine | `scripts/test-remote-sessions.sh`, `scripts/test-remote-status.sh` |
+| outbox-pull | `scripts/test-outbox-pull.sh` |
+| background-status | `python3 -B background-status/test-background-status.py` |
+| compact-language | `python3 -B compact-language/test-compact-language.py` |
+| role-context | `python3 role-context/test-role-context.py` |
+| gh-tickets | `python3 gh-tickets/test-gh-tickets.py`, `python3 gh-tickets/test-gh-tickets-watch.py` |
+| orchestrator-continue | `python3 orchestrator-continue/test-orchestrator-continue.py` |
