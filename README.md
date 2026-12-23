@@ -38,7 +38,8 @@
 | [gh-tickets](gh-tickets/README.md) | 腳本 | 列出 GitHub project board 上符合條件的 issue，可依 issue type、label、board 的 Status 和 issue 狀態篩選，輸出 JSON；`gh-tickets-watch` 在背景等到有符合的 issue 才結束，讓 session 自己找到排隊中的工作、沒有工作時不花用量，兩者以 `just install-gh-tickets` 安裝 |
 | [role-context](role-context/README.md) | Claude Code hook | SessionStart hook：每次啟動、resume、compact 時，把啟動工具交給 session 的角色提示再送進對話，因為 resume 不會套用新的 `--append-system-prompt`；沒有角色的角色 session 會收到警告。以 `just install-role-context` 安裝 |
 | [compact-language](compact-language/README.md) | Claude Code hook | PreCompact 和壓縮後的 SessionStart hook：壓縮時讓摘要用 `language` 設定的語言寫，壓縮後再提醒一次，讓 session 壓縮後不改用英文回覆；子代理不受影響。以 `just install-compact-language` 安裝 |
-| [cmux 側邊欄](cmux-sidebar/README.md) | cmux 自訂側邊欄 | 依群組列出 cmux 工作區，每個工作區底下列出它的 agent session 和狀態（Running、Idle 等），別台機器上的 session 也有；點 session 就切到它的分頁。以 `just install-cmux-sidebar` 安裝 |
+| [background-status](background-status/README.md) | Claude Code hook | Stop、SessionStart、SessionEnd hook：本機 cmux 分頁裡的 session 回合結束、背景的 subagent、shell 或 Monitor 還在跑時，把狀態接在分頁標題後面，給 cmux 側邊欄顯示；只裝在 Mac，以 `just install-background-status` 安裝 |
+| [cmux 側邊欄](cmux-sidebar/README.md) | cmux 自訂側邊欄 | 依群組列出 cmux 工作區，每個工作區底下列出它的 agent session 和狀態（Running、Idle 等），本機和別台機器上回合結束、背景工作還在跑的 session 顯示 Waiting for subagent、Waiting for shell 或 Monitoring；點 session 就切到它的分頁。以 `just install-cmux-sidebar` 安裝 |
 | [orchestrator-continue](orchestrator-continue/README.md) | 腳本 | 協調者做完一件事後，等這一輪結束、給人一段緩衝時間插手，再自己清空對話並送出下一件事；cmux 和 agent-deck 都能用，以 `just install-orchestrator-continue` 安裝 |
 | [skills-sync](skills-sync/README.md) | 腳本 | 每 10 分鐘把主 clone 更新到最新的 `main`，有新的 commit 就部署全域 skills，讓 harness 不在的那台機器也跟得上；由 launchd（macOS）或 systemd timer（Linux）執行，以 `just install-skills-sync` 安裝 |
 
@@ -53,6 +54,7 @@ session-watchdog/   找出停住的 session 與 subagent 並通知該 session �
 gh-tickets/         依 type、label、Status 列出 project board 上 issue 的腳本，和在背景等待排隊工作的 gh-tickets-watch，以 just install-gh-tickets 安裝
 role-context/       每次 session 啟動都送回角色提示的 SessionStart hook，以 just install-role-context 安裝
 compact-language/   讓壓縮的摘要和之後的回覆維持設定語言的 hook，以 just install-compact-language 安裝
+background-status/  把本機 session 的背景工作接在 cmux 分頁標題後面的 hook，以 just install-background-status 安裝
 orchestrator-continue/ 協調者自己清空對話並接下一件事的腳本，以 just install-orchestrator-continue 安裝
 skills-sync/        定時把主 clone 更新到最新 main 並部署全域 skills 的腳本，以 just install-skills-sync 安裝
 cmux-sidebar/       cmux 的自訂側邊欄 agents-tree，以 just install-cmux-sidebar 安裝
@@ -202,7 +204,7 @@ iTerm2、cmux、`osascript`、`open`、Brilliant、Claude in Chrome、computer u
 
 使用者層級的 `~/.claude/settings.json`、全域 `CLAUDE.md`、status line 腳本不在這個 repo 裡。在新的帳號（例如 agent-host 的 `agent`）上要自己設定：
 
-- `just deploy-skills` 部署全域 skills；`just install-role-context` 註冊角色提示的 SessionStart hook；`just install-compact-language` 註冊讓壓縮摘要維持設定語言的 hook；`just install-run-deck-up` 連結 `run-deck-up`；`just install-md-preview`、`just install-session-watchdog` 安裝服務；harness 不在這台機器上時，`just install-skills-sync` 讓全域 skills 自動部署。
+- `just deploy-skills` 部署全域 skills；`just install-role-context` 註冊角色提示的 SessionStart hook；`just install-compact-language` 註冊讓壓縮摘要維持設定語言的 hook；`just install-background-status`（只在 Mac）註冊把背景工作接在 cmux 分頁標題後面的 hook；`just install-run-deck-up` 連結 `run-deck-up`；`just install-md-preview`、`just install-session-watchdog` 安裝服務；harness 不在這台機器上時，`just install-skills-sync` 讓全域 skills 自動部署。
 - `agent-deck` 的 hook 指向該帳號自己的 `agent-deck` 路徑（例如 `~/.local/bin/agent-deck`）。
 - iTerm2 的 hook 只在 macOS 設定，Linux 上不要加。
 - 機器標籤（見下一節）、Slack 秘密、reviewer App 設定目錄，由 Owner 放置。

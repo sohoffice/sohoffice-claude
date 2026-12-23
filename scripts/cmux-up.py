@@ -20,6 +20,7 @@ attaches to its agent-deck session. Remote sessions are never stopped or restart
 import argparse
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -32,6 +33,8 @@ from sessions_manifest import (STAND_UP, by_machine, latest_conversation, parse_
                                recorded_conversation, role_prompt, this_machine, title_of, transcripts)
 
 ENV = {**os.environ, "CMUX_QUIET": "1"}  # Silence the legacy-command notices.
+# The background work the background-status hook appends to a local session's tab title (#83).
+BACKGROUND_SUFFIX = re.compile(r" · (subagent|shell|monitoring)$")
 
 
 def cmux(*args, check=True):
@@ -47,6 +50,11 @@ def workspaces():
             surfaces = [s for pane in ws.get("panes") or [] for s in pane.get("surfaces") or []]
             found.append({"ref": ws["ref"], "title": ws.get("title") or "", "surfaces": surfaces})
     return found
+
+
+def tab_title(surface):
+    """The tab's title without the background work the background-status hook appends to it."""
+    return BACKGROUND_SUFFIX.sub("", surface.get("title") or "")
 
 
 def claude_running(surface):
@@ -142,7 +150,7 @@ def main():
     all_ws = workspaces()
     ws = next((w for w in all_ws if w["title"] == project), None)
     if not ws:
-        ws = next((w for w in all_ws if any(s.get("title") in tab_names for s in w["surfaces"])), None)
+        ws = next((w for w in all_ws if any(tab_title(s) in tab_names for s in w["surfaces"])), None)
         if ws:
             run("workspace", "rename", ws["ref"], "--title", project)
             if not opts.dry_run:
@@ -181,7 +189,7 @@ def main():
         """The tab of a role's local session: titled with its full name, or recorded by cmux on one of the role's
         conversations. A tab titled with the bare role alone may run anything, so it never counts."""
         names = {f"{project} {role}", role}
-        return next((t for t in tabs if t["surface"].get("title") == f"{project} {role}"
+        return next((t for t in tabs if tab_title(t["surface"]) == f"{project} {role}"
                      or t["conversation"] in names), None)
 
     for spec in specs:
@@ -256,8 +264,8 @@ def live_local_names(history):
         for s in w["surfaces"]:
             if s.get("type") != "terminal" or not claude_running(s):
                 continue
-            if s.get("title"):
-                names.setdefault(("title", s["title"]), s["ref"])
+            if tab_title(s):
+                names.setdefault(("title", tab_title(s)), s["ref"])
             sid, _ = restore_record(w["ref"], s)
             if sid in history:
                 names.setdefault(("conversation", title_of(history[sid])), s["ref"])

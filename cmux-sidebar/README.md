@@ -3,6 +3,7 @@
 - [用途](#用途)
 - [安裝](#安裝)
 - [顯示什麼](#顯示什麼)
+- [本機 session 的背景工作](#本機-session-的背景工作)
 - [別台機器上的 session](#別台機器上的-session)
 - [限制](#限制)
 
@@ -26,19 +27,26 @@ just install-cmux-sidebar
 
 - **哪些分頁算 session：** 有 cmux agent 紀錄（Claude Code、Codex 等，cmux 的 hook 回報的）的終端機分頁，以及 `run-cmux-up` 替別台機器上的角色開的分頁（標題 `<project> <role> @<machine>`）。同一個分頁有好幾筆紀錄時只取最新的一筆；已結束的不列。
 - **群組：** 群組標題就是它的錨點工作區（建立群組時選的第一個），所以那個工作區的 session 列在群組標題底下；群組收合時不列。
-- **名稱：** 分頁的標題，也就是 session 的名稱，例如 `sohoffice-lab harness`。
+- **名稱：** 分頁的標題，也就是 session 的名稱，例如 `sohoffice-lab harness`；標題後面的狀態（`· shell`、`· idle` 等）不列在名稱裡。
 - **狀態：**
 
   | 狀態 | 顏色 | 來源 |
   |---|---|---|
   | Running | 藍 | 本機 `working`；別台機器 `running` |
   | Idle | 綠 | `idle` |
-  | Waiting for subagent、Waiting for shell、Monitoring | 藍 | 別台機器 `subagent`、`shell`、`monitoring`，見下一節 |
+  | Waiting for subagent、Waiting for shell、Monitoring | 藍 | 本機 `idle` 而分頁標題帶 `· subagent`、`· shell`、`· monitoring`，見下一節；別台機器 `subagent`、`shell`、`monitoring` |
   | Needs input | 橘 | 本機 `needs_input`；別台機器 `waiting` |
   | Error | 紅 | 別台機器 `error` |
   | Stopped、Not running、Offline、Unknown、Remote | 灰 | 別台機器，見下一節 |
 
 - **點 session：** 切到它的分頁（`surface.focus`，帶上工作區），跨工作區也可以。點工作區標題則照範本的行為選取工作區。
+
+## 本機 session 的背景工作
+
+cmux 對本機 session 只回報 `working`、`idle`、`needs_input`：回合結束後，就算它在背景開的 subagent、shell 或 Monitor 還在跑，也只顯示 Idle。`background-status` hook（`just install-background-status`）在每個回合結束時讀 session 的 transcript，把還在跑的背景工作接在分頁標題後面（`sohoffice-claude harness · shell`）；側邊欄在 cmux 回報 `idle` 時從標題讀出它，顯示時拿掉這一段。三種狀態的意思和別台機器的相同（見下一節）；哪些工作算、什麼時候清掉，見 [`background-status/README.md`](../background-status/README.md)。
+
+- cmux 回報 `working` 或 `needs_input` 時，照 cmux 的顯示，不看標題。
+- 沒裝這個 hook 時，本機 session 照舊只有 Running、Idle、Needs input。
 
 ## 別台機器上的 session
 
@@ -59,5 +67,5 @@ cmux 的 hook 看不到別台機器上的 session。`run-cmux-up` 替它開的�
 ## 限制
 
 - 別台機器上的狀態最多晚 10 秒；`offline` 時最多晚 60 秒。
-- 狀態也會出現在上方分頁列的標題裡，因為自訂側邊欄能讀的每個分頁資料只有標題。
+- 狀態也會出現在上方分頁列的標題裡，因為自訂側邊欄能讀的每個分頁資料只有標題。本機 session 也一樣。
 - `cmux ssh` 開的遠端工作區應該能直接帶狀態，但 cmux 0.65.2 在 Linux x86_64 上下載 `cmux-tui` 時拿到 404，所以沒有採用（#52）。

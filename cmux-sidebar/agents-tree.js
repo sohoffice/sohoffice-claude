@@ -447,9 +447,15 @@ const agentStatus = (a) => AGENT_STATUS[a?.status] ?? { color: "#7f7f7f66", labe
 const REMOTE_TAB =
   /^(.*\s@[\w.-]+)(?: · (running|waiting|idle|stopped|error|not running|offline|unknown|subagent|shell|monitoring))?$/;
 
+// A local session's tab whose turn has ended while its background work goes
+// on: the background-status hook appends the kind to the tab's title (#83),
+// since cmux's record of the session says only Idle.
+const LOCAL_BACKGROUND = /^(.*) · (subagent|shell|monitoring)$/;
+
 // One row per terminal tab that hosts a session: a tab with a live agent
 // record (matched by panelId), or a remote tab. The tab title is the
-// session's name; the agent record, when there is one, gives the status.
+// session's name; the agent record, when there is one, gives the status,
+// and an idle one the background work on the title.
 function sessionsOf(w) {
   if (!w) return [];
   const byPanel = new Map();
@@ -462,10 +468,11 @@ function sessionsOf(w) {
     const a = byPanel.get(t.id);
     const remote = a ? null : REMOTE_TAB.exec(t.title ?? "");
     if (!a && !remote) continue;
+    const local = a ? LOCAL_BACKGROUND.exec(t.title ?? "") : null;
     rows.push({
       id: t.id,
-      name: (remote ? remote[1] : t.title) || a?.name || "agent",
-      status: a ? a.status : (remote[2] ?? "remote"),
+      name: (remote ? remote[1] : local ? local[1] : t.title) || a?.name || "agent",
+      status: a ? (a.status === "idle" && local ? local[2] : a.status) : (remote[2] ?? "remote"),
       surfaceId: t.surfaceId ?? a?.surfaceId,
     });
   }
