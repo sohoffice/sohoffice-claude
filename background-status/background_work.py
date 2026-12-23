@@ -15,16 +15,34 @@ from datetime import datetime
 
 KINDS = ("subagent", "shell", "monitoring")  # in order of precedence
 SHELL_HOLD = 180  # seconds a long-lived background shell counts as work
-# Commands of programs that run until stopped: a session that leaves one going is not waiting for it to end.
+# A shell's command splits into the commands it runs one after another: at a newline, ";", "&&", "||" and a lone
+# "&" (not "2>&1", "&>" or "|&"). The shell ends when the last of them ends, so only that one, the first program of
+# its pipeline, tells a long-lived shell.
+STEPS = re.compile(r"\n|;|&&|\|\||(?<![<>&|])&(?![>&])")
+# Words before the program that only start it: variable settings, launchers, a path, "python -m".
+PREFIX = re.compile(r"(?:\w+=\S*\s+|(?:exec|nohup|env|time|npx|bunx|uv\s+run|poetry\s+run|bundle\s+exec)\s+"
+                    r"|python[\d.]*\s+-m\s+)*(?:\S*/)?")
+# Programs that run until stopped: a session that leaves one going is not waiting for it to end.
 LONG_LIVED = re.compile(
-    r"\bgh-tickets-watch\b"
-    r"|\btail\s+(?:[^\s;&|]+\s+)*?-[a-zA-Z]*[fF]\b"
-    r"|\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|start|serve|watch|preview)\b"
-    r"|\b(?:next|nuxt|astro)\s+dev\b"
-    r"|\bvite(?:\s+(?:dev|serve|preview))?\s*(?:$|[;&|]|\s-)"
-    r"|\b(?:uvicorn|gunicorn|hypercorn)\b"
-    r"|\bflask\s+run\b|\bmanage\.py\s+runserver\b|-m\s+http\.server\b|\brails\s+s(?:erver)?\b"
-    r"|\bdocker[ -]compose\b[^;&|]*\bup\b(?![^;&|]*\s(?:-d|--detach)\b)")
+    r"gh-tickets-watch\b"
+    r"|tail\s+(?:\S+\s+)*?(?:-[a-zA-Z0-9]*[fF]|--follow(?:=\S*)?)(?:\s|$)"
+    r"|(?:npm|pnpm|yarn|bun)(?:\s+-\S+(?:\s+[^-\s]\S*)?)*\s+(?:run\s+)?(?:dev|start|serve|watch|preview)(?![\w:-])"
+    r"|(?:next|nuxt|astro)\s+dev\b"
+    r"|vite(?:\s+(?:dev|serve|preview))?(?:\s+-.*)?$"
+    r"|(?:uvicorn|gunicorn|hypercorn)\b"
+    r"|flask\s+run\b|python[\d.]*\s+(?:\S*/)?manage\.py\s+runserver\b|http\.server\b|rails\s+s(?:erver)?\b"
+    r"|docker[ -]compose\b.*\bup\b(?!.*\s(?:-d|--detach)\b)")
+
+
+def long_lived(command):
+    """Whether a background shell running this command waits on a program that runs until stopped (#112)."""
+    steps = [step.strip() for step in STEPS.split(command or "") if step.strip()]
+    if not steps:
+        return False
+    program = steps[-1].split("|")[0].strip()
+    return bool(LONG_LIVED.match(program, PREFIX.match(program).end()))
+
+
 # Only lines holding one of these can start or end background work.
 MARKERS = ("backgroundTaskId", '"Bash"', "async_launched", '"taskId"', "<task-notification>", '"Workflow"', '"Monitor"',
            '"TaskStop"', '"task_id"', "resumedAgentId")
@@ -113,8 +131,8 @@ def background_work(lines, since, now):
                 until = None if result.get("persistent") or not timeout else at + timeout / 1000
                 started[result["taskId"]] = ("monitoring", until, None)
             elif result.get("backgroundTaskId"):
-                long_lived = LONG_LIVED.search(commands.get(block.get("tool_use_id"), ""))
-                started[result["backgroundTaskId"]] = ("shell", at + SHELL_HOLD if long_lived else None, None)
+                hold = long_lived(commands.get(block.get("tool_use_id")))
+                started[result["backgroundTaskId"]] = ("shell", at + SHELL_HOLD if hold else None, None)
             elif result.get("status") == "async_launched" and result.get("agentId"):
                 started[result["agentId"]] = ("subagent", None, None)
             elif result.get("resumedAgentId"):  # SendMessage woke a background agent that had finished

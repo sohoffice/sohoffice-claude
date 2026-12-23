@@ -146,15 +146,21 @@ class WorkTest(unittest.TestCase):
         self.assertEqual(self.work(), (None, None))
 
     def test_long_lived_commands(self):
-        for command in ("gh-tickets-watch -- --project o/1", "tail -f app.log", "tail -n 50 -F app.log", "npm run dev",
-                        "pnpm dev", "yarn start", "next dev", "npx vite", "vite --port 3000", "uvicorn app:app",
-                        "python3 -m http.server 8000", "flask run", "python manage.py runserver", "docker compose up",
-                        "docker-compose up web"):
-            self.assertTrue(background_work.LONG_LIVED.search(command), command)
+        for command in ("gh-tickets-watch -- --project o/1", "~/.local/bin/gh-tickets-watch -- --project o/1",
+                        "tail -f app.log", "tail -n 50 -F app.log", "tail -100f app.log", "tail --follow app.log",
+                        "npm run dev", "pnpm dev", "yarn start", "pnpm --filter web dev", "npm --prefix web run dev",
+                        "cd web && npm run dev", "PORT=3001 npm run dev 2>&1 | tee dev.log", "next dev", "npx vite",
+                        "vite --port 3000", "uvicorn app:app", "python -m uvicorn app:app",
+                        "python3 -m http.server 8000", "flask run", "python manage.py runserver",
+                        "bin/rails server", "docker compose up", "docker-compose up web", "npm run dev &"):
+            self.assertTrue(background_work.long_lived(command), command)
         for command in ("~/.claude/skills/pr-review/run-review.sh p.md out.md", "gh pr checks 74 --watch", "npm test",
-                        "npm run build", "vite build", "docker compose up -d", "tail -3 x", "tail -n 20 a | grep -f b",
-                        "while kill -0 1; do sleep 5; done", "pytest"):
-            self.assertFalse(background_work.LONG_LIVED.search(command), command)
+                        "npm run build", "npm run dev:build", "npm run start:ci", "vite build", "docker compose up -d",
+                        "tail -3 x", "tail -n 20 a | grep -f b", "just test > log 2>&1\ntail -3 log\nrm -f log",
+                        "npm run dev & npx playwright test", "python3 gh-tickets/test-gh-tickets-watch.py",
+                        "uv pip install uvicorn && pytest", "claude -p 'review the uvicorn app'",
+                        "while kill -0 1; do sleep 5; done", "pytest", "", None):
+            self.assertFalse(background_work.long_lived(command), command)
 
     def test_shell_that_ended_does_not_count(self):
         for how in ("user", "queue", "attachment"):
