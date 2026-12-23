@@ -48,7 +48,7 @@ cmux 的 hook 看不到別台機器上的 session。`run-cmux-up` 替它開的�
 - `waiting`：agent-deck 回報 `waiting`，而且 substate 是要有人處理的：`interactive-menu`（開著問題或權限提示）、`usage-limit`、`model-limit`、`account-blocked`（用量上限、model 不能用、帳號被擋）。agent-deck 其他的 `waiting`（做完一輪、停在空提示列）顯示成 Idle。
 - `subagent`、`shell`、`monitoring`：回合已經結束，但它在背景開的工作還在跑（#83），依 agent-deck 的 `background_work.kind`：
   - `subagent`（Waiting for subagent）：背景的 subagent 或 workflow（`agent`、`workflow`）。
-  - `shell`（Waiting for shell）：背景的 shell（`bash`），長駐的也算，例如 dev server。
+  - `shell`（Waiting for shell）：背景的 shell（`bash`），從它啟動起最多 3 分鐘（agent-deck 的 `background_shell_hold`）。之後還開著的長駐 shell，例如 dev server 或 `gh-tickets-watch`，顯示 Idle：開著它的 session 回合已經結束，只是在等外面的事，可以接新工作。
   - `monitoring`（Monitoring）：開著的 Monitor（`monitor`、`watcher`）。
   agent-deck 一次只回報一種背景工作。正在跑的回合顯示 Running，開著問題或權限提示顯示 Needs input，都優先於這三種。
 - `not running`：agent-deck 沒列出這個 session。
