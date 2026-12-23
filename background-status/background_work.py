@@ -17,7 +17,7 @@ KINDS = ("subagent", "shell", "monitoring")  # in order of precedence
 SHELL_HOLD = 180  # seconds a long-lived background shell counts as work
 # A shell's command splits into the commands it runs one after another: at a newline that does not end in "\", ";",
 # "&&", "||" and a lone "&" (not "2>&1", "&>" or "|&"). The shell ends when the last of them ends, so only that one,
-# the first program of its pipeline, tells a long-lived shell; a last "wait" waits on the one before it.
+# the first program of its pipeline, tells a long-lived shell; a last "wait" waits on every command before it.
 STEPS = re.compile(r"\n|;|&&|\|\||(?<![<>&|])&(?![>&])")
 # Words before the program that only start it: variable settings, launchers, a path, "python -m".
 PREFIX = re.compile(r"(?:\w+=\S*\s+|(?:exec|nohup|env|time|npx|bunx|uv\s+run|poetry\s+run|bundle\s+exec)\s+"
@@ -32,21 +32,25 @@ LONG_LIVED = re.compile(
     r"|(?:uvicorn|gunicorn|hypercorn)\b"
     r"|flask\s+run\b|python[\d.]*\s+(?:\S*/)?manage\.py\s+runserver\b|http\.server\b|rails\s+s(?:erver)?\b"
     r"|docker[ -]compose\b.*\bup\b(?!.*\s(?:-d|--detach|--wait|--abort-on-container-exit|--exit-code-from)\b)")
-# A later program of the pipeline that ends it: grep that stops at a match, head.
+# A later program of a tail pipeline that ends it: grep that stops at a match, head. A server's own output can stop
+# before they end, so they end only the pipeline of a tail.
 ENDS_PIPELINE = re.compile(r"(?:grep|egrep|rg)\b.*\s(?:-[a-zA-Z]*[mq]|--max-count\b|--quiet\b)|head\b")
 
 
 def long_lived(command):
     """Whether a background shell running this command waits on a program that runs until stopped (#112)."""
     steps = [step.strip() for step in STEPS.split((command or "").replace("\\\n", " ")) if step.strip()]
-    while len(steps) > 1 and steps[-1] == "wait":
-        steps.pop()
-    if not steps:
+    if len(steps) > 1 and steps[-1] == "wait":
+        return any(long_lived_step(step) for step in steps if step != "wait")
+    return bool(steps) and long_lived_step(steps[-1])
+
+
+def long_lived_step(step):
+    program, *rest = (part.strip() for part in step.split("|"))
+    start = PREFIX.match(program).end()
+    if program.startswith("tail", start) and any(ENDS_PIPELINE.match(part, PREFIX.match(part).end()) for part in rest):
         return False
-    program, *rest = (part.strip() for part in steps[-1].split("|"))
-    if any(ENDS_PIPELINE.match(part, PREFIX.match(part).end()) for part in rest):
-        return False
-    return bool(LONG_LIVED.match(program, PREFIX.match(program).end()))
+    return bool(LONG_LIVED.match(program, start))
 
 
 # Only lines holding one of these can start or end background work.
