@@ -28,6 +28,7 @@
 | 項目 | 類型 | 說明 |
 |---|---|---|
 | [全域 skills](skills/) | Claude Code skills | 所有專案共用的 skills（checkout、commit-pr、harness、orchestrator-continue、pr-review、requirement-design、runme、slidev、task-execution、task-planning、testing-document），以 `just deploy-skills` 部署到 `~/.claude/skills/` |
+| [全域 CLAUDE.md](global/CLAUDE.md) | Claude Code 指示 | 所有專案共用的使用者層級指示（核心原則、溝通規則、文件規則、md-preview），以 `just deploy-skills` 部署到 `~/.claude/CLAUDE.md` |
 | [Claude Sessions](vscode/claude-sessions/README.md) | VS Code 擴充套件 | 在側邊欄列出目前專案所有 Claude Code session 與狀態（busy、需要回應、idle、未執行），點一下就切到該 session 的終端機 |
 | [run-deck-up](scripts/run-deck-up) | 腳本 | 讀專案的 `.claude/sessions.json`，把宣告的 session 一次在 agent-deck 啟動起來；在專案資料夾執行 `run-deck-up` |
 | [run-cmux-up](scripts/run-cmux-up) | 腳本 | 讀專案的 `.claude/sessions.json`，把宣告的 session 開成 cmux 一個 workspace 裡的分頁，別台機器的角色在那台機器啟動後以 SSH 接上；在專案資料夾執行 `run-cmux-up` |
@@ -41,12 +42,13 @@
 | [background-status](background-status/README.md) | Claude Code hook | Stop、SessionStart、SessionEnd、UserPromptSubmit hook：本機 cmux 分頁裡的 session 回合結束、背景的 subagent、shell 或 Monitor 還在跑時，把狀態接在分頁標題後面，並加上回覆裡等 Owner 處理的請求數，給 cmux 側邊欄顯示；只裝在 Mac，以 `just install-background-status` 安裝 |
 | [cmux 側邊欄](cmux-sidebar/README.md) | cmux 自訂側邊欄 | 依群組列出 cmux 工作區，每個工作區底下列出它的 agent session 和狀態（Running、Idle 等），本機和別台機器上回合結束、背景工作還在跑的 session 顯示 Waiting for subagent、Waiting for shell 或 Monitoring；點 session 就切到它的分頁。以 `just install-cmux-sidebar` 安裝 |
 | [orchestrator-continue](orchestrator-continue/README.md) | 腳本 | 協調者做完一件事後，等這一輪結束、給人一段緩衝時間插手，再自己清空對話並送出下一件事；cmux 和 agent-deck 都能用，以 `just install-orchestrator-continue` 安裝 |
-| [skills-sync](skills-sync/README.md) | 腳本 | 每 10 分鐘把主 clone 更新到最新的 `main`，有新的 commit 就部署全域 skills，讓 harness 不在的那台機器也跟得上；由 launchd（macOS）或 systemd timer（Linux）執行，以 `just install-skills-sync` 安裝 |
+| [skills-sync](skills-sync/README.md) | 腳本 | 每 10 分鐘把主 clone 更新到最新的 `main`，有新的 commit 就部署全域 skills 和 `CLAUDE.md`，讓 harness 不在的那台機器也跟得上；由 launchd（macOS）或 systemd timer（Linux）執行，以 `just install-skills-sync` 安裝 |
 
 ## 目錄結構
 
 ```text
 skills/<skill>/      全域 Claude Code skill，部署到 ~/.claude/skills/<skill>/
+global/CLAUDE.md    全域 CLAUDE.md，部署到 ~/.claude/CLAUDE.md
 scripts/            部署與檢查 skills 的腳本（skills.sh）、在 agent-deck 啟動 session 的腳本（run-deck-up、deck-up.py）、在 cmux 啟動 session 的腳本（run-cmux-up、cmux-up.py，以及接上別台機器 session 的 remote_sessions.py），以及兩者共用的 sessions_manifest.py；兩個常駐服務共用的安裝程式（service.sh）
 vscode/<擴充套件>/   VS Code 擴充套件
 md-preview/         本機檔案瀏覽器 md-preview，以 just install-md-preview 安裝
@@ -56,13 +58,13 @@ role-context/       每次 session 啟動都送回角色提示的 SessionStart h
 compact-language/   讓壓縮的摘要和之後的回覆維持設定語言的 hook，以 just install-compact-language 安裝
 background-status/  把本機 session 的背景工作和等 Owner 處理的請求數接在 cmux 分頁標題後面的 hook，以 just install-background-status 安裝
 orchestrator-continue/ 協調者自己清空對話並接下一件事的腳本，以 just install-orchestrator-continue 安裝
-skills-sync/        定時把主 clone 更新到最新 main 並部署全域 skills 的腳本，以 just install-skills-sync 安裝
+skills-sync/        定時把主 clone 更新到最新 main 並部署全域 skills 和 CLAUDE.md 的腳本，以 just install-skills-sync 安裝
 cmux-sidebar/       cmux 的自訂側邊欄 agents-tree，以 just install-cmux-sidebar 安裝
 ```
 
 ## 部署全域 skills
 
-全域 skills 一律在 `skills/` 修改並 commit，再執行：
+全域 skills 一律在 `skills/` 修改，全域 `CLAUDE.md` 一律在 `global/CLAUDE.md` 修改，經過 PR 合併後，再執行：
 
 ```sh
 just deploy-skills
@@ -71,8 +73,10 @@ just deploy-skills
 - 把 `skills/` 底下的每個 skill 複製到 `~/.claude/skills/`：repo 裡刪除的檔案，部署後也會刪除；以前部署過、但 repo 已經移除的 skill，也會整個刪除。
 - 不是這個 repo 部署的 skill 不會動到。`synced/` 是 Claude Code 自己管理的目錄，也不檢查。部署紀錄在 `~/.claude/skills/.sohoffice-claude-deployed`。
 - 如果 `~/.claude/skills/` 在上次部署之後被 repo 以外的方式改過，會停下來並顯示差異。這包括部署出去的 skill 被修改或刪除，或多了一個 repo 沒有的 skill 目錄。處理方式：把修改搬回 `skills/` 再部署，或以 `just deploy-skills force` 捨棄那些修改。內容跟 repo 完全相同的 skill（例如別人手動複製過去）不算修改，不會擋下部署，部署時會更新它的紀錄。
+- `global/CLAUDE.md` 複製到 `~/.claude/CLAUDE.md`，跟 skill 一樣記在部署紀錄裡（名稱是 `CLAUDE.md`）。部署後被直接修改或刪除，下一次部署會停下來並顯示差異；從沒部署過、內容又跟 repo 不同的 `~/.claude/CLAUDE.md` 也一樣，要搬回 `global/CLAUDE.md` 或以 `force` 覆蓋（#98）。
 - 只檢查、不部署：`just check-skills`。
-- 執行中的 session 只在啟動時載入 skills，部署後要請它們重讀改過的 `SKILL.md`。
+- 測試：`scripts/test-skills.sh` 以暫時的 repo 和部署目標驗證 `CLAUDE.md` 的部署、手動修改與刪除的偵測，不碰 `~/.claude`。
+- 執行中的 session 只在啟動時載入 skills 和 `CLAUDE.md`，部署後要請它們重讀改過的檔案。
 - 不在 harness 那台機器上的 session：裝了 [skills-sync](skills-sync/README.md) 的機器會在 10 分鐘內自己部署。
 
 ### 每天檢查
@@ -202,9 +206,9 @@ iTerm2、cmux、`osascript`、`open`、Brilliant、Claude in Chrome、computer u
 
 ### 新帳號的使用者設定
 
-使用者層級的 `~/.claude/settings.json`、全域 `CLAUDE.md`、status line 腳本不在這個 repo 裡。在新的帳號（例如 agent-host 的 `agent`）上要自己設定：
+使用者層級的 `~/.claude/settings.json`、status line 腳本不在這個 repo 裡。在新的帳號（例如 agent-host 的 `agent`）上要自己設定：
 
-- `just deploy-skills` 部署全域 skills；`just install-role-context` 註冊角色提示的 SessionStart hook；`just install-compact-language` 註冊讓壓縮摘要維持設定語言的 hook；`just install-background-status`（只在 Mac）註冊把背景工作和請求數接在 cmux 分頁標題後面的 hook；`just install-run-deck-up` 連結 `run-deck-up`；`just install-md-preview`、`just install-session-watchdog` 安裝服務；harness 不在這台機器上時，`just install-skills-sync` 讓全域 skills 自動部署。
+- `just deploy-skills` 部署全域 skills 和 `CLAUDE.md`；`just install-role-context` 註冊角色提示的 SessionStart hook；`just install-compact-language` 註冊讓壓縮摘要維持設定語言的 hook；`just install-background-status`（只在 Mac）註冊把背景工作和請求數接在 cmux 分頁標題後面的 hook；`just install-run-deck-up` 連結 `run-deck-up`；`just install-md-preview`、`just install-session-watchdog` 安裝服務；harness 不在這台機器上時，`just install-skills-sync` 讓全域 skills 和 `CLAUDE.md` 自動部署。
 - `agent-deck` 的 hook 指向該帳號自己的 `agent-deck` 路徑（例如 `~/.local/bin/agent-deck`）。
 - iTerm2 的 hook 只在 macOS 設定，Linux 上不要加。
 - 機器標籤（見下一節）、Slack 秘密、reviewer App 設定目錄，由 Owner 放置。

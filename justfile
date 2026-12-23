@@ -2,11 +2,11 @@
 help:
     @just --list
 
-# Copy the skills in skills/ to ~/.claude/skills, deleting what the repo deleted; stops on changes made there
+# Copy the skills in skills/ to ~/.claude/skills, deleting what the repo deleted, and global/CLAUDE.md to ~/.claude/CLAUDE.md; stops on changes made there
 deploy-skills force="":
     @scripts/skills.sh deploy {{force}}
 
-# Report changes made in ~/.claude/skills outside this repo since the last deploy
+# Report changes made in ~/.claude/skills or ~/.claude/CLAUDE.md outside this repo since the last deploy
 check-skills:
     @scripts/skills.sh check
 
@@ -54,7 +54,7 @@ install-compact-language:
 install-background-status:
     @background-status/install.sh
 
-# Copy skills-sync to ~/.claude/skills-sync and (re)load local.skills-sync, which deploys the global skills from this clone's latest main every 10 minutes
+# Copy skills-sync to ~/.claude/skills-sync and (re)load local.skills-sync, which deploys the global skills and CLAUDE.md from this clone's latest main every 10 minutes
 install-skills-sync:
     @skills-sync/install.sh
 
