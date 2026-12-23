@@ -2,11 +2,11 @@
 help:
     @just --list
 
-# Copy the skills in skills/ to ~/.claude/skills, deleting what the repo deleted, and global/user-CLAUDE.md to ~/.claude/CLAUDE.md; stops on changes made there
+# Copy the skills in skills/ to ~/.claude/skills, deleting what the repo deleted, and global/AGENTS.md to ~/.claude/CLAUDE.md, ~/.codex/AGENTS.md and ~/.gemini/config/AGENTS.md; stops on changes made there
 deploy-skills force="":
     @scripts/skills.sh deploy {{force}}
 
-# Report changes made in ~/.claude/skills or ~/.claude/CLAUDE.md outside this repo since the last deploy
+# Report changes made in ~/.claude/skills or the deployed global rules outside this repo since the last deploy
 check-skills:
     @scripts/skills.sh check
 
