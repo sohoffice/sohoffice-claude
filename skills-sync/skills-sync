@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Keeps this machine's global skills deployed from the latest main of sohoffice-claude.
+# Keeps this machine's global skills and CLAUDE.md deployed from the latest main of sohoffice-claude.
 # Usage: skills-sync <path of the sohoffice-claude main clone>
 # Run every 10 minutes by the service local.skills-sync (see install.sh). In the clone it skips when the clone is
 # not on main or has changes to tracked files; otherwise it fetches, fast-forwards to origin/main, and, when HEAD is
@@ -45,7 +45,8 @@ head=$(git rev-parse HEAD)
 [ "$head" = "$(cat "$state" 2>/dev/null)" ] && exit 0
 if out=$("$repo/scripts/skills.sh" deploy 2>&1); then
   mkdir -p "$(dirname "$state")" && printf '%s\n' "$head" > "$state"
-  log "deployed ${head:0:7}: $(printf '%s' "$out" | grep -c '^deployed ') skills"
+  md=; grep -q '^copied CLAUDE.md ' <<<"$out" && md=" and CLAUDE.md"
+  log "deployed ${head:0:7}: $(printf '%s' "$out" | grep -c '^deployed ') skills$md"
 else
   log "deploy stopped: $out"
   exit 1

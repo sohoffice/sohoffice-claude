@@ -13,7 +13,7 @@ check() { if eval "$2"; then echo "ok: $1"; else echo "FAIL: $1"; failed=1; fi; 
 git init -q --bare -b main "$tmp/origin.git"
 git clone -q "$tmp/origin.git" "$tmp/work" 2>/dev/null
 mkdir -p "$tmp/work/scripts"
-printf '#!/bin/sh\n[ -e "%s/refuse" ] && { echo "Changed in skills"; exit 1; }\necho deploy >> "%s/deploys"\necho "deployed a"\necho "deployed b"\n' "$tmp" "$tmp" > "$tmp/work/scripts/skills.sh"
+printf '#!/bin/sh\n[ -e "%s/refuse" ] && { echo "Changed in skills"; exit 1; }\necho deploy >> "%s/deploys"\necho "deployed a"\necho "deployed b"\necho "copied CLAUDE.md to /x/CLAUDE.md"\n' "$tmp" "$tmp" > "$tmp/work/scripts/skills.sh"
 chmod +x "$tmp/work/scripts/skills.sh"
 git -C "$tmp/work" add -A && git -C "$tmp/work" commit -qm one && git -C "$tmp/work" push -q origin main
 git clone -q "$tmp/origin.git" "$tmp/clone"
@@ -28,7 +28,7 @@ check "up to date and deployed: silent, no deploy" '[ $rc = 0 ] && [ -z "$out" ]
 push two
 out=$("$sync" "$tmp/clone"); rc=$?
 check "behind: fast-forwards and deploys" '[ $rc = 0 ] && [ "$(git -C "$tmp/clone" rev-parse HEAD)" = "$(git -C "$tmp/work" rev-parse HEAD)" ] && [ "$(deploys)" = 2 ]'
-check "behind: logs the update and the count" 'grep -q "updated .*\.\." <<<"$out" && grep -q "deployed [0-9a-f]*: 2 skills" <<<"$out"'
+check "behind: logs the update and the count" 'grep -q "updated .*\.\." <<<"$out" && grep -q "deployed [0-9a-f]*: 2 skills and CLAUDE.md$" <<<"$out"'
 
 push three
 git -C "$tmp/clone" checkout -qb feature
