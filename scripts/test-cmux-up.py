@@ -22,9 +22,13 @@ class TabTitleTest(unittest.TestCase):
     def test_background_work_is_not_part_of_the_name(self):
         for kind in ("subagent", "shell", "monitoring"):
             self.assertEqual(cmux_up.tab_title({"title": f"myapp developer · {kind}"}), "myapp developer")
+            self.assertEqual(cmux_up.tab_title({"title": f"myapp developer · {kind} · owner 2"}), "myapp developer")
+
+    def test_owner_requests_are_not_part_of_the_name(self):
+        self.assertEqual(cmux_up.tab_title({"title": "myapp developer · owner 12"}), "myapp developer")
 
     def test_other_titles_are_kept(self):
-        for title in ("myapp developer", "myapp developer · idle", "a · shell b", "myapp ·shell"):
+        for title in ("myapp developer", "myapp developer · idle", "a · shell b", "myapp ·shell", "a · owner b"):
             self.assertEqual(cmux_up.tab_title({"title": title}), title)
 
     def test_no_title(self):

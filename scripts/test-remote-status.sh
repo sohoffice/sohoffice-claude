@@ -15,6 +15,8 @@ cat > "$tmp/bin/ssh" <<'EOF'
 [ "$1" = -G ] && { printf 'user agent\nidentitiesonly yes\nidentityfile ~/.ssh/agent-modern-caffeine_ed25519\n'; exit 0; }
 [ -n "${UNREACHABLE:-}" ] && { echo "ssh: connect to host modern-caffeine port 22: Operation timed out" >&2; exit 255; }
 for a in "$@"; do case $a in -O|-N) exit 0 ;; esac; done
+# The owner_requests read: run its command here, on the script it was sent.
+case "${@: -1}" in *"python3 - "*) exec sh -c "${@: -1}" ;; esac
 printf '%s' "$DECK"
 EOF
 # The stub cmux: `tree` prints one workspace holding this tab, titled $TITLE; `rename-tab` records its arguments.
@@ -74,6 +76,40 @@ expect "a status agent-deck adds later" unknown "$(status '[{"id":"abc-123","sta
 expect "unreadable listing" offline "$(status 'not json')"
 expect "unreachable machine" offline "$(status '[]' 1)"
 
+# The transcript path agent-deck lists, read with the status.
+path_read() {
+  DECK=$1 run 'from remote_sessions import deck_read; print(deck_read("agent@modern-caffeine", "abc-123")[1])'
+}
+expect "transcript path" /home/agent/t.jsonl \
+  "$(path_read '[{"id":"abc-123","status":"waiting","transcript_path":"/home/agent/t.jsonl"}]')"
+expect "no transcript path" None "$(path_read '[{"id":"abc-123","status":"waiting"}]')"
+
+# requests <transcript lines>: the Owner's requests counted on the machine from that transcript.
+requests() {
+  printf '%s\n' "$@" > "$tmp/t.jsonl"
+  run "from remote_sessions import owner_requests; print(owner_requests('agent@modern-caffeine', '$tmp/t.jsonl')[1])"
+}
+reply='{"type":"assistant","message":{"content":[{"type":"text","text":"Done.\n\n### 需要你做的事\n\n1. **Pick:**\n   a. x\n   b. y\n2. **Approve**\n"}]}}'
+expect "requests of the last reply" 2 "$(requests "$reply")"
+expect "none once the Owner wrote" 0 "$(requests "$reply" '{"type":"user","message":{"content":"1. a"}}')"
+# cached <transcript lines>: a second read with the first's stamp and a made-up count, then one after the transcript
+# grew: the made-up count is kept while the transcript is unchanged.
+cached() {
+  printf '%s\n' "$@" > "$tmp/t.jsonl"
+  run "
+from remote_sessions import owner_requests
+d, p = 'agent@modern-caffeine', '$tmp/t.jsonl'
+stamp, n = owner_requests(d, p)
+print(n, owner_requests(d, p, (stamp, 7))[1], end=' ')
+open(p, 'a').write('{\"type\":\"user\",\"message\":{\"content\":\"ok\"}}\\n')
+print(owner_requests(d, p, (stamp, 7))[1])"
+}
+expect "an unchanged transcript keeps the last count" "2 7 0" "$(cached "$reply")"
+expect "none for a missing transcript" 0 \
+  "$(run "from remote_sessions import owner_requests; print(owner_requests('agent@modern-caffeine', '$tmp/none.jsonl')[1])")"
+expect "none for an unreachable machine" 0 \
+  "$(UNREACHABLE=1 run "from remote_sessions import owner_requests; print(owner_requests('agent@modern-caffeine', '$tmp/t.jsonl')[1])")"
+
 # folder <home>: where the shared connections' sockets go for that home, or None when a socket would not fit.
 folder() {
   HOME=$1 PYTHONPATH="$scripts" python3 -c 'from remote_sessions import control_folder; print(control_folder())'
@@ -98,5 +134,14 @@ expect "takes the status off" \
 expect "replaces a background state" \
   "rename-tab --workspace WS --surface SURF duck-king harness @modern-caffeine · idle" "$(show 'duck-king harness @modern-caffeine · monitoring' '"idle"')"
 expect "leaves an untitled tab alone" "" "$(show '' '"idle"')"
+expect "adds the requests after the status" \
+  "rename-tab --workspace WS --surface SURF duck-king harness @modern-caffeine · subagent · owner 2" \
+  "$(show 'duck-king harness @modern-caffeine · idle' '"subagent", 2')"
+expect "takes the requests off" \
+  "rename-tab --workspace WS --surface SURF duck-king harness @modern-caffeine · running" \
+  "$(show 'duck-king harness @modern-caffeine · idle · owner 2' '"running"')"
+expect "no requests without a status" \
+  "rename-tab --workspace WS --surface SURF duck-king harness @modern-caffeine" \
+  "$(show 'duck-king harness @modern-caffeine · idle · owner 2' 'None, 2')"
 
 exit $failed

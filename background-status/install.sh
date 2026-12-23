@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Install background-status: copy it to ~/.claude/background-status/background-status and register it in
-# ~/.claude/settings.json as a Stop, a SessionStart and a SessionEnd hook, keeping everything else in that file.
+# Install background-status: copy it and owner_requests.py to ~/.claude/background-status/ and register it in
+# ~/.claude/settings.json as a Stop, a SessionStart, a SessionEnd and a UserPromptSubmit hook, keeping everything
+# else in that file.
 # Safe to run again; run it after every change. macOS only: it changes cmux tab titles, and cmux runs on macOS.
 set -euo pipefail
 
@@ -11,6 +12,7 @@ settings=$HOME/.claude/settings.json
 [ "$(uname -s)" = Darwin ] || { echo "background-status is for cmux, which runs on macOS only; not installed" >&2; exit 1; }
 
 mkdir -p "$dest"
+install -m 644 "$here/owner_requests.py" "$dest/owner_requests.py"
 install -m 755 "$here/background-status" "$dest/background-status"
 
 # Check that it runs before registering it: a subagent's input must print nothing and change nothing.
@@ -23,7 +25,7 @@ path, script = sys.argv[1], sys.argv[2]
 command = shlex.join(["/usr/bin/python3", script])
 settings = json.load(open(path)) if os.path.exists(path) else {}
 hooks = settings.setdefault("hooks", {})
-for event in ("Stop", "SessionStart", "SessionEnd"):
+for event in ("Stop", "SessionStart", "SessionEnd", "UserPromptSubmit"):
     groups = hooks.setdefault(event, [])
     # Drop any earlier registration of background-status, then add this one.
     for group in groups:
@@ -44,5 +46,5 @@ except BaseException:
     os.unlink(tmp)
     raise
 EOF
-echo "background-status is registered as a Stop, a SessionStart and a SessionEnd hook in $settings;"
+echo "background-status is registered as a Stop, a SessionStart, a SessionEnd and a UserPromptSubmit hook in $settings;"
 echo "running sessions pick it up at their next turn, with no restart"

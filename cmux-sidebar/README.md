@@ -5,6 +5,7 @@
 - [顯示什麼](#顯示什麼)
 - [本機 session 的背景工作](#本機-session-的背景工作)
 - [別台機器上的 session](#別台機器上的-session)
+- [等 Owner 處理的請求](#等-owner-處理的請求)
 - [限制](#限制)
 
 ## 用途
@@ -23,11 +24,12 @@ just install-cmux-sidebar
 
 ## 顯示什麼
 
-以 cmux 內建的 workspaces 範本為基礎，保留它的群組、拖曳排序、右鍵選單和重新命名，另外在每個工作區底下列出 session：
+以 cmux 內建的 workspaces 範本為基礎，保留它的群組、拖曳排序、右鍵選單和重新命名，另外在每個工作區底下列出 session。範本工作區標題上紅色的 unread 數字，和右鍵選單的 Mark as Read／Mark as Unread 拿掉了，見〈[等 Owner 處理的請求](#等-owner-處理的請求)〉：
 
 - **哪些分頁算 session：** 有 cmux agent 紀錄（Claude Code、Codex 等，cmux 的 hook 回報的）的終端機分頁，以及 `run-cmux-up` 替別台機器上的角色開的分頁（標題 `<project> <role> @<machine>`）。同一個分頁有好幾筆紀錄時只取最新的一筆；已結束的不列。
 - **群組：** 群組標題就是它的錨點工作區（建立群組時選的第一個），所以那個工作區的 session 列在群組標題底下；群組收合時不列。
-- **名稱：** 分頁的標題，也就是 session 的名稱，例如 `sohoffice-lab harness`；標題後面的狀態（`· shell`、`· idle` 等）不列在名稱裡。
+- **名稱：** 分頁的標題，也就是 session 的名稱，例如 `sohoffice-lab harness`；標題後面的狀態（`· shell`、`· idle` 等）和請求數（`· owner 2`）不列在名稱裡。
+- **請求數：** 名稱右邊的琥珀色數字 badge，見〈[等 Owner 處理的請求](#等-owner-處理的請求)〉。
 - **狀態：**
 
   | 狀態 | 顏色 | 來源 |
@@ -64,8 +66,16 @@ cmux 的 hook 看不到別台機器上的 session。`run-cmux-up` 替它開的�
 - `unknown`：agent-deck 之後新增、這裡還不認得的狀態。
 - 標題後面沒有狀態（顯示 Remote）：分頁是這個功能加入前開的，或還沒讀到第一次。
 
+回合結束時（`idle`、`waiting`、`subagent`、`shell`、`monitoring`），它也把 `background-status/owner_requests.py` 透過同一條 SSH 連線送到那台機器，從 agent-deck 列出的 `transcript_path` 數最後一則回覆的請求，在狀態後面加上 ` · owner <n>`。Owner 回覆後，transcript 一有新訊息就算 0，最多晚 10 秒。transcript 的修改時間和大小沒變時，那台只回報這兩者，不再讀 transcript，沿用上次的數字。
+
+## 等 Owner 處理的請求
+
+session 交還給 Owner 時，名稱右邊的琥珀色 badge 顯示回覆裡「需要你做的事」底下編號請求的數量，`a.`、`b.` 選項不算（#90）。本機 session 由 `background-status` hook 在標題加上 ` · owner <n>`，Owner 一送出訊息就拿掉；別台機器上的 session 見上一節。怎麼數，見 [`background-status/README.md`](../background-status/README.md#等-owner-處理的請求)。
+
+範本在工作區標題上畫的紅色數字是 cmux 的 unread 通知數：點進分頁它就消失，不代表已經回覆，而且是整個工作區的合計，所以拿掉了，右鍵選單的 Mark as Read／Mark as Unread 也一併拿掉。cmux 的通知本身（左上角的鈴鐺、桌面通知）不受影響。釘選的圖示改成釘選就顯示。
+
 ## 限制
 
 - 別台機器上的狀態最多晚 10 秒；`offline` 時最多晚 60 秒。
-- 狀態也會出現在上方分頁列的標題裡，因為自訂側邊欄能讀的每個分頁資料只有標題。本機 session 也一樣。
+- 狀態和請求數也會出現在上方分頁列的標題裡，因為自訂側邊欄能讀的每個分頁資料只有標題。本機 session 也一樣。
 - `cmux ssh` 開的遠端工作區應該能直接帶狀態，但 cmux 0.65.2 在 Linux x86_64 上下載 `cmux-tui` 時拿到 404，所以沒有採用（#52）。

@@ -397,8 +397,6 @@ function workspaceMenu(w) {
     Button("Rename", () => setEditingId(w().id)),
     Button(() => (w()?.pinned ? "Unpin" : "Pin"), () =>
       cmux("workspace.action", { action: w()?.pinned ? "unpin" : "pin", workspace_id: w().id })),
-    Button(() => (w()?.unread > 0 ? "Mark as Read" : "Mark as Unread"), () =>
-      cmux("workspace.action", { action: w()?.unread > 0 ? "mark_read" : "mark_unread", workspace_id: w().id })),
     Divider(),
     Menu("Move", [
       Button("Move Up", act("move_up")),
@@ -452,10 +450,17 @@ const REMOTE_TAB =
 // since cmux's record of the session says only Idle.
 const LOCAL_BACKGROUND = /^(.*) · (subagent|shell|monitoring)$/;
 
+// The requests the session's last reply leaves for the Owner (#90): the
+// background-status hook, or remote_sessions.py for a remote tab, ends the
+// title with " · owner <n>", after the status or background work.
+const OWNER_REQUESTS = /^(.*) · owner (\d+)$/;
+const OWNER_BADGE = "#D9822B";
+
 // One row per terminal tab that hosts a session: a tab with a live agent
 // record (matched by panelId), or a remote tab. The tab title is the
 // session's name; the agent record, when there is one, gives the status,
-// and an idle one the background work on the title.
+// and an idle one the background work on the title. The Owner's requests on
+// the title become a badge.
 function sessionsOf(w) {
   if (!w) return [];
   const byPanel = new Map();
@@ -466,13 +471,16 @@ function sessionsOf(w) {
   const rows = [];
   for (const t of w.tabs ?? []) {
     const a = byPanel.get(t.id);
-    const remote = a ? null : REMOTE_TAB.exec(t.title ?? "");
+    const requests = OWNER_REQUESTS.exec(t.title ?? "");
+    const title = requests ? requests[1] : (t.title ?? "");
+    const remote = a ? null : REMOTE_TAB.exec(title);
     if (!a && !remote) continue;
-    const local = a ? LOCAL_BACKGROUND.exec(t.title ?? "") : null;
+    const local = a ? LOCAL_BACKGROUND.exec(title) : null;
     rows.push({
       id: t.id,
-      name: (remote ? remote[1] : local ? local[1] : t.title) || a?.name || "agent",
+      name: (remote ? remote[1] : local ? local[1] : title) || a?.name || "agent",
       status: a ? (a.status === "idle" && local ? local[2] : a.status) : (remote[2] ?? "remote"),
+      owner: requests ? Number(requests[2]) : 0,
       surfaceId: t.surfaceId ?? a?.surfaceId,
     });
   }
@@ -497,6 +505,13 @@ function agentRow(w, a) {
           .font(12).weight("semibold").lineLimit(1).truncation("tail")
           .color(() => (isSelected(w()) ? "primary" : "secondary")),
         Spacer({ minLength: 0 }),
+        // The requests waiting for the Owner (#90).
+        Text(() => (a()?.owner > 0 ? String(a().owner) : ""))
+          .font("caption2").bold().color("white")
+          .paddingHorizontal(() => (a()?.owner > 0 ? 5 : 0))
+          .paddingVertical(() => (a()?.owner > 0 ? 1 : 0))
+          .background(() => (a()?.owner > 0 ? OWNER_BADGE : null))
+          .cornerRadius(7),
       ]),
       HStack({ spacing: 0 }, [
         Text(() => agentStatus(a()).label)
@@ -535,7 +550,7 @@ function workspaceRow(w, entry) {
 }
 
 function workspaceTitle(w) {
-  // The title owns the FULL row width; badge, pin, and close button FLOAT
+  // The title owns the FULL row width; pin and close button FLOAT
   // over its trailing edge (ZStack trailing) instead of reserving layout.
   // No fades anywhere (they read as glitches when they appear); overflow
   // truncates with a plain ellipsis, and a title too long to fit starts
@@ -552,18 +567,12 @@ function workspaceTitle(w) {
     ])
       .frame({ maxWidth: "infinity" }),
     ZStack({}, [
-      // Unread badge at rest; on hover it yields to the close button.
-      Text(() => (w()?.unread > 0 ? String(w().unread) : ""))
-        .font("caption2").bold().color("white")
-        .paddingHorizontal(() => (w()?.unread > 0 ? 5 : 0))
-        .paddingVertical(() => (w()?.unread > 0 ? 1 : 0))
-        .background(() => (w()?.unread > 0 ? "#E4573D" : null))
-        .cornerRadius(7)
-        .hideOnHover(),
-      // Pin marker shows when pinned and no unread badge claims the slot.
+      // No unread badge: cmux's unread count clears when a tab is looked at,
+      // not when the Owner answers; the sessions' request badges say that (#90).
+      // Pin marker at rest; on hover it yields to the close button.
       Image("pin.fill")
         .font(8).color("tertiary")
-        .opacity(() => (w()?.pinned && !(w()?.unread > 0) ? 1 : 0))
+        .opacity(() => (w()?.pinned ? 1 : 0))
         .hideOnHover(),
       // Circular close: uniform padding around the glyph + full-round corner
       // (the background hugs content+padding, so padding IS the circle size).
