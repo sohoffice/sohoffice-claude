@@ -4,6 +4,10 @@
 #        skills.sh deploy [force]   copy skills/ over; stop on changes made there unless "force"
 #        skills.sh hook             like check, but print a Claude Code hook message and always exit 0
 set -euo pipefail
+# The hashes sort file names, and the order depends on the locale: skills-sync runs in launchd's C locale, a terminal
+# often in another, such as zh_TW.UTF-8, where SKILL.md sorts elsewhere. Without one locale a deploy from the terminal
+# would read a skill skills-sync deployed as changed outside this repo (#86).
+export LC_ALL=C
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
 src="$repo/skills"
