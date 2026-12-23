@@ -90,6 +90,7 @@ class HookTest(unittest.TestCase):
         self.assertEqual(out["decision"], "block")
         self.assertIn("已閒置 3 小時 5 分", out["reason"])
         self.assertIn("約 160,002 詞元", out["reason"])
+        self.assertNotIn("至少", out["reason"])
         self.assertIn("US$1.28", out["reason"])  # 160,002 tokens at Opus 5.5's 1-hour write price, $8 / MTok
         self.assertIn("/clear", out["reason"])
 
@@ -158,8 +159,8 @@ class HookTest(unittest.TestCase):
         home = self.home([reply(3 * HOUR), compacted(2 * HOUR), synthetic(HOUR)])
         reason = self.blocked(home.run())["reason"]
         self.assertIn("已閒置 2 小時 0 分", reason)
-        self.assertIn("約 26,966 詞元", reason)
-        self.assertIn("US$0.22", reason)  # 26,966 tokens x $4 x 2, with the model of the reply before
+        self.assertIn("至少約 26,966 詞元", reason)  # postTokens leaves out the system prompt and tools
+        self.assertIn("至少約 US$0.22", reason)  # 26,966 tokens x $4 x 2, with the model of the reply before
         home = self.home([reply(3 * HOUR), compacted(2 * HOUR, post=None)])
         reason = self.blocked(home.run())["reason"]
         self.assertNotIn("詞元", reason)

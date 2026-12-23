@@ -48,7 +48,7 @@ orchestrator-continue 在 `/clear` 之後送出的下一件工作進的是新對
 
 ## 費用怎麼算
 
-詞元數是最後一則回覆的 `input_tokens`、`cache_creation_input_tokens` 和 `cache_read_input_tokens` 相加，也就是那時整段對話的大小。最後一次壓縮比最後一則回覆晚時，改用壓縮紀錄的 `compactMetadata.postTokens`，也就是壓縮後的大小；沒有這個欄位就不列詞元數和費用。費用是這些詞元的快取寫入價：Claude 訂閱的主對話用 1 小時快取，寫入價是基本輸入價的 2 倍；最後一則回覆只寫了 5 分鐘快取時用 1.25 倍。基本輸入價取自 [價目表](https://platform.claude.com/docs/en/about-claude/pricing)（2026-12-23），寫在 `idle-guard` 的 `BASE`；不在表上的模型只列詞元數。用訂閱時，這是同樣用量換算成 API 價格的金額，表示用量的大小。
+詞元數是最後一則回覆的 `input_tokens`、`cache_creation_input_tokens` 和 `cache_read_input_tokens` 相加，也就是那時整段對話的大小。最後一次壓縮比最後一則回覆晚時，改用壓縮紀錄的 `compactMetadata.postTokens`。它只算摘要和保留下來的內容，不含系統提示和工具定義，本機 6 次壓縮後的下一則回覆是它的 2.1 到 3.6 倍，所以說明寫「至少約」；沒有這個欄位就不列詞元數和費用。費用是這些詞元的快取寫入價：Claude 訂閱的主對話用 1 小時快取，寫入價是基本輸入價的 2 倍；最後一則回覆只寫了 5 分鐘快取時用 1.25 倍。基本輸入價取自 [價目表](https://platform.claude.com/docs/en/about-claude/pricing)（2026-12-23），寫在 `idle-guard` 的 `BASE`；不在表上的模型只列詞元數。用訂閱時，這是同樣用量換算成 API 價格的金額，表示用量的大小。
 
 ## 測試
 

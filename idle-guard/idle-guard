@@ -46,12 +46,13 @@ def context(row):
 
 
 def last_activity(path):
-    """(timestamp, reply, tokens) for the main conversation's last reply or compaction, or None.
+    """(timestamp, reply, tokens, floor) for the main conversation's last reply or compaction, or None.
 
     `reply` is the last reply the model wrote, which gives the model and the cache kind ({} when the transcript's tail
-    holds none); `tokens` is the conversation's size since then, None when unknown. Claude Code's own assistant rows,
+    holds none); `tokens` is the conversation's size since then, None when unknown, and `floor` says it is only a lower bound. Claude Code's own assistant rows,
     such as an API error or "No response requested.", have the model "<synthetic>" and are not replies. A compaction
-    writes no reply, so its boundary row gives the time and the size after it."""
+    writes no reply, so its boundary row gives the time and its postTokens the size: the summary and what it kept,
+    without the system prompt and tools, so the next prompt is 2 to 4 times as large."""
     with open(path, "rb") as f:
         f.seek(0, os.SEEK_END)
         f.seek(max(0, f.tell() - TAIL))
@@ -68,13 +69,13 @@ def last_activity(path):
             boundary = boundary or row
         elif row.get("type") == "assistant" and row.get("message", {}).get("model") != "<synthetic>":
             if boundary is None:
-                return row["timestamp"], row, context(row)
+                return row["timestamp"], row, context(row), False
             break
     else:
         row = {}
         if boundary is None:
             return None
-    return boundary["timestamp"], row, (boundary.get("compactMetadata") or {}).get("postTokens")
+    return boundary["timestamp"], row, (boundary.get("compactMetadata") or {}).get("postTokens"), True
 
 
 def cost(model, usage, tokens):
@@ -91,14 +92,15 @@ def cost(model, usage, tokens):
     return tokens * base * (1.25 if five_minute else 2) / 1_000_000
 
 
-def message(idle, row, tokens):
+def message(idle, row, tokens, floor=False):
     usage = row.get("message", {}).get("usage") or {}
     hours, minutes = divmod(int(idle) // 60, 60)
     text = f"這段對話已閒置 {hours} 小時 {minutes} 分，提示快取已過期。"
     if tokens:
         usd = cost(row.get("message", {}).get("model"), usage, tokens)
-        price = f"，約 US${usd:.2f}" if usd is not None else ""
-        text += f"繼續的話，整段對話約 {tokens:,} 詞元要重新寫入快取{price}。"
+        about = "至少約" if floor else "約"
+        price = f"，{about} US${usd:.2f}" if usd is not None else ""
+        text += f"繼續的話，整段對話{about} {tokens:,} 詞元要重新寫入快取{price}。"
     return text + "建議改用 /clear 開始新對話。要照樣繼續，10 分鐘內再送一次，內容不限。"
 
 
@@ -125,14 +127,14 @@ def main():
     last = last_activity(path)
     if last is None:
         return
-    when, row, tokens = last
+    when, row, tokens, floor = last
     idle = now - datetime.fromisoformat(when.replace("Z", "+00:00")).timestamp()
     if idle < IDLE:
         return
     os.makedirs(STATE, exist_ok=True)
     with open(state, "w") as f:
         f.write(f"{now}\n")
-    print(json.dumps({"decision": "block", "reason": message(idle, row, tokens)}, ensure_ascii=False))
+    print(json.dumps({"decision": "block", "reason": message(idle, row, tokens, floor)}, ensure_ascii=False))
 
 
 if __name__ == "__main__":
