@@ -83,9 +83,15 @@ def attach_command(session_id):
 
 # The statuses a tab title can end with: agent-deck's own, "not running" when agent-deck does not list the
 # session, "offline" when the machine cannot be reached or read, and "unknown" for a status agent-deck adds later.
-STATES = ("running", "waiting", "idle", "stopped", "error", "not running", "offline", "unknown")
+# A turn that has ended while work it started in the background goes on is shown by that work instead: "subagent",
+# "shell" or "monitoring" (#83).
+STATES = ("running", "waiting", "idle", "stopped", "error", "not running", "offline", "unknown",
+          "subagent", "shell", "monitoring")
 # agent-deck substates that keep a "waiting" session waiting for someone; any other "waiting" is shown as "idle".
 STALLED = ("interactive-menu", "usage-limit", "model-limit", "account-blocked")
+# agent-deck's background_work kinds, as the states above.
+BACKGROUND = {"agent": "subagent", "workflow": "subagent", "bash": "shell", "monitor": "monitoring",
+              "watcher": "monitoring"}
 STATUS_SUFFIX = re.compile(r" · (?:" + "|".join(STATES) + r")$")
 POLL_SECONDS = 10
 OFFLINE_POLL_SECONDS = 60
@@ -141,11 +147,19 @@ def deck_status(dest, session_id):
     session = next((s for s in sessions if s.get("id") == session_id and not s.get("archived")), None)
     if session is None:
         return "not running"
-    status = session.get("status")
+    status, substate = session.get("status"), session.get("substate")
+    work = session.get("background_work")
+    work = BACKGROUND.get(work.get("kind")) if isinstance(work, dict) else None
+    # A finished turn whose background work goes on: agent-deck keeps it "running" for a subagent, a workflow or a
+    # shell, and reads an armed monitor as "watching" at the prompt.
+    if status == "running" and substate == "background-work" and work:
+        return work
+    if status in ("waiting", "idle") and substate not in STALLED and work == "monitoring":
+        return work
     # agent-deck's "waiting" also covers a finished turn at an empty prompt that nobody has looked at in agent-deck
     # yet. Only these substates need someone: a question or a permission prompt, or a session stopped by a usage
     # limit, an unavailable model or a blocked account.
-    if status == "waiting" and session.get("substate") not in STALLED:
+    if status == "waiting" and substate not in STALLED:
         return "idle"
     return status if status in STATES else "unknown"
 
