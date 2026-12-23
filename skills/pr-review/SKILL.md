@@ -55,7 +55,7 @@ Creating the PR starts this skill; Claude does not ask whether to begin. Claude 
 
 ## Project settings
 
-The project's instructions (its `CLAUDE.md`, or a file it points to) give the values below; this skill holds none of them.
+The project's instructions (its `AGENTS.md` or `CLAUDE.md`, or a file they point to) give the values below; this skill holds none of them.
 
 | Setting | What the project gives | When the project gives none |
 | :--- | :--- | :--- |

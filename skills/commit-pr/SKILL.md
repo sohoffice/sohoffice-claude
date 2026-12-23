@@ -19,7 +19,7 @@ description: Conventions for committing work and opening a pull request — ever
 
 Two rules apply:
 
-1. **Every change to a file in the repository goes through a PR**: code, tests, configuration, documentation, and skills or CLAUDE.md files kept in the repository, whatever the size of the change.
+1. **Every change to a file in the repository goes through a PR**: code, tests, configuration, documentation, and skills, AGENTS.md or CLAUDE.md files kept in the repository, whatever the size of the change.
 2. **Every PR needs a ticket.**
 
 Files outside any repository, such as `~/.claude/settings.json`, are edited in place, with no commit, PR or ticket. A file deployed from a repository, such as `~/.claude/skills/` and `~/.claude/CLAUDE.md` from `sohoffice-claude`, is not: change it in that repository.
