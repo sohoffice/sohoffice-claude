@@ -517,8 +517,10 @@ function agentRow(w, a) {
           .layoutPriority(2),
       ]),
       HStack({ spacing: 0 }, [
+        // One line, taking its width before the spacer does; truncated only when the sidebar is too narrow (#107).
         Text(() => agentStatus(a()).label)
-          .font(11).color(() => agentStatus(a()).color),
+          .font(11).color(() => agentStatus(a()).color)
+          .lineLimit(1).truncation("tail").layoutPriority(1),
         Spacer({ minLength: 0 }),
       ]),
     ]),
