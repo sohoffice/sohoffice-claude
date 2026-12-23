@@ -42,7 +42,11 @@ status() {
   DECK=$1 UNREACHABLE=${2:-} run 'from remote_sessions import deck_status; print(deck_status("agent@modern-caffeine", "abc-123"))'
 }
 expect "running session" running "$(status '[{"id":"abc-123","status":"running"},{"id":"other","status":"idle"}]')"
-expect "waiting session" waiting "$(status '[{"id":"abc-123","status":"waiting"}]')"
+expect "session at a question or permission prompt" waiting \
+  "$(status '[{"id":"abc-123","status":"waiting","substate":"interactive-menu"}]')"
+expect "finished turn at an empty prompt" idle \
+  "$(status '[{"id":"abc-123","status":"waiting","substate":"idle-at-empty-prompt"}]')"
+expect "waiting with no substate" idle "$(status '[{"id":"abc-123","status":"waiting"}]')"
 expect "stopped session" stopped "$(status '[{"id":"abc-123","status":"stopped"}]')"
 expect "session not listed" "not running" "$(status '[{"id":"other","status":"idle"}]')"
 expect "archived session" "not running" "$(status '[{"id":"abc-123","status":"idle","archived":true}]')"

@@ -136,9 +136,14 @@ def deck_status(dest, session_id):
         sessions = [s for s in json.loads(out.stdout) if isinstance(s, dict)]
     except ValueError:
         return "offline"
-    status = next((s.get("status") for s in sessions if s.get("id") == session_id and not s.get("archived")), None)
-    if status is None:
+    session = next((s for s in sessions if s.get("id") == session_id and not s.get("archived")), None)
+    if session is None:
         return "not running"
+    status = session.get("status")
+    # agent-deck's "waiting" also covers a finished turn at an empty prompt that nobody has looked at in agent-deck
+    # yet; only its "interactive-menu" substate (a question or a permission prompt) is waiting for an answer.
+    if status == "waiting" and session.get("substate") != "interactive-menu":
+        return "idle"
     return status if status in STATES else "unknown"
 
 
