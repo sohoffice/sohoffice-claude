@@ -29,6 +29,7 @@ just install-idle-guard
 | 被擋下超過 10 分鐘才再送 | 還是閒置的話，再擋一次 |
 | slash command（例如 `/clear`、`/compact`）、`!` 開頭的 shell 指令 | 放行 |
 | Claude Code 自己送的提示：背景工作通知、排程、其他 session 的訊息 | 放行 |
+| 腳本打進 session 的訊息：開頭是 `[小寫-名稱]` 或 `[agent-deck from:…]` | 放行 |
 | 子代理（輸入帶有 `agent_id`）、新的對話（還沒有回覆） | 放行 |
 
 擋下時，Claude Code 顯示 hook 的說明，後面接著 `Original prompt:` 和剛才送出的文字，可以從那裡複製再送。閒置時間從 transcript 裡主對話最後一則回覆或最後一次壓縮的時間算起，取較晚的那個。子代理的回覆不算；Claude Code 自己寫的 assistant 列（`model` 為 `<synthetic>`，例如 API 錯誤、用量上限或 `No response requested.`）也不算，因為它們沒有更新快取。被擋下的時間記在 `~/.local/state/sohoffice-claude/idle-guard/<session id>`，放行時刪掉。hook 出錯時只寫到 stderr，並以 exit 0 結束，不會擋下提示。
@@ -42,9 +43,10 @@ hook 收到的輸入沒有欄位說明提示從哪裡來，transcript 的那一�
 - `Another Claude session sent a message`：其他 session 的訊息
 - `The coordinator sent a message`
 - `Your claude.ai usage limit has reset`
-- `[session-watchdog]`：這個 repo 的 session-watchdog 用 `agent-deck session send` 打進 session 的通知
 
-orchestrator-continue 在 `/clear` 之後送出的下一件工作進的是新對話，不會被擋。Owner 自己打的話若剛好以 `<` 開頭，也會放行。
+腳本用 `agent-deck session send` 打進 session 的訊息，在 hook 看來和 Owner 打的字一樣，所以也看開頭（#117）。以方括號括住的小寫名稱開頭、名稱裡至少有一個 `-` 的訊息會放行，例如這個 repo 的 session-watchdog 送的 `[session-watchdog]`、orchestrator-continue 的 `[orchestrator-continue]`，以及專案自己的腳本，例如 `[orchestrator-checkin]`。別的 agent-deck session 送來的 `[agent-deck from:<id>]` 也放行。這裡用的是格式而不是名稱清單，所以專案的腳本只要照這個格式開頭，不必把名稱加進這個 repo。`[x]`、`[todo]`、`[WIP]` 這類沒有 `-` 或有大寫字母的開頭仍然會擋。
+
+orchestrator-continue 在 `/clear` 之後送出的下一件工作進的是新對話，本來就不會被擋。Owner 自己打的話若剛好以 `<` 或上面的格式開頭，也會放行。
 
 ## 費用怎麼算
 
@@ -56,4 +58,4 @@ orchestrator-continue 在 `/clear` 之後送出的下一件工作進的是新對
 python3 -B idle-guard/test-idle-guard.py
 ```
 
-涵蓋：閒置超過 1 小時擋下並列出詞元數和費用；1 小時內放行；擋下後 10 分鐘內放行一次，超過 10 分鐘再擋；Claude Code 自己送的提示、slash command、`!` 指令、子代理和新對話放行；子代理的回覆和 Claude Code 自己寫的 assistant 列不算；壓縮算作最後的活動，並以壓縮後的大小計算；5 分鐘快取和不認得的模型的算法；輸入或 transcript 壞掉時不擋；輸出在 10,000 字元的上限內；安裝程式只註冊一次、保留其他 hook 和設定檔權限，註冊的指令能執行。
+涵蓋：閒置超過 1 小時擋下並列出詞元數和費用；1 小時內放行；擋下後 10 分鐘內放行一次，超過 10 分鐘再擋；Claude Code 自己送的提示、腳本打進 session 的訊息、slash command、`!` 指令、子代理和新對話放行，Owner 打的 `[x]`、`[todo]` 這類開頭仍會擋；子代理的回覆和 Claude Code 自己寫的 assistant 列不算；壓縮算作最後的活動，並以壓縮後的大小計算；5 分鐘快取和不認得的模型的算法；輸入或 transcript 壞掉時不擋；輸出在 10,000 字元的上限內；安裝程式只註冊一次、保留其他 hook 和設定檔權限，註冊的指令能執行。

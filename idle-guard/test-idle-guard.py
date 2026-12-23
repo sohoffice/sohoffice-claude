@@ -120,9 +120,24 @@ class HookTest(unittest.TestCase):
                        "The coordinator sent a message while you were working:",
                        "[SYSTEM NOTIFICATION - NOT USER INPUT] This is an automated event",
                        "Your claude.ai usage limit has reset. Continue.", '<wake reason="mention">',
-                       "[session-watchdog] Your subagent has been silent for 20 minutes"):
+                       ):
             self.assertIsNone(self.blocked(home.run(prompt)), prompt)
         self.assertFalse(home.state.exists())
+
+    def test_prompts_scripts_type_go_through(self):
+        home = self.home([reply(2 * HOUR)])
+        for prompt in ("[session-watchdog] Your subagent has been silent for 20 minutes",
+                       "[orchestrator-checkin] The reviewer run b1 has finished",
+                       "[orchestrator-continue] Next: plan #42",
+                       "[agent-deck from:3fa9c1d2] Please review PR #7"):
+            self.assertIsNone(self.blocked(home.run(prompt)), prompt)
+        self.assertFalse(home.state.exists())
+
+    def test_bracketed_text_the_owner_types_is_still_blocked(self):
+        for prompt in ("[x] done, go on", "[todo] write the tests", "[WIP] keep going", "[Orchestrator-checkin] hi",
+                       "Re [session-watchdog]: why?", "[agent-deck from:] hi"):
+            home = self.home([reply(2 * HOUR)])
+            self.assertIsNotNone(self.blocked(home.run(prompt)), prompt)
 
     def test_slash_and_shell_commands_go_through(self):
         home = self.home([reply(2 * HOUR)])

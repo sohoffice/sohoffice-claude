@@ -7,12 +7,13 @@ write would take and what it would cost, and suggests /clear. The same session's
 any content, goes through.
 
 It blocks only prompts the Owner typed: slash commands, subagents, and prompts Claude Code makes itself (background
-task notifications, scheduled tasks, other sessions' messages) always go through, recognised by how their text
+task notifications, scheduled tasks, other sessions' messages) and messages scripts type into the session always go through, recognised by how their text
 starts, since the hook's input does not say where a prompt came from. It never blocks on an error: errors go to
 stderr and it exits 0.
 """
 import json
 import os
+import re
 import sys
 import time
 from datetime import datetime
@@ -23,10 +24,15 @@ TAIL = 4 << 20  # bytes read from the end of the transcript to find the last rep
 STATE = os.path.join(os.path.expanduser("~"), ".local", "state", "sohoffice-claude", "idle-guard")
 
 # Prompts sent without the Owner typing them, as they start: task notifications and scheduled tasks are tags, the
-# next three are Claude Code's fixed wording for another session's or the coordinator's message and for a usage limit
-# reset, and the last is this repository's session-watchdog, which types its notice into the session.
+# others are Claude Code's fixed wording for another session's or the coordinator's message and for a usage limit
+# reset.
 MACHINE = ("<", "[SYSTEM NOTIFICATION", "Another Claude session sent a message", "The coordinator sent a message",
-           "Your claude.ai usage limit has reset", "[session-watchdog]")
+           "Your claude.ai usage limit has reset")
+# Prompts a script types into the session, such as with `agent-deck session send` (#117): they start with the
+# script's name in brackets, lower case with at least one hyphen (`[session-watchdog]`, a project's
+# `[orchestrator-checkin]`), or with agent-deck's tag for another session's message (`[agent-deck from:<id>]`).
+# A pattern, not a list, so a project's script needs no entry in this repository.
+SCRIPT = re.compile(r"\[(?:[a-z][a-z0-9]*(?:-[a-z0-9]+)+|agent-deck from:[^\]\n]+)\]")
 
 # Base input price in USD per million tokens, from https://platform.claude.com/docs/en/about-claude/pricing
 # (2026-12-23). A cache write costs 2x base for the 1-hour cache and 1.25x for the 5-minute one. Longest prefix wins.
@@ -109,7 +115,7 @@ def main():
     if not isinstance(event, dict) or event.get("agent_id"):
         return
     prompt = (event.get("prompt") or "").lstrip()
-    if prompt.startswith(("/", "!")) or prompt.startswith(MACHINE):
+    if prompt.startswith(("/", "!")) or prompt.startswith(MACHINE) or SCRIPT.match(prompt):
         return
     session, path = event.get("session_id"), event.get("transcript_path")
     if not session or not path or not os.path.exists(path):
