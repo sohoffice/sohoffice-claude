@@ -218,7 +218,8 @@ class Cmux:
         return None  # cmux refuses to send over a draft, so the send itself checks it
 
     def clear(self):
-        return subprocess.run(["cmux", "send", "--surface", self.target, "/clear\\n"], capture_output=True, text=True)
+        return subprocess.Popen(["cmux", "send", "--surface", self.target, "/clear\\n"],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
     def clear_outcome(self, r):
         """SENT or REFUSED: cmux sends nothing when it fails."""
@@ -277,20 +278,22 @@ class AgentDeck:
         return {int(p) for p in r.stdout.split() if p.isdigit()} if r.returncode == 0 else set()
 
     def clear(self):
-        return subprocess.run(["agent-deck", "session", "command", self.target, "/clear", "--json"],
-                              capture_output=True, text=True)
+        return subprocess.Popen(["agent-deck", "session", "command", self.target, "/clear", "--json"],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
     def clear_outcome(self, r):
         """SENT, UNSEEN or REFUSED, from the result `session command --json` prints.
 
-        `ok` is true when the /clear took. A failure has a `code`: `verify_timeout` when the /clear was submitted but
-        not seen to take in time, another, such as `composer_draft`, when it was not submitted or failed. A result that
-        cannot be read counts as refused.
+        `ok` is true when the /clear took. A failure has a `code`, and `steps` lists what was done: one with the step
+        `submitted`, such as `verify_timeout` or a `dialog_open` seen after it, may still have taken; one without, such
+        as `composer_draft`, typed nothing or did not submit it. A result that cannot be read counts as refused.
         """
         result = json_object(r.stdout)
         if result.get("ok") is True:
             return SENT
-        return UNSEEN if result.get("code") == "verify_timeout" else REFUSED
+        steps = result.get("steps")
+        submitted = isinstance(steps, list) and "submitted" in steps
+        return UNSEEN if submitted or result.get("code") == "verify_timeout" else REFUSED
 
     def send_file(self, path):
         return subprocess.run(["agent-deck", "session", "send", self.target, "--no-tag", "--require-input-prompt",
@@ -488,28 +491,52 @@ def run(args):
                 log(f"cancelled: {reason}")
                 return 0
 
-    # 4. Clear and check the conversation changed. A /clear agent-deck submitted but did not see take may
-    #    still have taken, so look briefly then; after a refused one, never.
-    r = backend.clear()
-    outcome = backend.clear_outcome(r)
-    log(f"/clear exit {r.returncode}: {(r.stdout + r.stderr).strip()[:500]}")
-    if outcome == REFUSED:
-        log("gave up: /clear was not sent, for example because someone is typing in the prompt; nothing sent")
+    # 4. Clear and check the conversation changed.
+    cleared = clear(pid, backend, base["sessionId"])
+    if not cleared:
         return 1
-    deadline = time.time() + (CLEAR_WAIT if outcome == SENT else min(CLEAR_WAIT, 10))
-    while True:
-        if not alive(pid):
-            log("cancelled: the claude process ended; nothing sent")
-            return 1
-        cleared = claude_state(pid).get("sessionId")
-        if cleared and cleared != base["sessionId"]:
-            break
-        if time.time() > deadline:
-            log("gave up: the conversation did not change after /clear; nothing sent")
-            return 1
-        time.sleep(min(POLL, 2))
     log("the conversation was cleared")
     return send(pid, backend, cleared, project, args.message)
+
+
+def clear(pid, backend, before):
+    """Run /clear and return the new conversation's ID, or None, having logged why, when it did not change.
+
+    The conversation is watched while the backend runs: agent-deck can take minutes to see a /clear that took (#97), so
+    once the conversation changes its check is stopped. A /clear agent-deck submitted but did not see take may still
+    have taken, so look briefly after it ends; after a refused one, never. Its result is read before the conversation,
+    so a conversation someone else cleared while agent-deck refused counts as not ours.
+    """
+    proc = backend.clear()
+    deadline = None
+    while True:
+        if deadline is None and proc.poll() is not None:
+            out, err = proc.communicate()
+            r = subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
+            log(f"/clear exit {r.returncode}: {(out + err).strip()[:500]}")
+            outcome = backend.clear_outcome(r)
+            if outcome == REFUSED:
+                log("gave up: /clear was not sent, for example because someone is typing in the prompt; nothing sent")
+                return None
+            deadline = time.time() + (CLEAR_WAIT if outcome == SENT else min(CLEAR_WAIT, 10))
+        if not alive(pid):
+            log("cancelled: the claude process ended; nothing sent")
+            break
+        cleared = claude_state(pid).get("sessionId")
+        if cleared and cleared != before:
+            if deadline is None:
+                log(f"the conversation changed while {backend.name} was still checking the /clear; check stopped")
+                proc.terminate()
+                proc.communicate()
+            return cleared
+        if deadline is not None and time.time() > deadline:
+            log("gave up: the conversation did not change after /clear; nothing sent")
+            break
+        time.sleep(min(POLL, 1))
+    if proc.poll() is None:
+        proc.terminate()
+        proc.communicate()
+    return None
 
 
 def send(pid, backend, cleared, project, message):
@@ -523,7 +550,8 @@ def send(pid, backend, cleared, project, message):
             time.sleep(min(POLL, 2))
             continue
         if reason:
-            log(f"gave up: {reason}; {'nothing more' if sent else 'nothing'} sent")
+            log(f"gave up: {reason}; {'nothing more' if sent else 'nothing'} sent; the conversation was cleared,"
+                f" and the next piece of work is in {message}")
             return 1
         if sent and not backend.resend:
             log(f"gave up: {backend.name} may have delivered it anyway, so it is not sent again;"

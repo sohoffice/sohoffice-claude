@@ -89,9 +89,9 @@ orchestrator-continue --cancel
    等這一輪結束和緩衝期間，剛好讀不到 Claude Code 的紀錄時（例如它正在改寫），那一次不算數，下一次再讀；連續 4 次都讀不到才取消。
 3. **夜間停工時段。** 時段內一樣持續檢查，有動作就取消。
 4. **清空。**
-   - 送出 `/clear`，再確認 Claude Code 紀錄裡的 `sessionId` 換成一個新的值。60 秒內沒換，或讀不到紀錄，就什麼都不送，並寫進記錄。cmux 的 `/clear` 回報失敗時，就此結束，什麼都不送：這時對話若換了，是人自己清空的。agent-deck 則看 `session command --json` 的結果：`ok` 是 `true` 才算送出；`code` 是 `verify_timeout` 時，代表已經送出、只是逾時沒看到結果，所以再看 10 秒的 `sessionId`；其他失敗（例如有草稿時的 `composer_draft`）和讀不懂的結果，都就此結束，什麼都不送。
+   - 送出 `/clear`，再確認 Claude Code 紀錄裡的 `sessionId` 換成一個新的值。送出的指令還在跑時就開始每秒看一次 `sessionId`，一換就往下走；agent-deck 這時若還在確認畫面，就停掉它，不等它回報（#97）。指令結束後 60 秒內沒換，或讀不到紀錄，就什麼都不送，並寫進記錄。指令的結果先於 `sessionId` 判斷：cmux 的 `/clear` 回報失敗時，就此結束，什麼都不送：這時對話若換了，是人自己清空的。agent-deck 則看 `session command --json` 的結果：`ok` 是 `true` 才算送出；失敗時，`code` 是 `verify_timeout`，或 `steps` 裡有 `submitted`（例如送出後才看到對話框的 `dialog_open`），代表已經送出、只是沒看到結果，所以再看 10 秒的 `sessionId`；其他失敗（例如有草稿時的 `composer_draft`）和讀不懂的結果，都就此結束，什麼都不送。
    - 確認後送出訊息。訊息開頭說明它是怎麼來的，也說明它不是 Owner 傳的，以及它可能被標成貼上的文字（agent-deck 送出的訊息會包在 `<pasted_content>` 裡），但仍然是要接著做的事；接著是專案的 `instructions`，最後是協調者寫的下一件事。
-   - 每次送出之前，都確認 Claude 程序還在、對話沒有再換，而且新對話裡除了 `/clear` 之外還沒有任何訊息或回覆；不符合就停下，不再送。
+   - 每次送出之前，都確認 Claude 程序還在、對話沒有再換，而且新對話裡除了 `/clear` 之外還沒有任何訊息或回覆；不符合就停下，不再送。例如 Owner 在清空後馬上 `/resume` 到別的對話：這時記錄裡會寫明對話已經清空，以及下一件事存在哪個檔案。
    - 讀不到 Claude Code 的紀錄時（例如它剛好在改寫），先不送，隔一下再讀，最多等 120 秒。
    - cmux 送不出去時，在上面的條件下重試 120 秒；還是不行，就改送一行，指向存著訊息的檔案。cmux 遇到草稿會拒絕送出，所以失敗代表沒有留下東西。
    - agent-deck 送出失敗時不重試，也不改送一行：它的失敗可能是訊息其實已經進了佇列或打進輸入框，重送會送兩次。記錄裡會寫明訊息檔案在哪。
@@ -102,7 +102,7 @@ Claude 程序的找法：從自己往上找 `ps` 裡第一個 `claude` 程序。
 
 要用 cmux 還是 agent-deck：環境變數會往下繼承，所以從 cmux 分頁裡啟動的 agent-deck 工作階段，也會帶著那個分頁的 `CMUX_SURFACE_ID`。因此只有 `CMUX_CLAUDE_PID` 正好是上面找到的 Claude 程序時才用 cmux。`AGENTDECK_INSTANCE_ID` 也會繼承，所以用 agent-deck 之前，先用 `agent-deck session show --json` 找到工作階段的 tmux，再用 `tmux list-panes` 確認這個 Claude 程序在它的窗格裡，而且那些窗格底下沒有別的 Claude 程序。有第二個時（例如分割窗格再開一個，或從 Claude 裡再啟動 Claude），它們帶著同一個 ID，`/clear` 可能送到另一個，所以拒絕執行。都不符合也拒絕執行。
 
-在 agent-deck 裡，Claude Code 的主題不能是 `dark-ansi`：`/clear` 後面的灰色參數提示 `[name]`，在這個主題下會被 agent-deck（1.16.41 實測，1.16.45 的程式碼相同）當成別人打的字，所以每次都回報 `type_mismatch` 而不送出，並把 `/clear ` 留在輸入框裡。`dark` 主題沒有這個問題。在 cmux 裡不受影響。另外，實測時 `/clear` 已經生效，agent-deck 仍等滿 2 分鐘才回報 `verify_timeout`，所以清空後可能要過 2 分鐘才送出下一件事。
+在 agent-deck 裡，Claude Code 的主題不能是 `dark-ansi`：`/clear` 後面的灰色參數提示 `[name]`，在這個主題下會被 agent-deck（1.16.41 實測，1.16.45 的程式碼相同）當成別人打的字，所以每次都回報 `type_mismatch` 而不送出，並把 `/clear ` 留在輸入框裡。`dark` 主題沒有這個問題。在 cmux 裡不受影響。另外，Claude Code 2.1.355 之後，`/clear` 已經生效，agent-deck（1.16.41 實測，1.16.46 的版本說明也沒有提到修正）仍等滿 2 分鐘才回報 `verify_timeout`。所以 orchestrator-continue 不等它回報，看到 `sessionId` 換了就送出下一件事（#97）。
 
 對話紀錄的位置：啟動時從 Claude Code 的紀錄取得 `sessionId` 和 `cwd`，在 `~/.claude/projects/` 下用 `cwd` 推算的資料夾裡找；找不到就在所有專案資料夾裡找，還是沒有就拒絕執行，因為看不到對話紀錄就無法發現有人說話。session-watchdog 也從同一份紀錄推算路徑，但兩支腳本分開安裝，找不到時的做法也不同（它改用 agent-deck 記下的路徑），所以這十幾行不共用。
 
