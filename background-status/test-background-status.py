@@ -157,7 +157,7 @@ class WorkTest(unittest.TestCase):
                         "uvicorn app:app \\\n  --port 8000", "npx vite > vite.log 2>&1", "vite dev 2>&1 | tee vite.log",
                         "npm run api & npm run dev & wait", "tail -f app.log | grep error",
                         "npm run dev 2>&1 | head -50", "npm run dev | grep -q ready",
-                        "npm run dev &\nsleep 5; curl -s localhost:3000\nwait"):
+                        "npm run dev &\nsleep 5; curl -s localhost:3000\nwait", "pkill -f vite; npm run dev & wait"):
             self.assertTrue(background_work.long_lived(command), command)
         for command in ("~/.claude/skills/pr-review/run-review.sh p.md out.md", "gh pr checks 74 --watch", "npm test",
                         "npm run build", "npm run dev:build", "npm run start:ci", "vite build", "docker compose up -d",
@@ -167,7 +167,8 @@ class WorkTest(unittest.TestCase):
                         "tail --pid=123 -f build.log", "tail -f app.log | grep -m1 ready", "tail -f a.log | grep -q ready",
                         "tail -f a.log | head -5", "docker compose up --abort-on-container-exit",
                         "docker compose up --exit-code-from tests", "docker compose up --wait", "npx vite build",
-                        "while kill -0 1; do sleep 5; done", "pytest", "wait", "npm test & npm run lint & wait", "", None):
+                        "while kill -0 1; do sleep 5; done", "pytest", "wait", "npm test & npm run lint & wait",
+                        "npm run dev &\nnpx playwright test\nkill %1\nwait", "", None):
             self.assertFalse(background_work.long_lived(command), command)
 
     def test_shell_that_ended_does_not_count(self):

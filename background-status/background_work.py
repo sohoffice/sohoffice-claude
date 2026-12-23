@@ -17,8 +17,10 @@ KINDS = ("subagent", "shell", "monitoring")  # in order of precedence
 SHELL_HOLD = 180  # seconds a long-lived background shell counts as work
 # A shell's command splits into the commands it runs one after another: at a newline that does not end in "\", ";",
 # "&&", "||" and a lone "&" (not "2>&1", "&>" or "|&"). The shell ends when the last of them ends, so only that one,
-# the first program of its pipeline, tells a long-lived shell; a last "wait" waits on every command before it.
+# the first program of its pipeline, tells a long-lived shell; a last "wait" waits on every command before it, except
+# those started before the last "kill", "pkill" or "killall", which may have stopped them.
 STEPS = re.compile(r"\n|;|&&|\|\||(?<![<>&|])&(?![>&])")
+KILL = re.compile(r"(?:kill|pkill|killall)\b")
 # Words before the program that only start it: variable settings, launchers, a path, "python -m".
 PREFIX = re.compile(r"(?:\w+=\S*\s+|(?:exec|nohup|env|time|npx|bunx|uv\s+run|poetry\s+run|bundle\s+exec)\s+"
                     r"|python[\d.]*\s+-m\s+)*(?:\S*/)?")
@@ -41,7 +43,8 @@ def long_lived(command):
     """Whether a background shell running this command waits on a program that runs until stopped (#112)."""
     steps = [step.strip() for step in STEPS.split((command or "").replace("\\\n", " ")) if step.strip()]
     if len(steps) > 1 and steps[-1] == "wait":
-        return any(long_lived_step(step) for step in steps if step != "wait")
+        kills = [i for i, step in enumerate(steps) if KILL.match(step, PREFIX.match(step).end())]
+        return any(long_lived_step(step) for step in steps[kills[-1] + 1 if kills else 0:] if step != "wait")
     return bool(steps) and long_lived_step(steps[-1])
 
 
