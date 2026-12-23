@@ -15,8 +15,10 @@ cat > "$tmp/bin/ssh" <<'EOF'
 [ "$1" = -G ] && { printf 'user agent\nidentitiesonly yes\nidentityfile ~/.ssh/agent-modern-caffeine_ed25519\n'; exit 0; }
 [ -n "${UNREACHABLE:-}" ] && { echo "ssh: connect to host modern-caffeine port 22: Operation timed out" >&2; exit 255; }
 for a in "$@"; do case $a in -O|-N) exit 0 ;; esac; done
-# The owner_requests read: run its command here, on the script it was sent.
-case "${@: -1}" in *"python3 - "*) exec sh -c "${@: -1}" ;; esac
+# The remote_status read: run its command here, on the script it was sent, in a shell that is not a login shell,
+# whose profile would put the system's tmux and ps ahead of the stubs.
+command=${@: -1}
+case $command in *"python3 - "*) exec sh -c "${command/bash -lc/bash -c}" ;; esac
 printf '%s' "$DECK"
 EOF
 # The stub cmux: `tree` prints one workspace holding this tab, titled $TITLE; `rename-tab` records its arguments.
@@ -27,7 +29,20 @@ case " $* " in
   *" rename-tab "*) printf '%s\n' "$*" >> "$RENAMES" ;;
 esac
 EOF
-chmod +x "$tmp/bin/ssh" "$tmp/bin/cmux"
+# The stub tmux gives every session's pane the process 4242, and the stub ps says that process started at $LSTART,
+# an hour ago; with NOPANE set, tmux knows no such session.
+cat > "$tmp/bin/tmux" <<'EOF'
+#!/usr/bin/env bash
+[ -n "${NOPANE:-}" ] && { echo "can't find session" >&2; exit 1; }
+echo 4242
+EOF
+cat > "$tmp/bin/ps" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$LSTART"
+EOF
+chmod +x "$tmp/bin/ssh" "$tmp/bin/cmux" "$tmp/bin/tmux" "$tmp/bin/ps"
+LSTART=$(python3 -c 'import time; print(time.strftime("%a %b %e %H:%M:%S %Y", time.localtime(time.time() - 3600)))')
+export LSTART
 
 failed=0
 run() {
@@ -94,7 +109,7 @@ expect "no names without a title" "[]" \
 # requests <transcript lines>: the Owner's requests counted on the machine from that transcript.
 requests() {
   printf '%s\n' "$@" > "$tmp/t.jsonl"
-  run "from remote_sessions import owner_requests; print(owner_requests('agent@modern-caffeine', '$tmp/t.jsonl')[1])"
+  run "from remote_sessions import remote_read; print(remote_read('agent@modern-caffeine', '$tmp/t.jsonl')[1])"
 }
 reply='{"type":"assistant","message":{"content":[{"type":"text","text":"Done.\n\n### 需要你做的事\n\n1. **Pick:**\n   a. x\n   b. y\n2. **Approve**\n"}]}}'
 expect "requests of the last reply" 2 "$(requests "$reply")"
@@ -104,12 +119,12 @@ expect "none once the Owner wrote" 0 "$(requests "$reply" '{"type":"user","messa
 cached() {
   printf '%s\n' "$@" > "$tmp/t.jsonl"
   run "
-from remote_sessions import owner_requests
+from remote_sessions import remote_read
 d, p = 'agent@modern-caffeine', '$tmp/t.jsonl'
-stamp, n = owner_requests(d, p)
-print(n, owner_requests(d, p, (stamp, 7))[1], end=' ')
+stamp, n, _, _ = remote_read(d, p)
+print(n, remote_read(d, p, (stamp, 7, '', None))[1], end=' ')
 open(p, 'a').write('{\"type\":\"user\",\"message\":{\"content\":\"ok\"}}\\n')
-print(owner_requests(d, p, (stamp, 7))[1])"
+print(remote_read(d, p, (stamp, 7, '', None))[1])"
 }
 expect "an unchanged transcript keeps the last count" "2 7 0" "$(cached "$reply")"
 # recorded <name> <conversation> <transcript lines>: the requests counted for a session named harness or
@@ -123,8 +138,8 @@ recorded() {
   printf '%s\n' "$reply" > "$tmp/t.jsonl"
   [ $# -gt 0 ] && printf '%s\n' "$@" > "$tmp/$conversation.jsonl"
   printf '%s\n' "$conversation" > "$records/$name"
-  run "from remote_sessions import owner_requests
-print(owner_requests('agent@modern-caffeine', '$tmp/t.jsonl', None, ['harness', 'duck-king harness'])[1])"
+  run "from remote_sessions import remote_read
+print(remote_read('agent@modern-caffeine', '$tmp/t.jsonl', None, ['harness', 'duck-king harness'])[1])"
 }
 cleared=11111111-2222-3333-4444-555555555555
 one='{"type":"assistant","message":{"content":[{"type":"text","text":"### 需要你做的事\n\n1. **Approve**\n"}]}}'
@@ -142,17 +157,70 @@ newest() {
   printf '%s\n' "$quiet" > "$records/$1"
   printf '%s\n' "$cleared" > "$records/$2"
   touch -t 202601010000 "$records/$1"
-  run "from remote_sessions import owner_requests
-print(owner_requests('agent@modern-caffeine', '$tmp/t.jsonl', None, ['harness', 'duck-king harness'])[1])"
+  run "from remote_sessions import remote_read
+print(remote_read('agent@modern-caffeine', '$tmp/t.jsonl', None, ['harness', 'duck-king harness'])[1])"
 }
 quiet=22222222-2222-3333-4444-555555555555
 expect "the newer of two records, under the group's name" 1 "$(newest harness "duck-king harness")"
 expect "the newer of two records, under the title" 1 "$(newest "duck-king harness" harness)"
 rm -f "$records"/*
 expect "none for a missing transcript" 0 \
-  "$(run "from remote_sessions import owner_requests; print(owner_requests('agent@modern-caffeine', '$tmp/none.jsonl')[1])")"
+  "$(run "from remote_sessions import remote_read; print(remote_read('agent@modern-caffeine', '$tmp/none.jsonl')[1])")"
 expect "none for an unreachable machine" 0 \
-  "$(UNREACHABLE=1 run "from remote_sessions import owner_requests; print(owner_requests('agent@modern-caffeine', '$tmp/t.jsonl')[1])")"
+  "$(UNREACHABLE=1 run "from remote_sessions import remote_read; print(remote_read('agent@modern-caffeine', '$tmp/t.jsonl')[1])")"
+
+# state <agent-deck status> <substate> <background_work> <transcript lines>: the state the tab shows for session
+# abc-123, whose transcript is t.jsonl holding the lines (none: no transcript), with no role-context record.
+state() {
+  local status=$1 substate=$2 work=$3; shift 3
+  rm -f "$tmp/t.jsonl"
+  [ $# -gt 0 ] && printf '%s\n' "$@" > "$tmp/t.jsonl"
+  DECK="[{\"id\":\"abc-123\",\"status\":\"$status\",\"substate\":\"$substate\",\"background_work\":$work,\"transcript_path\":\"$tmp/t.jsonl\",\"tmux_session\":\"agentdeck_harness_1\",\"title\":\"harness\"}]" \
+    run "from remote_sessions import read_state; print(read_state('agent@modern-caffeine', 'abc-123', {})[0])"
+}
+# at <seconds ago>: a transcript timestamp.
+at() {
+  python3 -c 'import sys, time; from datetime import datetime, timezone
+print(datetime.fromtimestamp(time.time() - float(sys.argv[1]), timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"))' "$1"
+}
+# launched <seconds ago> <id>, shell <seconds ago> <id>, ended <id>: a background subagent started, a background
+# shell started, and the notification that the work ended.
+launched() {
+  printf '{"type":"user","timestamp":"%s","toolUseResult":{"agentId":"%s","isAsync":true,"status":"async_launched"},"message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"started"}]}}' "$(at "$1")" "$2"
+}
+shell() {
+  printf '{"type":"user","timestamp":"%s","toolUseResult":{"stdout":"","backgroundTaskId":"%s"},"message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":"started"}]}}' "$(at "$1")" "$2"
+}
+ended() {
+  printf '{"type":"user","timestamp":"%s","message":{"content":"<task-notification>\\n<task-id>%s</task-id>\\n<status>completed</status>\\n</task-notification>"}}' "$(at 1)" "$1"
+}
+expect "a subagent agent-deck misses" subagent "$(state waiting idle-at-empty-prompt null "$(launched 60 a1)")"
+expect "a background shell agent-deck misses" shell "$(state waiting idle-at-empty-prompt null "$(shell 60 b1)")"
+expect "work that ended" idle "$(state waiting idle-at-empty-prompt null "$(launched 60 a1)" "$(ended a1)")"
+expect "work started before the claude process" idle \
+  "$(state waiting idle-at-empty-prompt null "$(launched 7200 a1)")"
+expect "a long-lived shell after 3 minutes, as on a local tab" idle \
+  "$(state running background-work '{"kind":"bash"}' "$(shell 600 b1)")"
+expect "a session at a permission prompt stays waiting" waiting \
+  "$(state waiting interactive-menu null "$(launched 60 a1)")"
+expect "a running turn stays running" running "$(state running "" null "$(launched 60 a1)")"
+expect "agent-deck's work when the transcript is gone" subagent \
+  "$(state running background-work '{"kind":"agent"}')"
+expect "agent-deck's work when the claude process is not found" monitoring \
+  "$(NOPANE=1 state waiting watching '{"kind":"monitor"}' "$(launched 60 a1)")"
+# timed <until offset>: a second read given the first's stamp, with a made-up count and a timed work that stops
+# counting <until offset> seconds from now: the made-up count is kept until then, and read again after.
+timed() {
+  printf '%s\n' "$(shell 60 b1)" > "$tmp/t.jsonl"
+  run "
+import time
+from remote_sessions import remote_read
+d, p, pane = 'agent@modern-caffeine', '$tmp/t.jsonl', 'agentdeck_harness_1'
+stamp, n, work, until = remote_read(d, p, None, (), pane)
+print(work, round(until - time.time()), remote_read(d, p, (stamp, 7, 'shell', time.time() + $1), (), pane)[1])"
+}
+expect "a timed work's stamp is kept until it stops counting" "shell 120 7" "$(timed 60)"
+expect "and read again once it has" "shell 120 0" "$(timed -1)"
 
 # folder <home>: where the shared connections' sockets go for that home, or None when a socket would not fit.
 folder() {

@@ -56,17 +56,17 @@ cmux 的 hook 看不到別台機器上的 session。`run-cmux-up` 替它開的�
 
 - `stopped`、`error`：agent-deck 回報的狀態。
 - `waiting`：agent-deck 回報 `waiting`，而且 substate 是要有人處理的：`interactive-menu`（開著問題或權限提示）、`usage-limit`、`model-limit`、`account-blocked`（用量上限、model 不能用、帳號被擋）。agent-deck 其他的 `waiting`（做完一輪、停在空提示列）顯示成 Idle。
-- `subagent`、`shell`、`monitoring`：回合已經結束，但它在背景開的工作還在跑（#83），依 agent-deck 的 `background_work.kind`：
-  - `subagent`（Waiting for subagent）：背景的 subagent 或 workflow（`agent`、`workflow`）。
-  - `shell`（Waiting for shell）：背景的 shell（`bash`），從它啟動起最多 3 分鐘（agent-deck 的 `background_shell_hold`）。之後還開著的長駐 shell，例如 dev server 或 `gh-tickets-watch`，顯示 Idle：開著它的 session 回合已經結束，只是在等外面的事，可以接新工作。
-  - `monitoring`（Monitoring）：開著的 Monitor（`monitor`、`watcher`）。
-  agent-deck 一次只回報一種背景工作。正在跑的回合顯示 Running，開著問題或權限提示顯示 Needs input，都優先於這三種。
+- `subagent`、`shell`、`monitoring`：回合已經結束，但它在背景開的工作還在跑（#83）。跟本機分頁一樣從 transcript 判斷，只算那個 claude 程序（agent-deck 的 tmux session 裡的程序）啟動後開的工作（#92）；規則見 [background-status README](../background-status/README.md#哪些工作算)：
+  - `subagent`（Waiting for subagent）：背景的 subagent 或 workflow。
+  - `shell`（Waiting for shell）：背景的 shell，從它啟動起最多 3 分鐘。之後還開著的長駐 shell，例如 dev server 或 `gh-tickets-watch`，顯示 Idle：開著它的 session 回合已經結束，只是在等外面的事，可以接新工作。
+  - `monitoring`（Monitoring）：開著的 Monitor。
+  一次只顯示一種，順序是 subagent、shell、monitoring。正在跑的回合顯示 Running，開著問題或權限提示顯示 Needs input，都優先於這三種。transcript 或 claude 程序找不到時，才用 agent-deck 的 `background_work.kind`（`agent`、`workflow` 是 subagent，`bash` 是 shell，`monitor`、`watcher` 是 monitoring）：agent-deck 會漏報，例如背景 subagent 還在跑時回報 `background_work: null`，session 就顯示成 Idle。
 - `not running`：agent-deck 沒列出這個 session。
 - `offline`：連不上那台機器，例如沒連 VPN。
 - `unknown`：agent-deck 之後新增、這裡還不認得的狀態。
 - 標題後面沒有狀態（顯示 Remote）：分頁是這個功能加入前開的，或還沒讀到第一次。
 
-回合結束時（`idle`、`waiting`、`subagent`、`shell`、`monitoring`），它也把 `background-status/owner_requests.py` 透過同一條 SSH 連線送到那台機器，數最後一則回覆的請求。讀的是 role-context hook 在那台記下的當下對話（記錄的名稱是 agent-deck 的標題，或 `<群組> <標題>`），沒有紀錄或那份 transcript 已不在時，才用 agent-deck 列出的 `transcript_path`：agent-deck 的紀錄不會跟著 `/clear` 換成新對話（#77、#93）。算出數字後在狀態後面加上 ` · owner <n>`。Owner 回覆後，transcript 一有新訊息就算 0，最多晚 10 秒。transcript 的修改時間和大小沒變時，那台只回報這兩者，不再讀 transcript，沿用上次的數字。
+回合結束時（`idle`、`waiting`、`subagent`、`shell`、`monitoring`），它把 `background-status/remote_status.py` 透過同一條 SSH 連線送到那台機器，判斷上面說的背景工作，並數最後一則回覆的請求。讀的是 role-context hook 在那台記下的當下對話（記錄的名稱是 agent-deck 的標題，或 `<群組> <標題>`），沒有紀錄或那份 transcript 已不在時，才用 agent-deck 列出的 `transcript_path`：agent-deck 的紀錄不會跟著 `/clear` 換成新對話（#77、#93）。算出數字後在狀態後面加上 ` · owner <n>`。Owner 回覆後，transcript 一有新訊息就算 0，最多晚 10 秒。transcript 的修改時間、大小和 claude 程序的啟動時間都沒變時，那台只回報這幾項，不再讀 transcript，沿用上次的結果；背景 shell 滿 3 分鐘或 Monitor 到期的時間一到，就再讀一次。
 
 ## 等 Owner 處理的請求
 

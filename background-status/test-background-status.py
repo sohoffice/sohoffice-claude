@@ -274,26 +274,6 @@ class OwnerRequestsTest(unittest.TestCase):
         image = {"type": "user", "message": {"content": [{"type": "image"}, {"type": "text", "text": "[Image #1]"}]}}
         self.assertIsNone(owner_requests.last_reply(self.transcript(reply, image)))
 
-    def test_from_transcript_runs_as_a_program(self):
-        with tempfile.TemporaryDirectory() as d:
-            path = Path(d) / "t.jsonl"
-            path.write_text("\n".join(self.transcript(self.reply(REPLY))) + "\n")
-            source = (HERE / "owner_requests.py").read_text()
-            out = subprocess.run([sys.executable, "-", str(path)], input=source, capture_output=True, text=True,
-                                 cwd=d, check=True).stdout
-            stamp, n = out.split()
-            self.assertEqual(n, "2")
-            again = subprocess.run([sys.executable, "-", str(path), stamp], input=source, capture_output=True,
-                                   text=True, cwd=d, check=True).stdout
-            self.assertEqual(again, f"{stamp}\n", "an unchanged transcript is not read again")
-            with open(path, "a") as f:
-                f.write(json.dumps({"type": "user", "message": {"content": "ok"}}) + "\n")
-            changed = subprocess.run([sys.executable, "-", str(path), stamp], input=source, capture_output=True,
-                                     text=True, cwd=d, check=True).stdout.split()
-            self.assertNotEqual(changed[0], stamp)
-            self.assertEqual(changed[1], "0")
-            self.assertEqual(owner_requests.from_transcript(Path(d) / "missing.jsonl"), 0)
-
 
 class HookTest(unittest.TestCase):
     """The hook as Claude Code runs it, against a fake cmux."""
@@ -506,6 +486,7 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(self.settings.stat().st_mode & 0o777, 0o600)
         self.assertTrue(os.access(self.home / ".claude" / "background-status" / "background-status", os.X_OK))
         self.assertTrue((self.home / ".claude" / "background-status" / "owner_requests.py").is_file())
+        self.assertTrue((self.home / ".claude" / "background-status" / "background_work.py").is_file())
 
 
 if __name__ == "__main__":

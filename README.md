@@ -147,8 +147,8 @@ run-cmux-up --restart   # 參數不對的本機分頁也關掉重開，接回原
   - 按 `Ctrl+Q`（agent-deck 的 detach）離開，分頁就關掉，遠端的 session 照跑。
   - 連線斷掉時，分頁顯示「Disconnected」，按 Enter 才重新連線，連線前重做金鑰檢查，不會自動一直重試。
   - 再執行一次 `run-cmux-up` 也會重開斷線的分頁。
-- **狀態：** cmux 的 hook 看不到別台機器上的 session，所以分頁裡的 `remote_sessions.py` 在連線期間每 10 秒讀一次 agent-deck 的狀態，接在自己分頁標題的後面，例如 `duck-king harness @modern-caffeine · idle`，給 [cmux 側邊欄](cmux-sidebar/README.md)顯示。
-  - 狀態是 agent-deck 的 `running`、`waiting`、`idle`、`stopped`、`error`，只是 `waiting` 只留給要有人處理的 substate：`interactive-menu`（開著問題或權限提示）、`usage-limit`、`model-limit`、`account-blocked`（用量上限、model 不能用、帳號被擋，停住了）。agent-deck 的 `waiting` 也包括做完一輪、停在空提示列、還沒在 agent-deck 裡看過的 session，這種算 `idle`。回合已經結束、背景工作還在跑時，依 agent-deck 的 `background_work.kind` 顯示成 `subagent`（subagent 或 workflow）、`shell`（背景 shell，從它啟動起最多 3 分鐘，之後長駐的 shell 算 `idle`）或 `monitoring`（Monitor）；agent-deck 沒列出這個 session 時是 `not running`，連不上或讀不到時是 `offline`，agent-deck 之後新增的狀態是 `unknown`。
+- **狀態：** cmux 的 hook 看不到別台機器上的 session，所以分頁裡的 `remote_sessions.py` 在連線期間每 10 秒讀一次 agent-deck 的狀態，回合結束時再到那台機器從 transcript 判斷背景工作和等 Owner 處理的請求數（#90、#92），接在自己分頁標題的後面，例如 `duck-king harness @modern-caffeine · idle`，給 [cmux 側邊欄](cmux-sidebar/README.md)顯示。
+  - 狀態是 agent-deck 的 `running`、`waiting`、`idle`、`stopped`、`error`，只是 `waiting` 只留給要有人處理的 substate：`interactive-menu`（開著問題或權限提示）、`usage-limit`、`model-limit`、`account-blocked`（用量上限、model 不能用、帳號被擋，停住了）。agent-deck 的 `waiting` 也包括做完一輪、停在空提示列、還沒在 agent-deck 裡看過的 session，這種算 `idle`。回合已經結束、背景工作還在跑時，顯示成 `subagent`（subagent 或 workflow）、`shell`（背景 shell，從它啟動起最多 3 分鐘，之後長駐的 shell 算 `idle`）或 `monitoring`（Monitor）：跟本機分頁一樣從 transcript 判斷，只算 agent-deck 的 tmux session 裡那個 claude 程序啟動後開的工作；讀不到 transcript 或找不到那個程序時，才用 agent-deck 的 `background_work.kind`，因為它會漏報（#92）。agent-deck 沒列出這個 session 時是 `not running`，連不上或讀不到時是 `offline`，agent-deck 之後新增的狀態是 `unknown`。
   - 以同一組金鑰檢查和 ssh 選項，加上 `BatchMode=yes`、5 秒連線逾時，不會跳出提示、也不會卡住；`offline` 時改成每 60 秒讀一次。
   - 同一台機器的分頁共用一條 SSH 連線（`~/.ssh/sohoffice-cm/` 下的 ControlPath，閒置 60 秒後關閉；家目錄路徑長到 socket 放不下時不共用，每次各自登入），不會每 10 秒重新登入一次。在遠端只執行 `agent-deck list --json`。
   - 由分頁自己的程式改名，是因為 cmux 預設（`cmuxOnly`）只讓從 cmux 終端機啟動的程式操作它；背景服務做不到。
@@ -158,7 +158,7 @@ run-cmux-up --restart   # 參數不對的本機分頁也關掉重開，接回原
 - **`-n`：** 只做唯讀的事：金鑰檢查、連線測試、遠端的 `run-deck-up -n`、讀 `agent-deck list`；列出會執行的 cmux 指令，不開分頁、不改遠端的 session。
 - **`--restart`：** 只作用在本機分頁。遠端的 session 一律不停止、也不重啟；要停就 `ssh -t agent@modern-caffeine agent-deck`。
 - 有問題時 exit 1；本機的角色照常處理。
-- `scripts/test-remote-sessions.sh` 以假的 ssh 驗證金鑰檢查和連線測試；`scripts/test-remote-status.sh` 以假的 ssh 和 cmux 驗證狀態的讀取與分頁改名。
+- `scripts/test-remote-sessions.sh` 以假的 ssh 驗證金鑰檢查和連線測試；`scripts/test-remote-status.sh` 以假的 ssh、cmux、tmux 和 ps 驗證狀態的讀取、從 transcript 判斷背景工作，以及分頁改名。
 
 ## 在 macOS 和 Linux 上使用
 

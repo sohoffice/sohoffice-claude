@@ -2,17 +2,11 @@
 """The requests a session's reply leaves for the Owner (#90): the numbered items under its "需要你做的事" (or
 "需要你處理的事項") or "Actions required from you" heading, the lettered options under an item not counted.
 
-background-status imports it for a local session. scripts/remote_sessions.py sends this file to another machine
-and runs it there as `python3 - <transcript path> [<stamp>]`, which prints the transcript's stamp (its mtime and
-size) and the count for the session's last reply, 0 when the Owner has written since; when the stamp is the one
-given, the transcript is unchanged and only the stamp is printed. It needs nothing but Python 3 there.
-It sends this file after its CURRENT_TRANSCRIPT prelude, which runs first and rewrites sys.argv: the transcript
-path is then that of the conversation role-context recorded for the session (#93), and the arguments are as above.
+background-status imports it for a local session, and remote_status.py for a session on another machine (#92).
 """
 import json
 import os
 import re
-import sys
 
 HEADING = re.compile(r"^#{0,6}\s*(?:\*\*)?\s*(?:需要你做的事|需要你處理的事項|Actions required from you)\s*[:：]?\s*(?:\*\*)?\s*[:：]?\s*$",
                      re.IGNORECASE)
@@ -89,9 +83,3 @@ def stamp(path):
         return "missing"
     return f"{st.st_mtime_ns}-{st.st_size}"
 
-
-if __name__ == "__main__":
-    if len(sys.argv) not in (2, 3):
-        sys.exit("usage: owner_requests.py <transcript path> [<stamp>]")
-    now = stamp(sys.argv[1])
-    print(now if sys.argv[2:] == [now] else f"{now} {from_transcript(sys.argv[1])}")
