@@ -37,7 +37,7 @@ just install-background-status
 
 - **背景工作一次只顯示一種**，順序是 subagent、shell、monitoring。
 - **改標題：** `cmux tab-action --action rename`；清掉用 `clear-name`。兩者只改這個 hook 所在的分頁（`CMUX_SURFACE_ID`）。
-- **之後再算一次：** 背景 shell 滿 3 分鐘、有期限的 Monitor 到期時，不會有事件喚醒 session，所以 hook 留下一個脫離的程序，到那個時間再算一次。背景工作結束時 Claude Code 會喚醒 session，那個回合的 `Stop` 就會更新標題。
+- **之後再算一次：** 長駐的背景 shell 滿 3 分鐘、有期限的 Monitor 到期時，不會有事件喚醒 session，所以 hook 留下一個脫離的程序，到那個時間再算一次。背景工作結束時 Claude Code 會喚醒 session，那個回合的 `Stop` 就會更新標題。
 - **不動的情況：** 子代理（輸入帶 `agent_id`）；設了 `CMUX_CLAUDE_HOOKS_DISABLED=1`（`run-review.sh` 替審查程式設的）；不在 cmux 分頁裡；或 cmux 記在這個分頁上的不是這個 session，例如分頁裡的工具另外跑的 `claude -p`。cmux 的紀錄在 `~/.cmuxterm/claude-hook-sessions.json`，hook 也用它確認那個 claude 程序還在。
 - hook 出錯時只寫 stderr，並以 exit 0 結束，不會擋住回合、啟動或結束。
 
@@ -50,12 +50,14 @@ just install-background-status
 | 狀態 | transcript 裡的開始 | 什麼時候不再算 |
 |---|---|---|
 | `subagent` | 背景 Agent 的結果（`status: async_launched`、`agentId`）；Workflow 的結果；`SendMessage` 叫醒已經結束的背景 agent（`resumedAgentId`） | 收到它的 `<task-notification>`，`<status>` 不是 `running`；或用 `TaskStop` 停掉 |
-| `shell` | 背景 Bash 的結果（`backgroundTaskId`），包括自動轉到背景的長指令 | 收到它的通知；用 `TaskStop` 停掉；或啟動滿 3 分鐘 |
+| `shell` | 背景 Bash 的結果（`backgroundTaskId`），包括自動轉到背景的長指令 | 收到它的通知；或用 `TaskStop` 停掉。長駐的 shell 啟動滿 3 分鐘也不再算 |
 | `monitoring` | Monitor 的結果（`taskId`、`timeoutMs`、`persistent`） | 收到 `Monitor expired` 的事件；用 `TaskStop` 停掉；或非 persistent 的過了 `timeoutMs` |
 
 背景 agent 結束後可能又被 `SendMessage` 叫醒，所以被叫醒的 agent 以時間先後判斷：叫醒的時間晚於最後一次結束才算。結束通知會在 transcript 裡寫好幾份，有的晚寫但時間較早，所以比的是各行的時間，不是在檔案裡的位置。其他工作收到結束紀錄就不算，不比時間，因為剛啟動就結束的工作，結束通知的時間可能比啟動結果還早。
 
-shell 只算 3 分鐘，本機和別台機器都一樣，跟 agent-deck 的 `background_shell_hold` 相同：之後還開著的長駐 shell，例如 dev server 或 `gh-tickets-watch`，顯示 Idle，因為開著它的 session 只是在等外面的事，可以接新工作。
+背景 shell 一直算到它結束：跑得久、會自己結束的 shell，例如審查、CI、建置或測試，session 在等它跑完（#112）。只有長駐的 shell 只算 3 分鐘，跟 agent-deck 的 `background_shell_hold` 相同，之後顯示 Idle，因為開著它的 session 只是在等外面的事，可以接新工作。本機和別台機器都一樣。
+
+長駐的 shell 是指令符合 `background_work.py` 的 `LONG_LIVED` 清單的：`gh-tickets-watch`、`tail -f`、`npm`/`pnpm`/`yarn`/`bun` 的 `dev`、`start`、`serve`、`watch`、`preview`，`next dev` 這類 dev server、`vite`、`uvicorn`、`gunicorn`、`flask run`、`manage.py runserver`、`python -m http.server`、`rails server`，以及不帶 `-d` 的 `docker compose up`。指令取自 transcript 裡啟動它的 Bash 呼叫；讀不到指令的 shell 算到結束。清單沒列到的長駐程式會一直顯示 `shell`，把它加進清單即可。
 
 ## 等 Owner 處理的請求
 
@@ -68,7 +70,7 @@ shell 只算 3 分鐘，本機和別台機器都一樣，跟 agent-deck 的 `bac
 回覆的來源：
 
 - `Stop` 用 hook 輸入裡的 `last_assistant_message`，就是這一回合的最後一則回覆。
-- 之後再算的檢查（shell 滿 3 分鐘、Monitor 到期、`SessionStart` 之後）沒有這個欄位，就從 transcript 最後 4 MB 往回找主線最後一則有文字的回覆；中間如果有 Owner 寫的訊息（不算 tool 結果、`<task-notification>`、別的 session 的訊息、系統加的訊息），就是 0。
+- 之後再算的檢查（長駐 shell 滿 3 分鐘、Monitor 到期、`SessionStart` 之後）沒有這個欄位，就從 transcript 最後 4 MB 往回找主線最後一則有文字的回覆；中間如果有 Owner 寫的訊息（不算 tool 結果、`<task-notification>`、別的 session 的訊息、系統加的訊息），就是 0。
 - 別台機器上的 session 由 `scripts/remote_sessions.py` 把 `remote_status.py` 連同 `owner_requests.py` 透過 SSH 送到那台，照同樣的規則算。讀的 transcript 是 role-context hook 為那個 session 記下的當下對話，沒有紀錄時才用 agent-deck 列的那份，因為 agent-deck 的紀錄不會跟著 `/clear` 換（#93）；transcript 的修改時間、大小和 claude 程序的啟動時間都沒變時，那台不再讀它，沿用上次的結果，見 [cmux 側邊欄 README](../cmux-sidebar/README.md#別台機器上的-session)。
 
 ## 為什麼這樣做
@@ -92,6 +94,6 @@ shell 只算 3 分鐘，本機和別台機器都一樣，跟 agent-deck 的 `bac
 python3 -B background-status/test-background-status.py
 ```
 
-用假的 `cmux`（放在 `PATH` 最前面）和暫時的 HOME 跑，不會呼叫真的 cmux。涵蓋：三種工作的開始和結束，包括三種通知寫法、`running` 不算結束、`failed` 和 `killed` 算、`TaskStop` 停掉的不算；shell 的 3 分鐘、Monitor 的期限、persistent 的 Monitor 和 `Monitor expired` 事件；程序啟動前的工作不算；三種狀態的順序；下次檢查的時間；子代理的 transcript 和壞掉的行不算；改標題、狀態沒變不再改、換狀態、清掉後綴、沒有後綴時不動；shell 滿 3 分鐘後自動清掉；`SessionStart` 之後清掉舊後綴；`SessionEnd` 清掉；四種不動的情況和程序已經不在的紀錄；cmux 出錯和輸入不是 JSON 時 exit 0；數請求（三種標題、粗體標題、選項不算、到下一個標題或 `---` 為止、取最後一個標題、沒有標題或項目時是 0）；從 transcript 找最後一則回覆（tool 結果、通知、系統訊息和子代理不算 Owner 寫的，Owner 的文字或圖片算）；標題加上請求數、接在背景工作後面、沒有請求時清掉、輸入沒有回覆時讀 transcript；`UserPromptSubmit` 只拿掉請求數、沒有請求數時不改；安裝程式註冊四個 hook、重複執行只註冊一次、保留其他設定和檔案權限，並複製 `owner_requests.py` 和 `background_work.py`。
+用假的 `cmux`（放在 `PATH` 最前面）和暫時的 HOME 跑，不會呼叫真的 cmux。涵蓋：三種工作的開始和結束，包括三種通知寫法、`running` 不算結束、`failed` 和 `killed` 算、`TaskStop` 停掉的不算；長駐 shell 的 3 分鐘、Monitor 的期限、跑得久的 shell 算到結束、讀不到指令的 shell 也一樣、長駐指令清單；persistent 的 Monitor 和 `Monitor expired` 事件；程序啟動前的工作不算；三種狀態的順序；下次檢查的時間；子代理的 transcript 和壞掉的行不算；改標題、狀態沒變不再改、換狀態、清掉後綴、沒有後綴時不動；長駐 shell 滿 3 分鐘後自動清掉；`SessionStart` 之後清掉舊後綴；`SessionEnd` 清掉；四種不動的情況和程序已經不在的紀錄；cmux 出錯和輸入不是 JSON 時 exit 0；數請求（三種標題、粗體標題、選項不算、到下一個標題或 `---` 為止、取最後一個標題、沒有標題或項目時是 0）；從 transcript 找最後一則回覆（tool 結果、通知、系統訊息和子代理不算 Owner 寫的，Owner 的文字或圖片算）；標題加上請求數、接在背景工作後面、沒有請求時清掉、輸入沒有回覆時讀 transcript；`UserPromptSubmit` 只拿掉請求數、沒有請求數時不改；安裝程式註冊四個 hook、重複執行只註冊一次、保留其他設定和檔案權限，並複製 `owner_requests.py` 和 `background_work.py`。
 
 別台機器上的部分（`remote_status.py` 透過 SSH 執行、從 transcript 判斷背景工作、stamp 沒變時沿用）由 `scripts/test-remote-status.sh` 測，見[根目錄 README](../README.md#別台機器上的角色)。

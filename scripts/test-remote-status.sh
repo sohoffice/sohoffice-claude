@@ -202,12 +202,14 @@ at() {
   python3 -c 'import sys, time; from datetime import datetime, timezone
 print(datetime.fromtimestamp(time.time() - float(sys.argv[1]), timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"))' "$1"
 }
-# launched <seconds ago> <id>, shell <seconds ago> <id>, ended <id>: a background subagent started, a background
-# shell started, and the notification that the work ended.
+# launched <seconds ago> <id>, shell <seconds ago> <id> [<command>], ended <id>: a background subagent started, a
+# background shell started (with the Bash call that ran it when a command is given), and the notification that the
+# work ended.
 launched() {
   printf '{"type":"user","timestamp":"%s","toolUseResult":{"agentId":"%s","isAsync":true,"status":"async_launched"},"message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"started"}]}}' "$(at "$1")" "$2"
 }
 shell() {
+  [ -n "${3:-}" ] && printf '{"type":"assistant","timestamp":"%s","message":{"content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"%s","run_in_background":true}}]}}\n' "$(at "$1")" "$3"
   printf '{"type":"user","timestamp":"%s","toolUseResult":{"stdout":"","backgroundTaskId":"%s"},"message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":"started"}]}}' "$(at "$1")" "$2"
 }
 ended() {
@@ -218,8 +220,10 @@ expect "a background shell agent-deck misses" shell "$(state waiting idle-at-emp
 expect "work that ended" idle "$(state waiting idle-at-empty-prompt null "$(launched 60 a1)" "$(ended a1)")"
 expect "work started before the claude process" idle \
   "$(state waiting idle-at-empty-prompt null "$(launched 7200 a1)")"
+expect "a long-running shell after 3 minutes, as on a local tab" shell \
+  "$(state waiting idle-at-empty-prompt null "$(shell 600 b1 'just test')")"
 expect "a long-lived shell after 3 minutes, as on a local tab" idle \
-  "$(state running background-work '{"kind":"bash"}' "$(shell 600 b1)")"
+  "$(state running background-work '{"kind":"bash"}' "$(shell 600 b1 'npm run dev')")"
 expect "a session at a permission prompt stays waiting" waiting \
   "$(state waiting interactive-menu null "$(launched 60 a1)")"
 expect "a running turn stays running" running "$(state running "" null "$(launched 60 a1)")"
@@ -240,7 +244,7 @@ expect "work started before that claude, after the shell" idle \
 # timed <until offset>: a second read given the first's stamp, with a made-up count and a timed work that stops
 # counting <until offset> seconds from now: the made-up count is kept until then, and read again after.
 timed() {
-  printf '%s\n' "$(shell 60 b1)" > "$tmp/t.jsonl"
+  printf '%s\n' "$(shell 60 b1 'npm run dev')" > "$tmp/t.jsonl"
   run "
 import time
 from remote_sessions import remote_read

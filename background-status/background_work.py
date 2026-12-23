@@ -5,8 +5,8 @@ background-status imports it for a local session; scripts/remote_sessions.py sen
 another machine and runs it there for a session on that machine. It needs nothing but Python 3.
 
     "subagent"    a background Agent or Workflow
-    "shell"       a background Bash, for its first 3 minutes (a long-lived one, such as a dev server, then counts
-                  as none)
+    "shell"       a background Bash, until it ends; one whose command is a long-lived program, such as a dev
+                  server, only for its first 3 minutes, and then counts as none (#112)
     "monitoring"  a Monitor
 """
 import json
@@ -14,9 +14,19 @@ import re
 from datetime import datetime
 
 KINDS = ("subagent", "shell", "monitoring")  # in order of precedence
-SHELL_HOLD = 180  # seconds a background shell counts as work
+SHELL_HOLD = 180  # seconds a long-lived background shell counts as work
+# Commands of programs that run until stopped: a session that leaves one going is not waiting for it to end.
+LONG_LIVED = re.compile(
+    r"\bgh-tickets-watch\b"
+    r"|\btail\s+(?:[^\s;&|]+\s+)*?-[a-zA-Z]*[fF]\b"
+    r"|\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|start|serve|watch|preview)\b"
+    r"|\b(?:next|nuxt|astro)\s+dev\b"
+    r"|\bvite(?:\s+(?:dev|serve|preview))?\s*(?:$|[;&|]|\s-)"
+    r"|\b(?:uvicorn|gunicorn|hypercorn)\b"
+    r"|\bflask\s+run\b|\bmanage\.py\s+runserver\b|-m\s+http\.server\b|\brails\s+s(?:erver)?\b"
+    r"|\bdocker[ -]compose\b[^;&|]*\bup\b(?![^;&|]*\s(?:-d|--detach)\b)")
 # Only lines holding one of these can start or end background work.
-MARKERS = ("backgroundTaskId", "async_launched", '"taskId"', "<task-notification>", '"Workflow"', '"Monitor"',
+MARKERS = ("backgroundTaskId", '"Bash"', "async_launched", '"taskId"', "<task-notification>", '"Workflow"', '"Monitor"',
            '"TaskStop"', '"task_id"', "resumedAgentId")
 TASK_ID = re.compile(r"<task-id>([^<]+)</task-id>")
 STATUS = re.compile(r"<status>([^<]+)</status>")
@@ -52,6 +62,7 @@ def background_work(lines, since, now):
         ended[task] = max(ended.get(task, at), at) if at is not None else float("inf")
 
     tools = {}  # tool_use id -> name, for the tools a result's fields do not tell apart, and TaskStop
+    commands = {}  # tool_use id -> a Bash command, to tell a long-lived shell
     # task id -> (kind, until, woken): until is when it stops counting, or None; woken is when SendMessage woke the
     # agent again, so that only a later end ends it, or None for a start, which any end ends
     started = {}
@@ -82,6 +93,8 @@ def background_work(lines, since, now):
                 continue
             if block.get("type") == "tool_use" and block.get("name") in ("Workflow", "Monitor", "TaskStop"):
                 tools[block.get("id")] = block["name"]
+            if block.get("type") == "tool_use" and block.get("name") == "Bash":
+                commands[block.get("id")] = str((block.get("input") or {}).get("command") or "")
             if block.get("type") != "tool_result" or not isinstance(result, dict):
                 continue
             tool = tools.get(block.get("tool_use_id"))
@@ -100,7 +113,8 @@ def background_work(lines, since, now):
                 until = None if result.get("persistent") or not timeout else at + timeout / 1000
                 started[result["taskId"]] = ("monitoring", until, None)
             elif result.get("backgroundTaskId"):
-                started[result["backgroundTaskId"]] = ("shell", at + SHELL_HOLD, None)
+                long_lived = LONG_LIVED.search(commands.get(block.get("tool_use_id"), ""))
+                started[result["backgroundTaskId"]] = ("shell", at + SHELL_HOLD if long_lived else None, None)
             elif result.get("status") == "async_launched" and result.get("agentId"):
                 started[result["agentId"]] = ("subagent", None, None)
             elif result.get("resumedAgentId"):  # SendMessage woke a background agent that had finished

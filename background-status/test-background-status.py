@@ -29,6 +29,7 @@ loader = importlib.machinery.SourceFileLoader("background_status", str(HOOK))
 bs = importlib.util.module_from_spec(importlib.util.spec_from_loader("background_status", loader))
 loader.exec_module(bs)
 import owner_requests  # noqa: E402  (beside the hook, which put its folder on sys.path)
+import background_work  # noqa: E402
 
 # The fake cmux: answers `tree` with one tab whose title it keeps in a state file, applies rename and clear-name to
 # it, and logs every call.
@@ -67,16 +68,17 @@ class Transcript:
     def add(self, entry):
         self.lines.append(json.dumps(entry))
 
-    def tool(self, at, name, result, text="started"):
+    def tool(self, at, name, result, text="started", tool_input=None):
         self.n += 1
         tid = f"toolu_{self.n}"
         self.add({"type": "assistant", "timestamp": stamp(at - 0.5), "message": {"role": "assistant", "content": [
-            {"type": "tool_use", "id": tid, "name": name, "input": {}}]}})
+            {"type": "tool_use", "id": tid, "name": name, "input": tool_input or {}}]}})
         self.add({"type": "user", "timestamp": stamp(at), "toolUseResult": result, "message": {"role": "user", "content": [
             {"type": "tool_result", "tool_use_id": tid, "content": text}]}})
 
-    def shell(self, at, task):
-        self.tool(at, "Bash", {"stdout": "", "backgroundTaskId": task}, f"Command running in background with ID: {task}")
+    def shell(self, at, task, command="just test"):
+        self.tool(at, "Bash", {"stdout": "", "backgroundTaskId": task}, f"Command running in background with ID: {task}",
+                  {"command": command, "run_in_background": True} if command is not None else None)
 
     def agent(self, at, task):
         self.tool(at, "Agent", {"agentId": task, "isAsync": True, "status": "async_launched"})
@@ -127,13 +129,32 @@ class WorkTest(unittest.TestCase):
     def test_nothing(self):
         self.assertEqual(self.work(), (None, None))
 
-    def test_background_shell_counts_for_three_minutes(self):
-        self.t.shell(self.now - 60, "b1")
+    def test_background_shell_counts_until_it_ends(self):
+        self.t.shell(self.now - 1800, "b1", "~/.claude/skills/pr-review/run-review.sh p.md out.md")
+        self.assertEqual(self.work(), ("shell", None))
+
+    def test_shell_whose_command_is_unknown_counts_until_it_ends(self):
+        self.t.shell(self.now - 1800, "b1", command=None)
+        self.assertEqual(self.work(), ("shell", None))
+
+    def test_long_lived_shell_counts_for_three_minutes(self):
+        self.t.shell(self.now - 60, "b1", "npm run dev")
         self.assertEqual(self.work(), ("shell", self.now - 60 + 180))
 
-    def test_old_background_shell_no_longer_counts(self):
-        self.t.shell(self.now - 200, "b1")
+    def test_old_long_lived_shell_no_longer_counts(self):
+        self.t.shell(self.now - 200, "b1", "gh-tickets-watch -- --project o/1")
         self.assertEqual(self.work(), (None, None))
+
+    def test_long_lived_commands(self):
+        for command in ("gh-tickets-watch -- --project o/1", "tail -f app.log", "tail -n 50 -F app.log", "npm run dev",
+                        "pnpm dev", "yarn start", "next dev", "npx vite", "vite --port 3000", "uvicorn app:app",
+                        "python3 -m http.server 8000", "flask run", "python manage.py runserver", "docker compose up",
+                        "docker-compose up web"):
+            self.assertTrue(background_work.LONG_LIVED.search(command), command)
+        for command in ("~/.claude/skills/pr-review/run-review.sh p.md out.md", "gh pr checks 74 --watch", "npm test",
+                        "npm run build", "vite build", "docker compose up -d", "tail -3 x", "tail -n 20 a | grep -f b",
+                        "while kill -0 1; do sleep 5; done", "pytest"):
+            self.assertFalse(background_work.LONG_LIVED.search(command), command)
 
     def test_shell_that_ended_does_not_count(self):
         for how in ("user", "queue", "attachment"):
@@ -231,8 +252,8 @@ class WorkTest(unittest.TestCase):
         self.assertEqual(self.work()[0], "subagent")
 
     def test_next_check_is_the_first_timed_work_to_stop_counting(self):
-        self.t.shell(self.now - 100, "b1")
-        self.t.shell(self.now - 20, "b2")
+        self.t.shell(self.now - 100, "b1", "npm run dev")
+        self.t.shell(self.now - 20, "b2", "npm run dev")
         self.t.monitor(self.now - 60, "m1", timeout_ms=150000)
         self.assertEqual(self.work(), ("shell", self.now - 100 + 180))
         self.t.monitor(self.now - 60, "m2", timeout_ms=120000)  # a lower kind still going is checked at its end too
@@ -400,8 +421,8 @@ class HookTest(unittest.TestCase):
         self.assertEqual(self.actions(), [])
         self.assertEqual(self.title(), "my own name")
 
-    def test_shell_title_is_cleared_when_its_three_minutes_end(self):
-        self.t.shell(time.time() - 178, "b1")
+    def test_long_lived_shell_title_is_cleared_when_its_three_minutes_end(self):
+        self.t.shell(time.time() - 178, "b1", "npm run dev")
         self.run_hook()
         self.assertEqual(self.title(), "sohoffice-claude harness · shell")
         self.assertTrue(self.wait_for(lambda: self.title() == "sohoffice-claude harness", 10), self.calls())
