@@ -157,7 +157,8 @@ class WorkTest(unittest.TestCase):
                         "uvicorn app:app \\\n  --port 8000", "npx vite > vite.log 2>&1", "vite dev 2>&1 | tee vite.log",
                         "npm run api & npm run dev & wait", "tail -f app.log | grep error",
                         "npm run dev 2>&1 | head -50", "npm run dev | grep -q ready",
-                        "npm run dev &\nsleep 5; curl -s localhost:3000\nwait", "pkill -f vite; npm run dev & wait"):
+                        "npm run dev &\nsleep 5; curl -s localhost:3000\nwait", "pkill -f vite; npm run dev & wait",
+                        "npm run dev &\nsleep 5\nkill -0 $! && echo up\nwait"):
             self.assertTrue(background_work.long_lived(command), command)
         for command in ("~/.claude/skills/pr-review/run-review.sh p.md out.md", "gh pr checks 74 --watch", "npm test",
                         "npm run build", "npm run dev:build", "npm run start:ci", "vite build", "docker compose up -d",

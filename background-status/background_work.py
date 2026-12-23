@@ -18,9 +18,10 @@ SHELL_HOLD = 180  # seconds a long-lived background shell counts as work
 # A shell's command splits into the commands it runs one after another: at a newline that does not end in "\", ";",
 # "&&", "||" and a lone "&" (not "2>&1", "&>" or "|&"). The shell ends when the last of them ends, so only that one,
 # the first program of its pipeline, tells a long-lived shell; a last "wait" waits on every command before it, except
-# those started before the last "kill", "pkill" or "killall", which may have stopped them.
+# those started before the last "kill", "pkill" or "killall", which may have stopped them ("kill -0" only checks a
+# program is still running).
 STEPS = re.compile(r"\n|;|&&|\|\||(?<![<>&|])&(?![>&])")
-KILL = re.compile(r"(?:kill|pkill|killall)\b")
+KILL = re.compile(r"kill\b(?!\s+-0\b)|pkill\b|killall\b")
 # Words before the program that only start it: variable settings, launchers, a path, "python -m".
 PREFIX = re.compile(r"(?:\w+=\S*\s+|(?:exec|nohup|env|time|npx|bunx|uv\s+run|poetry\s+run|bundle\s+exec)\s+"
                     r"|python[\d.]*\s+-m\s+)*(?:\S*/)?")
