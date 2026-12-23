@@ -8,10 +8,10 @@
 set -uo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-# In a cmux terminal, cmux's claude and codex wrappers would add its hooks to the reviewer and record it as the newest
+# In a cmux terminal, cmux's claude, codex and agy wrappers would add its hooks to the reviewer and record it as the newest
 # agent of the author's tab, so the cmux sidebar would show the reviewer's status in place of the author's (#81).
 # These are the wrappers' own switches to pass the command through unchanged.
-export CMUX_CLAUDE_HOOKS_DISABLED=1 CMUX_CODEX_HOOKS_DISABLED=1
+export CMUX_CLAUDE_HOOKS_DISABLED=1 CMUX_CODEX_HOOKS_DISABLED=1 CMUX_ANTIGRAVITY_HOOKS_DISABLED=1
 abs() { case $1 in /*) printf '%s\n' "$1" ;; *) printf '%s\n' "$PWD/$1" ;; esac; }
 config=$(abs "${PR_REVIEW_REVIEWERS:-$here/reviewers.json}")
 prompt=$(abs "${1:?usage: run-review.sh <prompt file> <output file> [effort]}")

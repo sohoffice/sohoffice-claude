@@ -30,7 +30,7 @@ if [ "$1" = sandbox ]; then
   exit 0
 fi
 printf '%s\n' "$@" > "$STUB_LOG/codex.args"; pwd -P > "$STUB_LOG/codex.cwd"; ls -A > "$STUB_LOG/codex.ls"
-env | grep "^CMUX_.*_HOOKS_DISABLED=" | sort > "$STUB_LOG/codex.env"
+env | grep -E "^CMUX_(CLAUDE|CODEX|ANTIGRAVITY)_HOOKS_DISABLED=" | sort > "$STUB_LOG/codex.env"
 while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done
 echo "bwrap: setting up uid map: Permission denied"
 echo APPROVED > "$out"
@@ -38,11 +38,14 @@ EOF
 cat > "$tmp/bin/claude" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$@" > "$STUB_LOG/claude.args"; pwd -P > "$STUB_LOG/claude.cwd"
-env | grep "^CMUX_.*_HOOKS_DISABLED=" | sort > "$STUB_LOG/claude.env"
+env | grep -E "^CMUX_(CLAUDE|CODEX|ANTIGRAVITY)_HOOKS_DISABLED=" | sort > "$STUB_LOG/claude.env"
 echo APPROVED
 EOF
 printf '#!/bin/sh\necho APPROVED\n' > "$tmp/bin/agy"
 chmod +x "$tmp/bin/codex" "$tmp/bin/claude" "$tmp/bin/agy"
+
+# The switches must come from run-review.sh, not from the caller: a reviewer that runs this test inherits them.
+unset CMUX_CLAUDE_HOOKS_DISABLED CMUX_CODEX_HOOKS_DISABLED CMUX_ANTIGRAVITY_HOOKS_DISABLED
 
 failed=0
 ok() { echo "ok: $1"; }
@@ -65,7 +68,7 @@ if [ "$(cat "$tmp/scratch/codex.cwd")" != "$repo" ]; then ok "Codex runs outside
 if grep -qx tracked.txt "$tmp/scratch/codex.ls" && ! grep -qx ignored "$tmp/scratch/codex.ls"; then
   ok "Codex's copy has the tracked file and not the ignored one"; else
   fail "Codex's copy: $(tr '\n' ' ' < "$tmp/scratch/codex.ls")"; fi
-hooks_off=$'CMUX_CLAUDE_HOOKS_DISABLED=1\nCMUX_CODEX_HOOKS_DISABLED=1'
+hooks_off=$'CMUX_ANTIGRAVITY_HOOKS_DISABLED=1\nCMUX_CLAUDE_HOOKS_DISABLED=1\nCMUX_CODEX_HOOKS_DISABLED=1'
 if [ "$(cat "$tmp/scratch/codex.env")" = "$hooks_off" ]; then ok "Codex runs with cmux's hooks off"; else
   fail "Codex's cmux hook switches: $(tr '\n' ' ' < "$tmp/scratch/codex.env")"; fi
 if grep -qx -- --ignore-user-config "$args"; then ok "Codex leaves out the user's config"; else
