@@ -17,7 +17,7 @@ KINDS = ("subagent", "shell", "monitoring")  # in order of precedence
 SHELL_HOLD = 180  # seconds a background shell counts as work
 # Only lines holding one of these can start or end background work.
 MARKERS = ("backgroundTaskId", "async_launched", '"taskId"', "<task-notification>", '"Workflow"', '"Monitor"',
-           '"TaskStop"', '"task_id"')
+           '"TaskStop"', '"task_id"', "resumedAgentId")
 TASK_ID = re.compile(r"<task-id>([^<]+)</task-id>")
 STATUS = re.compile(r"<status>([^<]+)</status>")
 
@@ -47,9 +47,14 @@ def background_work(lines, since, now):
     """The kind of background work still going, and when to check again (an epoch), from transcript lines.
 
     Only work started at or after `since`, the process's start, counts: work of an earlier process is gone."""
+    def end(task, at):
+        # An end with no time ends the task whenever it started.
+        ended[task] = max(ended.get(task, at), at) if at is not None else float("inf")
+
     tools = {}  # tool_use id -> name, for the tools a result's fields do not tell apart, and TaskStop
-    started = {}  # task id -> (kind, until): until is when it stops counting, or None
-    ended = set()
+    started = {}  # task id -> (kind, until, at): until is when it stops counting, or None; at is when it started
+    ended = {}  # task id -> when it last ended: a resumed agent starts again after it
+
     for line in lines:
         if not any(m in line for m in MARKERS):
             continue
@@ -64,7 +69,7 @@ def background_work(lines, since, now):
             status = STATUS.search(text)
             # A Monitor event carries no status; its last one says it expired.
             if task and ((status and status.group(1) != "running") or "Monitor expired" in text):
-                ended.add(task.group(1))
+                end(task.group(1), epoch(entry.get("timestamp")))
         content = (entry.get("message") or {}).get("content")
         if not isinstance(content, list):
             continue
@@ -80,25 +85,27 @@ def background_work(lines, since, now):
             tool = tools.get(block.get("tool_use_id"))
             # A task stopped with TaskStop gets no notification; its result names it.
             if tool == "TaskStop" and result.get("task_id"):
-                ended.add(result["task_id"])
+                end(result["task_id"], at)
             if at is None or at < since:
                 continue
             if tool == "Workflow":
                 task = next((result[k] for k in ("taskId", "task_id", "runId", "backgroundTaskId") if result.get(k)),
                             None)
                 if task:
-                    started[task] = ("subagent", None)
+                    started[task] = ("subagent", None, at)
             elif tool == "Monitor" and result.get("taskId"):
                 timeout = result.get("timeoutMs")
                 until = None if result.get("persistent") or not timeout else at + timeout / 1000
-                started[result["taskId"]] = ("monitoring", until)
+                started[result["taskId"]] = ("monitoring", until, at)
             elif result.get("backgroundTaskId"):
-                started[result["backgroundTaskId"]] = ("shell", at + SHELL_HOLD)
+                started[result["backgroundTaskId"]] = ("shell", at + SHELL_HOLD, at)
             elif result.get("status") == "async_launched" and result.get("agentId"):
-                started[result["agentId"]] = ("subagent", None)
+                started[result["agentId"]] = ("subagent", None, at)
+            elif result.get("resumedAgentId"):  # SendMessage woke a background agent that had finished
+                started[result["resumedAgentId"]] = ("subagent", None, at)
     going = {}
-    for task, (kind, until) in started.items():
-        if task in ended or (until is not None and until <= now):
+    for task, (kind, until, at) in started.items():
+        if (task in ended and ended[task] >= at) or (until is not None and until <= now):
             continue
         going.setdefault(kind, []).append(until)
     kind = next((k for k in KINDS if k in going), None)

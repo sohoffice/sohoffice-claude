@@ -49,9 +49,11 @@ just install-background-status
 
 | 狀態 | transcript 裡的開始 | 什麼時候不再算 |
 |---|---|---|
-| `subagent` | 背景 Agent 的結果（`status: async_launched`、`agentId`）；Workflow 的結果 | 收到它的 `<task-notification>`，`<status>` 不是 `running`；或用 `TaskStop` 停掉 |
+| `subagent` | 背景 Agent 的結果（`status: async_launched`、`agentId`）；Workflow 的結果；`SendMessage` 叫醒已經結束的背景 agent（`resumedAgentId`） | 收到它的 `<task-notification>`，`<status>` 不是 `running`；或用 `TaskStop` 停掉 |
 | `shell` | 背景 Bash 的結果（`backgroundTaskId`），包括自動轉到背景的長指令 | 收到它的通知；用 `TaskStop` 停掉；或啟動滿 3 分鐘 |
 | `monitoring` | Monitor 的結果（`taskId`、`timeoutMs`、`persistent`） | 收到 `Monitor expired` 的事件；用 `TaskStop` 停掉；或非 persistent 的過了 `timeoutMs` |
+
+同一個 task 可能結束後又被叫醒，所以以時間先後判斷：最後一次開始晚於最後一次結束才算。結束通知會在 transcript 裡寫好幾份，有的晚寫但時間較早，所以比的是各行的時間，不是在檔案裡的位置。
 
 shell 只算 3 分鐘，本機和別台機器都一樣，跟 agent-deck 的 `background_shell_hold` 相同：之後還開著的長駐 shell，例如 dev server 或 `gh-tickets-watch`，顯示 Idle，因為開著它的 session 只是在等外面的事，可以接新工作。
 
