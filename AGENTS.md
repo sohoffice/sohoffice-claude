@@ -52,6 +52,7 @@ Run the tests of what you changed; none needs network access or touches the inst
 | outbox-pull | `scripts/test-outbox-pull.sh` |
 | background-status | `python3 -B background-status/test-background-status.py` |
 | compact-language | `python3 -B compact-language/test-compact-language.py` |
+| idle-guard | `python3 -B idle-guard/test-idle-guard.py` |
 | role-context | `python3 role-context/test-role-context.py` |
 | gh-tickets | `python3 gh-tickets/test-gh-tickets.py`, `python3 gh-tickets/test-gh-tickets-watch.py` |
 | orchestrator-continue | `python3 orchestrator-continue/test-orchestrator-continue.py` |

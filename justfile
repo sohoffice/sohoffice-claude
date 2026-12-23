@@ -54,6 +54,10 @@ install-role-context:
 install-compact-language:
     @compact-language/install.sh
 
+# Copy idle-guard to ~/.claude/idle-guard and register it as a UserPromptSubmit hook, so the Owner's first prompt after an hour of idle is stopped with the cost of rewriting the expired prompt cache and a hint to /clear
+install-idle-guard:
+    @idle-guard/install.sh
+
 # Copy background-status to ~/.claude/background-status and register it as a Stop, a SessionStart, a SessionEnd and a UserPromptSubmit hook, so a local cmux tab's title shows the session's background work and the Owner's requests (macOS only; install the cmux sidebar first)
 install-background-status:
     @background-status/install.sh

@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""Claude Code UserPromptSubmit hook that stops the Owner's first prompt after an hour of idle (#56).
+
+After an hour without a reply the main conversation's prompt cache has expired, and the next prompt writes the whole
+conversation to the cache again. The hook blocks that prompt before it reaches the model, says how many tokens that
+write would take and what it would cost, and suggests /clear. The same session's next prompt within 10 minutes, of
+any content, goes through.
+
+It blocks only prompts the Owner typed: slash commands, subagents, and prompts Claude Code makes itself (background
+task notifications, scheduled tasks, other sessions' messages) always go through, recognised by how their text
+starts, since the hook's input does not say where a prompt came from. It never blocks on an error: errors go to
+stderr and it exits 0.
+"""
+import json
+import os
+import sys
+import time
+from datetime import datetime
+
+IDLE = 3600  # seconds: Claude Code's main-conversation cache TTL on a Claude subscription
+GRACE = 600  # seconds after a block in which the next prompt goes through
+TAIL = 4 << 20  # bytes read from the end of the transcript to find the last reply
+STATE = os.path.join(os.path.expanduser("~"), ".local", "state", "sohoffice-claude", "idle-guard")
+
+# Prompts Claude Code sends on its own, as they start: task notifications and scheduled tasks are tags, the others
+# are its fixed wording for another session's or the coordinator's message and for a usage limit reset.
+MACHINE = ("<", "[SYSTEM NOTIFICATION", "Another Claude session sent a message", "The coordinator sent a message",
+           "Your claude.ai usage limit has reset")
+
+# Base input price in USD per million tokens, from https://platform.claude.com/docs/en/about-claude/pricing
+# (2026-12-23). A cache write costs 2x base for the 1-hour cache and 1.25x for the 5-minute one. Longest prefix wins.
+BASE = {
+    "claude-fable-5-2": 8, "claude-mythos-5-2": 8, "claude-fable-5": 10, "claude-mythos-5": 10,
+    "claude-opus-5-6": 4, "claude-opus-5-5": 4, "claude-opus-5": 5, "claude-opus-4": 5,
+    "claude-sonnet-5": 2, "claude-sonnet-4-6": 3, "claude-haiku-5-5": 0.10, "claude-haiku-4-5": 1,
+}
+HAIKU_LONG = ("claude-haiku-5-5", 100_000, 0.50)  # prompts over 100,000 tokens cost more
+
+
+def last_reply(path):
+    """The last assistant row of the main conversation in the transcript, or None."""
+    with open(path, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        f.seek(max(0, f.tell() - TAIL))
+        lines = f.read().splitlines()
+    for line in reversed(lines):
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("type") == "assistant" and not row.get("isSidechain") \
+                and row.get("timestamp"):
+            return row
+    return None
+
+
+def cost(model, usage, tokens):
+    """USD to write `tokens` to the cache again, or None for a model the table does not know."""
+    model = model or ""
+    keys = [k for k in BASE if model.startswith(k)]
+    if not keys:
+        return None
+    base = BASE[max(keys, key=len)]
+    if model.startswith(HAIKU_LONG[0]) and tokens > HAIKU_LONG[1]:
+        base = HAIKU_LONG[2]
+    split = usage.get("cache_creation") or {}
+    five_minute = split.get("ephemeral_5m_input_tokens", 0) > 0 and not split.get("ephemeral_1h_input_tokens", 0)
+    return tokens * base * (1.25 if five_minute else 2) / 1_000_000
+
+
+def message(idle, row):
+    usage = row.get("message", {}).get("usage") or {}
+    tokens = sum(usage.get(k, 0) or 0 for k in ("input_tokens", "cache_creation_input_tokens",
+                                                 "cache_read_input_tokens"))
+    hours, minutes = divmod(int(idle) // 60, 60)
+    text = f"這段對話已閒置 {hours} 小時 {minutes} 分，提示快取已過期。"
+    if tokens:
+        usd = cost(row.get("message", {}).get("model"), usage, tokens)
+        price = f"，約 US${usd:.2f}" if usd is not None else ""
+        text += f"繼續的話，整段對話約 {tokens:,} 詞元要重新寫入快取{price}。"
+    return text + "建議改用 /clear 開始新對話。要照樣繼續，10 分鐘內再送一次，內容不限。"
+
+
+def main():
+    event = json.loads(sys.stdin.read() or "{}")
+    if not isinstance(event, dict) or event.get("agent_id"):
+        return
+    prompt = (event.get("prompt") or "").lstrip()
+    if prompt.startswith(("/", "!")) or prompt.startswith(MACHINE):
+        return
+    session, path = event.get("session_id"), event.get("transcript_path")
+    if not session or not path or not os.path.exists(path):
+        return
+    now = time.time()
+    state = os.path.join(STATE, os.path.basename(session))
+    try:
+        blocked = float(open(state).read().strip() or 0)
+    except (OSError, ValueError):
+        blocked = None
+    if blocked is not None:
+        os.unlink(state)
+        if now - blocked < GRACE:
+            return
+    row = last_reply(path)
+    if row is None:
+        return
+    idle = now - datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00")).timestamp()
+    if idle < IDLE:
+        return
+    os.makedirs(STATE, exist_ok=True)
+    with open(state, "w") as f:
+        f.write(f"{now}\n")
+    print(json.dumps({"decision": "block", "reason": message(idle, row)}, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as e:  # never block a prompt on an error
+        print(f"idle-guard: {e}", file=sys.stderr)
+    sys.exit(0)
