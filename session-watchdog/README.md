@@ -31,12 +31,14 @@ just install-session-watchdog
 
 - 先找 agent-deck 為這個 session 啟動的 claude 程序（`/proc` 裡名稱是 `claude`、環境變數有 `AGENTDECK_INSTANCE_ID=<session id>` 的那個），再讀 Claude Code 對這個程序的紀錄 `~/.claude/sessions/<pid>.json`：它的 `sessionId` 和 `cwd` 指出對話紀錄 `~/.claude/projects/<cwd 的資料夾名>/<sessionId>.jsonl`。`/clear` 之後這份紀錄跟著換到新對話。
 - agent-deck 的 `transcript_path` 在 `/clear` 之後還指著舊對話，所以只在找不到程序或紀錄時才用它，例如 macOS 沒有 `/proc`。
+- Claude Code 正在改寫那份紀錄時，可能讀到不完整的內容：隔 0.2 秒重讀，最多讀 5 次；還是不完整就跳過這個 session，留給下一輪，不改用 agent-deck 的路徑，並在 `watchdog.log` 記一行 `skipped`。
 
 | 對象 | 條件 |
 |---|---|
-| subagent | 這個 session 啟動或恢復了它，之後沒有收到它「完成」或「失敗」的通知（通知寫著「在等自己的背景工作」的不算完成），而且它的對話紀錄 20 分鐘以上沒有寫入 |
+| subagent | 這個 session 啟動或恢復了它，之後沒有收到它「完成」或「失敗」的通知（通知寫著「在等自己的背景工作」的不算完成，除非那些工作都已結束，見下），session 也沒有用 `TaskStop` 停掉它，而且它的對話紀錄 20 分鐘以上沒有寫入 |
 | session 本身 | agent-deck 顯示它 `running`，Claude 自己的紀錄沒有說它 `idle`（在等輸入），而且它和所有 subagent 的對話紀錄都 20 分鐘以上沒有寫入 |
 
+- Claude Code 給上層的最後一則通知，可能在背景工作都結束後還寫著「在等自己的背景工作」。所以再看 subagent 自己的對話紀錄，兩項都成立就當它已經結束，不通知：它送出那則通知之後沒有再做任何事；它啟動的背景命令、Monitor 和 subagent 都已回報結束或被它停掉。Monitor 過了自己的時限也算結束，因為到期不一定有回報。
 - 沒寫入超過 24 小時的 subagent 當作已經放棄，不再通知。
 - 同一個 session 有 subagent 停住時，只送 subagent 的通知，不另外送 session 本身的。
 - 時間門檻用 `--minutes` 改；預設 20 分鐘。
@@ -45,12 +47,13 @@ just install-session-watchdog
 
 - 用 `agent-deck session send` 傳給那個 session 本身；subagent 停住時傳給啟動它的 session。訊息說明是哪個 subagent、多久沒動靜、從幾點開始，並請它檢查背景程式、輸出檔與對話紀錄，再決定讓它繼續、用 `SendMessage` 叫醒它，或停掉重做，並把結果告訴 Owner。
 - 對方正在執行工具時，訊息在那個工具呼叫結束後送到；對方閒著時馬上送到。
-- 同一段沉默只通知一次，記在 `~/.claude/session-watchdog/state.json`；有新的寫入後再次停住，才會再通知。傳送失敗的下次重試。
+- 同一段沉默只通知一次，記在 `~/.claude/session-watchdog/state.json`；有新的寫入後再次停住，才會再通知。某一輪沒看到這段沉默，不會清掉它的紀錄；紀錄從最後一次看到它算起保留 7 天。傳送失敗的下次重試。
 - 不會通知 Owner，也不會自動停掉任何東西。
 
 ## 測試與手動執行
 
 ```sh
+python3 -B session-watchdog/test-session-watchdog.py        # 單元測試，不需要 agent-deck
 session-watchdog/session-watchdog --dry-run                 # 列出現在會送的通知，不送出
 session-watchdog/session-watchdog --session orchestrator    # 只看一個 session（id、id 開頭或標題）
 session-watchdog/session-watchdog --now 2026-12-01T02:15:00Z --session 1fcb97e5   # 用對話紀錄重播過去的某個時刻（只列出，不送出）
