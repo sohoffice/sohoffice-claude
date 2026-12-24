@@ -6,7 +6,9 @@ conversation started with and ignores a new one (sohoffice-claude #48). So this 
 claude process's own arguments (`--append-system-prompt <text>`, or `--append-system-prompt-file <path>` as
 agent-deck passes it) and adds it to the conversation as additionalContext. When an interactive session has no role
 prompt but its project declares roles in .claude/sessions.json, it adds a warning instead. Otherwise it prints
-nothing. It never fails the session: any error is reported on stderr and the hook exits 0.
+nothing. A subagent's own compaction also runs this hook, under its session's claude process: the role is not the
+subagent's, so the hook does nothing when its input has `agent_id` (#120). It never fails the session: any error is
+reported on stderr and the hook exits 0.
 
 It also records, for an interactive session given a name (--name, as every launcher passes it), which conversation
 the session is on now, so run-deck-up and run-cmux-up resume that one and not one agent-deck recorded before a
@@ -180,6 +182,8 @@ def main():
         event = json.load(sys.stdin)
     except ValueError:
         event = {}
+    if event.get("agent_id"):
+        return
     argv = claude_argv(os.getppid())
     if not argv:
         print("role-context: no claude process found above this hook", file=sys.stderr)

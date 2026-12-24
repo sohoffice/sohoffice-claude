@@ -160,6 +160,38 @@ class ArgvTest(unittest.TestCase):
             self.assertEqual(record.read_text(), CONVERSATION + "\n")
 
 
+class EventTest(unittest.TestCase):
+    """The hook as Claude Code runs it, in a named role session, for each kind of start."""
+
+    def run_hook(self, home, **event):
+        claude = Path(home) / "claude"
+        if not claude.exists():
+            claude.symlink_to("/bin/bash")
+        event = {"session_id": CONVERSATION, "cwd": home, "hook_event_name": "SessionStart",
+                 "transcript_path": f"{home}/.claude/projects/-work-demo/{CONVERSATION}.jsonl", **event}
+        return subprocess.run(
+            [str(claude), "-c", f"{shlex.quote(sys.executable)} {shlex.quote(str(HERE / 'role-context'))}; :", "x",
+             "--name", "harness", "--append-system-prompt", ROLE],
+            input=json.dumps(event), capture_output=True, text=True, cwd=home, env={**os.environ, "HOME": home})
+
+    def test_silent_when_a_subagent_compacts(self):
+        with tempfile.TemporaryDirectory() as home:
+            # The fields Claude Code 2.1.358 sends: the session's own id and transcript, with the subagent's id (#120).
+            run = self.run_hook(home, source="compact", agent_id="a228f5f733769bb0b", agent_type="general-purpose",
+                                prompt_id="3c059b08-6138-4066-96ff-a6270c2e8839", model="claude-haiku-5-5")
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "", ""))
+            self.assertFalse((Path(home) / ".local").exists())
+
+    def test_the_session_itself_gets_its_role_at_every_start(self):
+        with tempfile.TemporaryDirectory() as home:
+            for source in ("startup", "resume", "clear", "compact"):
+                # A session started with --agent has an agent_type of its own, and no agent_id.
+                for extra in ({}, {"agent_type": "reviewer"}):
+                    with self.subTest(source=source, **extra):
+                        out = json.loads(self.run_hook(home, source=source, **extra).stdout)
+                        self.assertIn(ROLE, out["hookSpecificOutput"]["additionalContext"])
+
+
 class InstallTest(unittest.TestCase):
     def install(self, home, umask=0o022):
         env = {**os.environ, "HOME": home}
