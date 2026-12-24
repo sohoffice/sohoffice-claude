@@ -284,45 +284,68 @@ def remote_read(dest, path, last=None, names=(), tmux=None):
     return words[0], int(words[1]), (work if work in ("", None, *BACKGROUND.values()) else None), until
 
 
-def show_status(state, owner=0):
+def reply_digest(stamp):
+    """The digest of the last reply that remote_status.py ends its stamp with, or None."""
+    digest = (stamp or "").rpartition(":")[2]
+    return None if digest in ("", "-") else digest
+
+
+def show_status(state, owner=0, reply=None, badge=None):
     """End this tab's title with " · <state>", then " · owner <n>" while the Owner has requests, or with nothing
-    when state is None. The title is read each time, so a rename by run-cmux-up or by hand is kept."""
+    when state is None. The title is read each time, so a rename by run-cmux-up or by hand is kept.
+
+    reply is the digest of the reply that leaves the requests. badge is a dict the caller keeps between calls: under
+    "shown", the reply whose requests the title carries; under "cleared", the one whose requests were taken off it
+    since, from the sidebar (#124), which are not put back. The sidebar leaves the state on the title; a title
+    without either was renamed whole, as run-cmux-up does, and gets both back."""
+    badge = {} if badge is None else badge
     tab = this_tab()
     if not tab:
         return
     ws, surface, title = tab
+    if badge.get("shown") and not OWNER_SUFFIX.search(title) and STATUS_SUFFIX.search(title):
+        badge["cleared"] = badge.pop("shown")
+    if reply and reply == badge.get("cleared"):
+        owner = 0
     base = STATUS_SUFFIX.sub("", OWNER_SUFFIX.sub("", title))
     want = (f"{base} · {state}" if state else base) + (f" · owner {owner}" if state and owner else "")
-    if base and ws and want != title:
+    if not base or not ws:
+        return
+    if want != title:
         try:
-            subprocess.run(["cmux", "rename-tab", "--workspace", ws, "--surface", surface, want],
-                           capture_output=True, env=CMUX_ENV, stdin=subprocess.DEVNULL, timeout=10)
+            if subprocess.run(["cmux", "rename-tab", "--workspace", ws, "--surface", surface, want],
+                              capture_output=True, env=CMUX_ENV, stdin=subprocess.DEVNULL, timeout=10).returncode:
+                return
         except (OSError, subprocess.TimeoutExpired):
-            pass
+            return
+    badge["shown"] = reply if state and owner else None
 
 
 def read_state(dest, session_id, last):
-    """(state, requests, last): the state the session's tab shows, one of STATES, the requests its last reply leaves
-    for the Owner while its turn is over, and last, remote_read's result for its transcript, given the one before."""
+    """(state, requests, reply, last): the state the session's tab shows, one of STATES, the requests its last reply
+    leaves for the Owner while its turn is over, the digest of that reply, and last, remote_read's result for its
+    transcript, given the one before."""
     state, path, names, tmux = deck_read(dest, session_id)
-    owner = 0
+    owner, reply = 0, None
     if state in TURN_OVER and path:
         last = {path: remote_read(dest, path, last.get(path), names, tmux)}
-        _, owner, work, _ = last[path]
+        stamp, owner, work, _ = last[path]
+        reply = reply_digest(stamp)
         # The transcript tells the background work, as on a local tab; a session waiting for someone stays so.
         if work is not None and state != "waiting":
             state = work or "idle"
-    return state, owner, last
+    return state, owner, reply, last
 
 
 def report_status(dest, session_id, stop):
     """Show the session's status on this tab every 10 seconds, every 60 while it is offline, until stop is set."""
     last = {}  # transcript path -> remote_read's result for it
+    badge = {}  # show_status's record of the requests on the title
     while not stop.is_set():
-        state, owner, last = read_state(dest, session_id, last)
+        state, owner, reply, last = read_state(dest, session_id, last)
         if stop.is_set():
             break
-        show_status(state, owner)
+        show_status(state, owner, reply, badge)
         stop.wait(OFFLINE_POLL_SECONDS if state == "offline" else POLL_SECONDS)
 
 

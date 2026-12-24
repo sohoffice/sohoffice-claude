@@ -72,10 +72,13 @@ cmux 的 hook 看不到別台機器上的 session。`run-cmux-up` 替它開的�
 
 session 交還給 Owner 時，名稱右邊的琥珀色 badge 顯示回覆裡「需要你做的事」底下編號請求的數量，`a.`、`b.` 選項不算（#90）。本機 session 由 `background-status` hook 在標題加上 ` · owner <n>`，下一個回合開始時拿掉；別台機器上的 session 見上一節。怎麼數，見 [`background-status/README.md`](../background-status/README.md#等-owner-處理的請求)。
 
+看過但不打算回覆的請求，在 session 那一列按右鍵，選 Clear Request Badge，就把 badge 清掉（#124）；沒有 badge 時選單沒有這一項，其餘項目和那一列所屬的工作區或群組標題的右鍵選單相同。它只拿掉標題裡的 ` · owner <n>`，不會傳任何東西給 session；session 下一則留下請求的回覆會再顯示 badge。別台機器上的 session 由 `remote_sessions.py` 記住清掉的是哪一則回覆，所以之後每 10 秒的更新不會把它加回來。
+
 範本在工作區標題上畫的紅色數字是 cmux 的 unread 通知數：點進分頁它就消失，不代表已經回覆，而且是整個工作區的合計，所以拿掉了，右鍵選單的 Mark as Read／Mark as Unread 也一併拿掉。cmux 的通知本身（左上角的鈴鐺、桌面通知）不受影響。釘選的圖示改成釘選就顯示。
 
 ## 限制
 
 - 別台機器上的狀態最多晚 10 秒；`offline` 時最多晚 60 秒。
+- 清掉的 badge 在這些情況會再出現：本機 session 重新啟動、`/resume` 或 compact 之後，仍有沒回覆的請求；別台機器上的 session 的分頁重開之後。
 - 狀態和請求數也會出現在上方分頁列的標題裡，因為自訂側邊欄能讀的每個分頁資料只有標題。本機 session 也一樣。
 - `cmux ssh` 開的遠端工作區應該能直接帶狀態，但 cmux 0.65.2 在 Linux x86_64 上下載 `cmux-tui` 時拿到 404，所以沒有採用（#52）。

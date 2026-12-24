@@ -9,10 +9,14 @@ the session's claude in ("-" when agent-deck names none). It prints the stamp, t
 tell: the transcript or the claude process is not found) and when to read again because a timed work stops counting
 (an epoch, or "-"). The stamp changes with the transcript (its mtime and size) and with the claude process (its
 start), so when it is the one given, nothing changed and only the stamp is printed; a timed work's end is the
-caller's to watch. Only work started since the claude process did counts: an earlier process's is gone.
+caller's to watch. After its last ":" the stamp carries a digest of the last reply, "-" for none, which tells a new
+reply from other lines added to the transcript, such as a recap written while the session is idle (#124). It is part
+of the stamp, not a word of its own, because a tab opened before an update of the clone sends this file but reads
+four words. Only work started since the claude process did counts: an earlier process's is gone.
 It needs nothing but Python 3 and tmux there, and runs after remote_sessions.py's CURRENT_TRANSCRIPT prelude, which
 puts the transcript of the conversation role-context recorded for the session in the transcript path's place (#93).
 """
+import hashlib
 import os
 import subprocess
 import sys
@@ -71,8 +75,8 @@ def main(path, tmux_session, known=None):
     now = time.time()
     since = started(tmux_session)
     stamp = f"{owner_requests.stamp(path)}:{since}"
-    if stamp == known:
-        return stamp
+    if known and known.rpartition(":")[0] == stamp:
+        return known
     kind, until = "?", None
     if since is not None:
         try:
@@ -80,7 +84,9 @@ def main(path, tmux_session, known=None):
                 kind, until = background_work(f, since, now)
         except (OSError, TypeError):
             pass
-    return f"{stamp} {owner_requests.from_transcript(path)} {kind or '-'} {until if until is not None else '-'}"
+    reply, uuid = owner_requests.reply_in(path)
+    digest = hashlib.sha256(f"{uuid} {reply}".encode("utf-8", "replace")).hexdigest()[:16] if reply else "-"
+    return f"{stamp}:{digest} {owner_requests.count(reply)} {kind or '-'} {until if until is not None else '-'}"
 
 
 if __name__ == "__main__":

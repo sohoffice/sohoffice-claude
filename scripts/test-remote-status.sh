@@ -145,6 +145,23 @@ open(p, 'a').write('{\"type\":\"user\",\"message\":{\"content\":\"ok\"}}\\n')
 print(remote_read(d, p, (stamp, 7, '', None))[1])"
 }
 expect "an unchanged transcript keeps the last count" "2 7 0" "$(cached "$reply")"
+# digests <transcript lines>: whether there is a digest, whether the stamp changes with a recap added to the transcript,
+# whether the digest stays the same then, and after the same reply is given again.
+digests() {
+  printf '%s\n' "$@" > "$tmp/t.jsonl"
+  run "
+from remote_sessions import remote_read, reply_digest
+d, p = 'agent@modern-caffeine', '$tmp/t.jsonl'
+first = remote_read(d, p)
+open(p, 'a').write('{\"type\":\"system\",\"subtype\":\"away_summary\",\"content\":\"recap\"}\\n')
+recap = remote_read(d, p, first)
+last = open(p).readline().replace('{', '{\"uuid\":\"u2\",', 1)
+open(p, 'a').write(last)
+again = remote_read(d, p, recap)
+digest = [reply_digest(r[0]) for r in (first, recap, again)]
+print(digest[0] is not None, recap[0] != first[0], digest[1] == digest[0], digest[2] == digest[0], again[1])"
+}
+expect "the digest changes with each reply, not with other lines" "True True True False 2" "$(digests "$reply")"
 # recorded <name> <conversation> <transcript lines>: the requests counted for a session named harness or
 # "duck-king harness", whose agent-deck transcript is t.jsonl holding $reply, after role-context recorded under
 # <name> that it is on <conversation>, whose transcript holds the lines (#93). A conversation with no lines has none.
@@ -288,5 +305,52 @@ expect "takes the requests off" \
 expect "no requests without a status" \
   "rename-tab --workspace WS --surface SURF duck-king harness @modern-caffeine" \
   "$(show 'duck-king harness @modern-caffeine · idle · owner 2' 'None, 2')"
+
+# polls <python list of (title, state, owner, reply)>: show_status run once for each, with one record of the badge. A
+# title of None leaves it as the last call made it. Prints what follows "@m" in the title after each, "-" for nothing.
+polls() {
+  run "
+import subprocess, sys
+import remote_sessions as r
+title, badge = '', {}
+r.this_tab = lambda: ('WS', 'SURF', title)
+class Done: returncode = 0
+def rename(args, **kwargs):
+    global title
+    title = args[-1]
+    return Done
+r.subprocess = type('S', (), {'run': staticmethod(rename), 'DEVNULL': None, 'TimeoutExpired': subprocess.TimeoutExpired})
+for before, state, owner, reply in $1:
+    title = title if before is None else before
+    r.show_status(state, owner, reply, badge)
+    print(title.partition('@m')[2] or '-', end=';')"
+}
+expect "requests cleared from the sidebar stay off until the next reply" \
+  " · idle · owner 2; · idle; · shell; · idle · owner 1;" \
+  "$(polls "[('h @m', 'idle', 2, 'r1'), ('h @m · idle', 'idle', 2, 'r1'), (None, 'shell', 2, 'r1'), (None, 'idle', 1, 'r2')]")"
+expect "and stay off after the machine was offline or a turn ran" \
+  " · idle · owner 2; · idle; · offline; · running; · idle;" \
+  "$(polls "[('h @m', 'idle', 2, 'r1'), ('h @m · idle', 'idle', 2, 'r1'), (None, 'offline', 0, None), (None, 'running', 0, None), (None, 'idle', 2, 'r1')]")"
+expect "requests this program took off itself come back" \
+  " · idle · owner 2; · offline; · idle · owner 2;" \
+  "$(polls "[('h @m', 'idle', 2, 'r1'), (None, 'offline', 0, None), (None, 'idle', 2, 'r1')]")"
+expect "a rename of the whole title, as run-cmux-up does, is not a clear" \
+  " · idle · owner 2; · idle · owner 2;" \
+  "$(polls "[('h @m', 'idle', 2, 'r1'), ('h @m', 'idle', 2, 'r1')]")"
+expect "clearing one reply does not clear one that came since" \
+  " · idle · owner 2; · idle · owner 2;" \
+  "$(polls "[('h @m', 'idle', 2, 'r1'), ('h @m · idle', 'idle', 2, 'r2')]")"
+# A rename cmux refuses leaves the title as it was: nobody cleared it.
+expect "a failed rename is not a clear" "{'shown': 'r1'}" "$(run "
+import subprocess
+import remote_sessions as r
+r.this_tab = lambda: ('WS', 'SURF', title)
+run, badge, title = subprocess.run, {}, 'h @m · idle'
+class Failed: returncode = 1
+class Done: returncode = 0
+for result in (Failed, Done):
+    subprocess.run = lambda *a, **k: result
+    r.show_status('idle', 2, 'r1', badge)
+print(badge)")"
 
 exit $failed

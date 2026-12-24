@@ -482,6 +482,8 @@ function sessionsOf(w) {
       name: (remote ? remote[1] : local ? local[1] : title) || a?.name || "agent",
       status: a ? (local && (a.status === "idle" || a.status === "working") ? local[2] : a.status) : (remote[2] ?? "remote"),
       owner: requests ? Number(requests[2]) : 0,
+      title, // the tab's title without the Owner's requests
+      suffixed: Boolean(remote || local), // whether that title still carries more than Claude Code's own
       surfaceId: t.surfaceId ?? a?.surfaceId,
     });
   }
@@ -497,7 +499,31 @@ function focusAgent(w, s) {
   cmux("surface.focus", { surface_id: s.surfaceId, workspace_id: w.id });
 }
 
-function agentRow(w, a) {
+// Takes the Owner's requests off the session's tab title, and so the badge off
+// its row, until the session's next reply that leaves some (#124). A title
+// with nothing else added goes back to Claude Code's own, as the
+// background-status hook does it. Nothing is sent to the session.
+function clearRequests(w, s) {
+  if (!w || !s?.surfaceId || !(s.owner > 0)) return;
+  const tab = { surface_id: s.surfaceId, workspace_id: w.id };
+  if (s.suffixed) cmux("tab.action", { action: "rename", title: s.title, ...tab });
+  else cmux("tab.action", { action: "clear_name", ...tab });
+}
+
+// A session row's menu: the item that clears its badge, then `menu`, the items
+// of the workspace row or group header it sits under, whose menu would open
+// here if the row had none.
+function agentMenu(w, a, menu) {
+  return [
+    ForEach(
+      { items: () => (a()?.owner > 0 ? [a()] : []), key: (s) => s.id },
+      () => Group([Button("Clear Request Badge", () => clearRequests(w(), a())), Divider()])
+    ),
+    ...menu,
+  ];
+}
+
+function agentRow(w, a, menu) {
   return HStack({ spacing: 8 }, [
     Circle({ size: 7 }).fill(() => agentStatus(a()).color),
     VStack({ spacing: 1 }, [
@@ -532,7 +558,8 @@ function agentRow(w, a) {
     .hoverBackground("#7f7f7f1c")
     .frame({ maxWidth: "infinity" })
     .cursor("pointer")
-    .onTap(() => focusAgent(w(), a()));
+    .onTap(() => focusAgent(w(), a()))
+    .contextMenu(agentMenu(w, a, menu));
 }
 
 function workspaceRow(w, entry) {
@@ -540,7 +567,7 @@ function workspaceRow(w, entry) {
     workspaceTitle(w),
     ForEach(
       { items: () => sessionsOf(w()), key: (s) => s.id },
-      (a) => agentRow(w, a)
+      (a) => agentRow(w, a, workspaceMenu(w))
     ),
   ])
     .paddingHorizontal(10)
@@ -630,6 +657,15 @@ function groupHeader(groupId) {
   const anchor = () => (data.workspaces() ?? []).find((w) => w.id === g().anchorId);
   const groupAct = (action) => () =>
     cmux("workspace.group.action", { group_id: groupId, action });
+  const groupMenu = () => [
+    Button("Rename Group", () => setEditingId("h:" + groupId)),
+    Button(() => (isCollapsed(g()) ? "Expand" : "Collapse"), () => toggleCollapse(g())),
+    Button(() => (g().pinned ? "Unpin Group" : "Pin Group"), () =>
+      cmux("workspace.group.action", { group_id: groupId, action: g().pinned ? "unpin" : "pin" })),
+    Divider(),
+    Button("Ungroup", groupAct("ungroup")),
+    Button("Delete Group", groupAct("delete")).destructive(),
+  ];
   // The anchor workspace IS the header, so its sessions are listed under the
   // header (while the group is expanded), not under a row of their own.
   return VStack({ spacing: 3 }, [
@@ -653,7 +689,7 @@ function groupHeader(groupId) {
     .onDoubleTap(() => setEditingId("h:" + groupId)),
   ForEach(
     { items: () => (isCollapsed(g()) ? [] : sessionsOf(anchor())), key: (s) => s.id },
-    (s) => agentRow(anchor, s)
+    (s) => agentRow(anchor, s, groupMenu())
   ),
   ])
     .paddingLeading(8)
@@ -665,15 +701,7 @@ function groupHeader(groupId) {
     .frame({ maxWidth: "infinity" })
     .fixed()
     .block("h:" + groupId)
-    .contextMenu([
-      Button("Rename Group", () => setEditingId("h:" + groupId)),
-      Button(() => (isCollapsed(g()) ? "Expand" : "Collapse"), () => toggleCollapse(g())),
-      Button(() => (g().pinned ? "Unpin Group" : "Pin Group"), () =>
-        cmux("workspace.group.action", { group_id: groupId, action: g().pinned ? "unpin" : "pin" })),
-      Divider(),
-      Button("Ungroup", groupAct("ungroup")),
-      Button("Delete Group", groupAct("delete")).destructive(),
-    ]);
+    .contextMenu(groupMenu());
 }
 
 // Identical geometry to groupHeader (chevron box, paddings, semibold 12)
