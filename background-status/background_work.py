@@ -62,6 +62,9 @@ MARKERS = ("backgroundTaskId", '"Bash"', "async_launched", '"taskId"', "<task-no
            '"TaskStop"', '"task_id"', "resumedAgentId")
 TASK_ID = re.compile(r"<task-id>([^<]+)</task-id>")
 STATUS = re.compile(r"<status>([^<]+)</status>")
+# A background agent whose turn ended with background work of its own still going: its notification says "completed",
+# and only the summary tells that it goes on when that work ends, and notifies again then (#126).
+AGENT_WAITS = re.compile(r"<summary>(?:(?!</summary>).)*is waiting on its own background work\s*</summary>", re.S)
 
 
 def epoch(stamp):
@@ -110,6 +113,8 @@ def background_work(lines, since, now):
         if not isinstance(entry, dict) or entry.get("isSidechain"):
             continue
         for text in notifications(entry):
+            if AGENT_WAITS.search(text):
+                continue
             task = TASK_ID.search(text)
             status = STATUS.search(text)
             # A Monitor event carries no status; its last one says it expired.

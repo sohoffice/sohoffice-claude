@@ -93,8 +93,9 @@ class Transcript:
     def workflow(self, at, task):
         self.tool(at, "Workflow", {"taskId": task})
 
-    def ended(self, at, task, status="completed", how="user"):
-        text = f"<task-notification>\n<task-id>{task}</task-id>\n<status>{status}</status>\n</task-notification>"
+    def ended(self, at, task, status="completed", how="user", summary='Agent "x" finished', result="Done."):
+        text = (f"<task-notification>\n<task-id>{task}</task-id>\n<status>{status}</status>\n"
+                f"<summary>{summary}</summary>\n<result>{result}</result>\n</task-notification>")
         self.notify(at, text, how)
 
     def stopped(self, at, task, kind="local_agent"):
@@ -193,6 +194,23 @@ class WorkTest(unittest.TestCase):
         self.t.agent(self.now - 60, "a1")
         self.t.ended(self.now - 30, "a1", status="running")
         self.assertEqual(self.work(), ("subagent", None))
+
+    def test_agent_waiting_on_its_own_background_work_has_not_ended(self):
+        waits = "is waiting on its own background work"
+        for how in ("user", "queue", "attachment"):
+            self.t = Transcript()
+            self.t.agent(self.now - 60, "a1")
+            self.t.ended(self.now - 30, "a1", how=how, summary=f'Agent "fix <x>" {waits}')
+            self.assertEqual(self.work(), ("subagent", None), how)
+            # The result of an agent that did end may hold the same words.
+            self.t.ended(self.now - 10, "a1", how=how, result=f"The agent {waits}")
+            self.assertEqual(self.work(), (None, None), how)
+
+    def test_agent_waiting_on_its_own_background_work_can_be_stopped(self):
+        self.t.agent(self.now - 60, "a1")
+        self.t.ended(self.now - 30, "a1", summary='Agent "x" is waiting on its own background work')
+        self.t.stopped(self.now - 10, "a1")
+        self.assertEqual(self.work(), (None, None))
 
     def test_failed_and_killed_are_ends(self):
         for status in ("failed", "killed"):
