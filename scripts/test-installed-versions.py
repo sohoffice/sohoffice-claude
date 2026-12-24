@@ -114,6 +114,12 @@ class VersionsTest(unittest.TestCase):
         self.install({"tool/a": "2"})
         self.check(TOOL, "unknown", "^matches no version")
 
+    def test_a_component_main_does_not_have(self):
+        self.commit({"other": "1"})
+        self.check(TOOL, "-", "^not installed$")
+        self.install({"tool/a": "1"})
+        self.check(TOOL, "unknown", "^not on main yet$")
+
     def test_folders(self):
         old = self.commit({"skills/x/SKILL.md": "1", "skills/x/run.sh": "1"})
         self.check(SKILLS, "-", "^not installed$")
@@ -122,14 +128,15 @@ class VersionsTest(unittest.TestCase):
         self.check(SKILLS, old, "^latest$")
         new = self.commit({"skills/y/SKILL.md": "1", "skills/x/run.sh": None})
         self.check(SKILLS, old, f"^outdated, 1 behind {new} ")
-        # Half deployed: x still holds the file main deleted, so the older version, without y, is the one that fits.
+        # Half deployed: y is there, and x still holds the file main deleted.
         self.install({"skills/y/SKILL.md": "1"})
-        self.check(SKILLS, old, "^outdated, 1 behind ")
-        self.install({"skills/x/SKILL.md": "edited"})
         self.check(SKILLS, "unknown", "^matches no version")
-        self.install({"skills/x/SKILL.md": "1"})
         (self.home / ".claude/skills/x/run.sh").unlink()
         self.check(SKILLS, new, "^latest$")
+        gone = self.commit({"skills/y/SKILL.md": None})
+        self.check(SKILLS, new, f"^outdated, 1 behind {gone} ")
+        (self.home / ".claude/skills/y/SKILL.md").unlink()
+        self.check(SKILLS, gone, "^latest$")
 
     def test_links(self):
         def check(version, status):
@@ -153,10 +160,24 @@ class VersionsTest(unittest.TestCase):
         check(first, "^1 behind main: git pull there ")
         self.git("commit", "-q", "--allow-empty", "-m", "local")
         check(self.git("rev-parse", "--short=7", "HEAD"), "^1 behind main: git pull there, 1 not on main ")
+        self.git("checkout", "-q", "-b", "topic", first)
+        check(first, "^1 behind main, on branch topic ")
+        self.git("checkout", "-q", "--detach")
+        check(first, "^1 behind main, on no branch ")
+        self.git("checkout", "-q", "main")
+        # A clone of its own, without the commit main is at.
+        other = self.root / "other"
+        subprocess.run(["git", "clone", "-q", str(self.origin), str(other)], check=True)
+        cloned = versions.git("rev-parse", "--short=7", "HEAD", repo=other)
+        self.git("reset", "-q", "--hard", "origin/main")
+        self.commit({"tool/a": "3"})
+        link.unlink()
+        link.symlink_to(other / "tool/a")
+        check(cloned, f"^behind main, which it has not fetched: git pull there .*{re.escape(str(other))}")
         self.write(self.root / "elsewhere/tool", "1")
         link.unlink()
         link.symlink_to(self.root / "elsewhere/tool")
-        check("unknown", "cannot be compared with main$")
+        check("unknown", "which is not in a git clone$")
         (self.root / "elsewhere/tool").unlink()
         check("unknown", "^broken link to .*: just install-tool$")
 
@@ -177,8 +198,13 @@ class VersionsTest(unittest.TestCase):
         self.assertRegex(row, f"^tool +{old} \\S+ +outdated, 1 behind {new} ")
         self.origin.rename(self.root / "gone")
         head, again = run()
-        self.assertRegex(head, f"^origin/main: {new} \\S+ \\(as last fetched; fetch failed: ")
+        self.assertRegex(head, f"^origin/main: {new} \\S+ \\(as last fetched; fetch failed: fatal: .*origin.git")
         self.assertEqual(again, row)
+
+    def test_fetch_gives_the_first_line_of_the_error(self):
+        error = "ssh: Could not resolve hostname\nfatal: Could not read\n\nPlease make sure\nand the repo exists.\n"
+        with mock.patch.object(versions.subprocess, "run", return_value=mock.Mock(returncode=128, stderr=error)):
+            self.assertEqual(versions.fetch(), "ssh: Could not resolve hostname")
 
 
 class ComponentsTest(unittest.TestCase):
@@ -190,6 +216,14 @@ class ComponentsTest(unittest.TestCase):
         listed = {recipe for _, recipe, _ in versions.COPIES} | {recipe for _, recipe in versions.LINKS}
         # The tunnel is a service entry for one host: it installs no file of this repo.
         self.assertEqual(recipes - {"install-md-preview-tunnel"}, listed)
+
+    def test_every_linked_command_is_listed(self):
+        linked, text = set(), (HERE.parent / "justfile").read_text()
+        for recipe, body in re.findall(r"^(install-[\w-]+)[^:\n]*:\n((?:    .*\n)+)", text, re.M):
+            loop = re.search(r"for f in ([^;]+);", body)
+            for name in re.findall(r"ln -sf \S+ ~/\.local/bin/(\S+)", body):
+                linked |= {(each, recipe) for each in (loop.group(1).split() if name == "$f" else [name])}
+        self.assertEqual(linked, set(versions.LINKS))
 
     def test_the_files_each_install_script_copies_are_listed(self):
         copied = set()

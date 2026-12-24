@@ -63,7 +63,8 @@ def fetch():
                               env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
     except subprocess.TimeoutExpired:
         return "no answer within 20 s"
-    return None if done.returncode == 0 else (done.stderr.strip() or f"exit {done.returncode}").splitlines()[-1]
+    # git says what went wrong first; over SSH its last lines are always the same advice.
+    return None if done.returncode == 0 else (done.stderr.strip() or f"exit {done.returncode}").splitlines()[0]
 
 
 def blob(path):
@@ -82,9 +83,9 @@ def tree(commit, paths):
     return files
 
 
-def installed(paths, held):
-    """{path in the repo: blob ID} of what is installed at the paths; in a folder of folders, only the folders that
-    `held`, a commit's files, has."""
+def installed(paths):
+    """{path in the repo: blob ID} of what is installed at the paths; in a folder of folders, only the folders that main
+    has or once had, so one that main deleted counts and one that is not ours does not."""
     files = {}
     for source, target in paths.items():
         base = Path.home() / target
@@ -92,7 +93,8 @@ def installed(paths, held):
             if base.is_file():
                 files[source] = blob(base)
             continue
-        for folder in {path[len(source):].split("/")[0] for path in held if path.startswith(source)}:
+        ever = git("log", "--format=", "--name-only", "--no-renames", "-z", REF, "--", source).split("\0")
+        for folder in {path.strip()[len(source):].split("/")[0] for path in ever if path.strip()}:
             for path in (base / folder).rglob("*"):
                 if path.is_file() and path.name != ".DS_Store":
                     files[source + path.relative_to(base).as_posix()] = blob(path)
@@ -106,11 +108,13 @@ def describe(commit, repo=None):
 def copy_version(recipe, paths):
     """(version, status) of a copied component."""
     commits = git("log", "--format=%H", REF, "--", *paths).split()
-    if not installed(paths, tree(REF, paths)):
+    found = installed(paths)
+    if not found:
         return "-", "not installed"
+    if not commits:
+        return "unknown", "not on main yet"
     for behind, commit in enumerate(commits):
-        held = tree(commit, paths)
-        if held and installed(paths, held) == held:
+        if tree(commit, paths) == found:
             if not behind:
                 return describe(commit), "latest"
             return describe(commit), f"outdated, {behind} behind {describe(commits[0])}: just {recipe}"
@@ -128,13 +132,22 @@ def link_version(name, recipe):
     try:
         clone = git("rev-parse", "--show-toplevel", repo=target.parent)
         version = describe("HEAD", repo=clone)
-        ahead, behind = git("rev-list", "--left-right", "--count", f"HEAD...{git('rev-parse', REF)}",
-                            repo=clone).split()
+        branch = git("rev-parse", "--abbrev-ref", "HEAD", repo=clone)
         changed = git("status", "--porcelain", "--untracked-files=no", repo=clone)
     except subprocess.CalledProcessError:
-        return "unknown", f"linked to {target}, which cannot be compared with main"
-    notes = [f"{behind} behind main: git pull there"] if behind != "0" else []
-    notes += [f"{ahead} not on main"] if ahead != "0" else []
+        return "unknown", f"linked to {target}, which is not in a git clone"
+    # git pull brings main only to a clone that is on it.
+    hint = ": git pull there" if branch == "main" else ""
+    try:
+        ahead, behind = git("rev-list", "--left-right", "--count", f"HEAD...{git('rev-parse', REF)}",
+                            repo=clone).split()
+        notes = [f"{behind} behind main{hint}"] if behind != "0" else []
+        notes += [f"{ahead} not on main"] if ahead != "0" else []
+    except subprocess.CalledProcessError:
+        # A clone of its own, which has not fetched the commit main is at.
+        notes = [f"behind main, which it has not fetched{hint}"]
+    if notes and branch != "main":
+        notes += ["on no branch" if branch == "HEAD" else f"on branch {branch}"]
     notes += ["uncommitted changes"] if changed else []
     return version, f"{', '.join(notes) or 'latest'} (runs from {clone})"
 

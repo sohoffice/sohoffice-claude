@@ -105,7 +105,8 @@ just installed-versions
   - `latest`：和最新的 `main` 相同。
   - `outdated, N behind ...`：這個元件之後又改了 N 次；後面列出更新用的指令，先在主 clone 執行 `git pull` 再執行它。
   - `matches no version on main`：和 `main` 的任何一版都不同，例如安裝後被直接修改，或從還沒合併的分支安裝。
-- **連結安裝的指令**（`run-deck-up`、`run-cmux-up`、`outbox-pull`、`gh-tickets`、`gh-tickets-watch`、`orchestrator-continue`）：直接從 clone 執行，所以列出那個 clone 目前的 commit、是否落後 `main`、有沒有還沒 commit 的修改。
+  - `not on main yet`：`main` 還沒有這個元件。
+- **連結安裝的指令**（`run-deck-up`、`run-cmux-up`、`outbox-pull`、`gh-tickets`、`gh-tickets-watch`、`orchestrator-continue`）：直接從 clone 執行，所以列出那個 clone 目前的 commit、是否落後 `main`、有沒有還沒 commit 的修改；不在 `main` 時也列出它在哪個分支。
 - 執行時先 `git fetch`；連不上時和上次取得的 `main` 比較，並在第一行說明。
 - 比的是安裝的檔案。執行中的 session 或服務可能還在用啟動時載入的舊內容。
 - 不包含 VS Code 擴充套件和 md-preview 的 SSH tunnel。
