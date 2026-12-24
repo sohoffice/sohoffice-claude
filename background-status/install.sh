@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install background-status: copy it, owner_requests.py and background_work.py to ~/.claude/background-status/
-# and register it in ~/.claude/settings.json as a Stop, a SessionStart, a SessionEnd and a UserPromptSubmit hook,
-# keeping everything else in that file.
+# and register it in ~/.claude/settings.json as a Stop, StopFailure, Interrupt, SessionStart, SessionEnd and
+# UserPromptSubmit hook, keeping everything else in that file. Claude Code before 2.1.335 has no Interrupt event.
 # Safe to run again; run it after every change. macOS only: it changes cmux tab titles, and cmux runs on macOS.
 set -euo pipefail
 
@@ -26,7 +26,7 @@ path, script = sys.argv[1], sys.argv[2]
 command = shlex.join(["/usr/bin/python3", script])
 settings = json.load(open(path)) if os.path.exists(path) else {}
 hooks = settings.setdefault("hooks", {})
-for event in ("Stop", "SessionStart", "SessionEnd", "UserPromptSubmit"):
+for event in ("Stop", "StopFailure", "Interrupt", "SessionStart", "SessionEnd", "UserPromptSubmit"):
     groups = hooks.setdefault(event, [])
     # Drop any earlier registration of background-status, then add this one.
     for group in groups:
@@ -47,5 +47,5 @@ except BaseException:
     os.unlink(tmp)
     raise
 EOF
-echo "background-status is registered as a Stop, a SessionStart, a SessionEnd and a UserPromptSubmit hook in $settings;"
+echo "background-status is registered as a Stop, StopFailure, Interrupt, SessionStart, SessionEnd and UserPromptSubmit hook in $settings;"
 echo "running sessions pick it up at their next turn, with no restart"

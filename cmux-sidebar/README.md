@@ -34,9 +34,9 @@ just install-cmux-sidebar
 
   | 狀態 | 顏色 | 來源 |
   |---|---|---|
-  | Running | 藍 | 本機 `working`；別台機器 `running` |
-  | Idle | 綠 | `idle` |
-  | Waiting for subagent、Waiting for shell、Monitoring | 藍 | 本機 `idle` 而分頁標題帶 `· subagent`、`· shell`、`· monitoring`，見下一節；別台機器 `subagent`、`shell`、`monitoring` |
+  | Running | 藍 | 本機 `working` 而分頁標題不帶背景工作；別台機器 `running` |
+  | Idle | 綠 | `idle`，本機的分頁標題不帶背景工作 |
+  | Waiting for subagent、Waiting for shell、Monitoring | 藍 | 本機 `idle` 或 `working` 而分頁標題帶 `· subagent`、`· shell`、`· monitoring`，見下一節；別台機器 `subagent`、`shell`、`monitoring` |
   | Needs input | 橘 | 本機 `needs_input`；別台機器 `waiting` |
   | Error | 紅 | 別台機器 `error` |
   | Stopped、Not running、Offline、Unknown、Remote | 灰 | 別台機器，見下一節 |
@@ -45,9 +45,9 @@ just install-cmux-sidebar
 
 ## 本機 session 的背景工作
 
-cmux 對本機 session 只回報 `working`、`idle`、`needs_input`：回合結束後，就算它在背景開的 subagent、shell 或 Monitor 還在跑，也只顯示 Idle。`background-status` hook（`just install-background-status`）在每個回合結束時讀 session 的 transcript，把還在跑的背景工作接在分頁標題後面（`sohoffice-claude harness · shell`）；側邊欄在 cmux 回報 `idle` 時從標題讀出它，顯示時拿掉這一段。三種狀態的意思和別台機器的相同（見下一節）；哪些工作算、什麼時候清掉，見 [`background-status/README.md`](../background-status/README.md)。
+cmux 對本機 session 只回報 `working`、`idle`、`needs_input`：回合結束後，就算它在背景開的 subagent、shell 或 Monitor 還在跑，也只回報 `idle`；背景 subagent 一呼叫工具，cmux 又把它當成上層 session 在工作，改報 `working`（#122）。`background-status` hook（`just install-background-status`）在每個回合結束時讀 session 的 transcript，把還在跑的背景工作接在分頁標題後面（`sohoffice-claude harness · shell`）；下一個回合開始時拿掉；側邊欄在 cmux 回報 `idle` 或 `working` 時從標題讀出它，顯示時拿掉這一段。三種狀態的意思和別台機器的相同（見下一節）；哪些工作算、什麼時候清掉，見 [`background-status/README.md`](../background-status/README.md)。
 
-- cmux 回報 `working` 或 `needs_input` 時，照 cmux 的顯示，不看標題。
+- cmux 回報 `needs_input` 時照 cmux 的顯示，不看標題上的背景工作。
 - 沒裝這個 hook 時，本機 session 照舊只有 Running、Idle、Needs input。
 
 ## 別台機器上的 session
@@ -70,7 +70,7 @@ cmux 的 hook 看不到別台機器上的 session。`run-cmux-up` 替它開的�
 
 ## 等 Owner 處理的請求
 
-session 交還給 Owner 時，名稱右邊的琥珀色 badge 顯示回覆裡「需要你做的事」底下編號請求的數量，`a.`、`b.` 選項不算（#90）。本機 session 由 `background-status` hook 在標題加上 ` · owner <n>`，Owner 一送出訊息就拿掉；別台機器上的 session 見上一節。怎麼數，見 [`background-status/README.md`](../background-status/README.md#等-owner-處理的請求)。
+session 交還給 Owner 時，名稱右邊的琥珀色 badge 顯示回覆裡「需要你做的事」底下編號請求的數量，`a.`、`b.` 選項不算（#90）。本機 session 由 `background-status` hook 在標題加上 ` · owner <n>`，下一個回合開始時拿掉；別台機器上的 session 見上一節。怎麼數，見 [`background-status/README.md`](../background-status/README.md#等-owner-處理的請求)。
 
 範本在工作區標題上畫的紅色數字是 cmux 的 unread 通知數：點進分頁它就消失，不代表已經回覆，而且是整個工作區的合計，所以拿掉了，右鍵選單的 Mark as Read／Mark as Unread 也一併拿掉。cmux 的通知本身（左上角的鈴鐺、桌面通知）不受影響。釘選的圖示改成釘選就顯示。
 

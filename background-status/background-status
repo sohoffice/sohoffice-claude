@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Claude Code hook that shows a local session's background work on its cmux tab (#83).
 
-When a turn ends (Stop), it reads the session's transcript for background work this process started and has not
+When a turn ends (Stop, StopFailure on an API error, or Interrupt), it reads the session's transcript for background work this process started and has not
 seen end (background_work.py, which scripts/remote_sessions.py also runs for a session on another machine), and
-appends the kind to the tab's title, which the agents-tree sidebar shows while cmux says Idle:
+appends the kind to the tab's title, which the agents-tree sidebar shows until the next turn:
 
     " · subagent"    a background Agent or Workflow
     " · shell"       a background Bash, until it ends; a long-lived one, such as a dev server, for its first 3 minutes,
@@ -16,10 +16,15 @@ claude's own title again. Work that ends wakes the session, and that turn's Stop
 SessionStart checks again shortly after the start, which clears a title left by an earlier process; SessionEnd
 clears it.
 
+UserPromptSubmit takes the kind off as a turn starts, so a title that carries one means the turn is over. The sidebar
+relies on it: cmux says working, not Idle, once a background subagent uses a tool (#122). A check left for later can
+run during a turn, so it changes or clears the kind on the title but never puts one on.
+
 It also counts the requests the turn's reply leaves for the Owner, the numbered items under its "需要你做的事" or
 "Actions required from you" heading (owner_requests.py, #90), and ends the title with " · owner <n>" while there
 are any, after the background work: "<name> · shell · owner 2". The sidebar shows the count as a badge.
-UserPromptSubmit takes that part off when the Owner writes, keeping the background work.
+UserPromptSubmit takes that part off too, whether the Owner wrote or ended work woke the session; the turn's end
+counts again.
 
 It changes only its own tab, and only for the session cmux shows there: not in a subagent (its input has
 `agent_id`), not with CMUX_CLAUDE_HOOKS_DISABLED=1 (run-review.sh sets it for reviewers), and not for another
@@ -39,7 +44,6 @@ from background_work import background_work  # noqa: E402
 
 SUFFIX = re.compile(r" · (subagent|shell|monitoring)$")
 OWNER = re.compile(r" · owner \d+$")
-KEEP = object()  # show(): leave the background work on the title as it is
 START_DELAY = 3  # seconds after SessionStart, for cmux to record the session on the tab
 
 
@@ -85,17 +89,19 @@ def own_tab():
     return None, None
 
 
-def show(kind, owner=0):
-    """End this tab's title with the kind of background work and the Owner's requests, or take ours off."""
+def show(kind, owner=0, add=True):
+    """End this tab's title with the kind of background work and the Owner's requests, or take ours off.
+
+    Without `add`, a title that carries no kind gets none.
+    """
     surface = os.environ["CMUX_SURFACE_ID"]
     ws, title = own_tab()
     if title is None:
         return
     rest = OWNER.sub("", title)
     base = SUFFIX.sub("", rest)
-    if kind is KEEP:
-        kept = SUFFIX.search(rest)
-        kind = kept.group(1) if kept else None
+    if not add and base == rest:
+        kind = None
     wanted = base + (f" · {kind}" if kind else "") + (f" · owner {owner}" if owner else "")
     target = ["--tab", surface, "--workspace", ws]
     if wanted == title:
@@ -114,16 +120,13 @@ def later(event, at):
                      start_new_session=True, close_fds=True)
 
 
-def check(event):
+def check(event, again=False):
     session = event.get("session_id")
     record = own_record(session)
     if record is None:
         return
-    if event.get("hook_event_name") == "SessionEnd":
+    if event.get("hook_event_name") in ("SessionEnd", "UserPromptSubmit"):
         show(None)
-        return
-    if event.get("hook_event_name") == "UserPromptSubmit":
-        show(KEEP)
         return
     since = float(record.get("pidStartSeconds") or 0) + float(record.get("pidStartMicroseconds") or 0) / 1e6
     path = event.get("transcript_path") or record.get("transcriptPath")
@@ -133,18 +136,20 @@ def check(event):
             kind, until = background_work(f, since, now)
     except (FileNotFoundError, TypeError):
         kind, until = None, None
-    # Stop gives the turn's reply; a check left for later reads it from the transcript, as 0 once the Owner wrote.
+    # Stop gives the turn's reply, and StopFailure the API error in its place, so 0. Interrupt and a check left for later
+    # give none: the transcript is read, as 0 once the Owner wrote or interrupted.
     if "last_assistant_message" in event:
         owner = owner_requests.count(event["last_assistant_message"])
     else:
         owner = owner_requests.from_transcript(path)
-    show(kind, owner)
+    show(kind, owner, add=not again)
     if until is not None:
         later({"session_id": session, "transcript_path": path, "hook_event_name": "Stop"}, until)
 
 
 def main(argv):
-    if len(argv) == 3 and argv[0] == "--again":
+    again = len(argv) == 3 and argv[0] == "--again"
+    if again:
         time.sleep(float(argv[1]))
         event = json.loads(argv[2])
     else:
@@ -162,7 +167,7 @@ def main(argv):
         later({"session_id": event.get("session_id"), "transcript_path": event.get("transcript_path"),
                "hook_event_name": "Stop"}, time.time() + START_DELAY)
         return
-    check(event)
+    check(event, again)
 
 
 if __name__ == "__main__":
