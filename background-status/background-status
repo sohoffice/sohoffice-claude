@@ -136,7 +136,8 @@ def check(event, again=False):
             kind, until = background_work(f, since, now)
     except (FileNotFoundError, TypeError):
         kind, until = None, None
-    # Stop gives the turn's reply; a check left for later reads it from the transcript, as 0 once the Owner wrote.
+    # Stop gives the turn's reply, and StopFailure the API error in its place, so 0. Interrupt and a check left for later
+    # give none: the transcript is read, as 0 once the Owner wrote or interrupted.
     if "last_assistant_message" in event:
         owner = owner_requests.count(event["last_assistant_message"])
     else:
