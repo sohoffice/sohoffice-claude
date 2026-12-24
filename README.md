@@ -4,6 +4,7 @@
 - [內容](#內容)
 - [目錄結構](#目錄結構)
 - [部署全域 skills](#部署全域-skills)
+- [查看安裝的版本](#查看安裝的版本)
 - [在 agent-deck 啟動專案 session](#在-agent-deck-啟動專案-session)
 - [在 cmux 啟動專案 session](#在-cmux-啟動專案-session)
   - [別台機器上的角色](#別台機器上的角色)
@@ -51,7 +52,7 @@
 skills/<skill>/      全域 Claude Code skill，部署到 ~/.claude/skills/<skill>/
 global/AGENTS.md    全域規則，部署到 ~/.claude/CLAUDE.md、~/.codex/AGENTS.md、~/.gemini/config/AGENTS.md；不叫 CLAUDE.md，Claude Code 才不會把它當成這個資料夾的指示自動載入
 AGENTS.md、CLAUDE.md 這個 repo 給 agent 的指示：AGENTS.md 是內容，CLAUDE.md 只用 @AGENTS.md 匯入它，Codex 和 Antigravity 讀 AGENTS.md
-scripts/            部署與檢查 skills 的腳本（skills.sh）、在 agent-deck 啟動 session 的腳本（run-deck-up、deck-up.py）、在 cmux 啟動 session 的腳本（run-cmux-up、cmux-up.py，以及接上別台機器 session 的 remote_sessions.py），以及兩者共用的 sessions_manifest.py；兩個常駐服務共用的安裝程式（service.sh）
+scripts/            部署與檢查 skills 的腳本（skills.sh）、在 agent-deck 啟動 session 的腳本（run-deck-up、deck-up.py）、在 cmux 啟動 session 的腳本（run-cmux-up、cmux-up.py，以及接上別台機器 session 的 remote_sessions.py），以及兩者共用的 sessions_manifest.py；列出各元件安裝版本的 installed-versions.py；兩個常駐服務共用的安裝程式（service.sh）
 vscode/<擴充套件>/   VS Code 擴充套件
 md-preview/         本機檔案瀏覽器 md-preview，以 just install-md-preview 安裝
 session-watchdog/   找出停住的 session 與 subagent 並通知該 session 的腳本，以 just install-session-watchdog 安裝
@@ -91,6 +92,24 @@ just deploy-skills
 ### 每天檢查
 
 在 Claude 桌面版的 Code 分頁建立一個本機排程任務：每天執行、只在這台電腦上、工作資料夾設為這個 repo。任務的指示是執行 `just check-skills`；有差異時列出改了什麼並發 macOS 通知，但不修改、不部署任何東西。本機排程任務只在 app 開著、電腦醒著時執行；錯過的話，下次啟動或喚醒時會補跑最近一次。
+
+## 查看安裝的版本
+
+```sh
+just installed-versions
+```
+
+每個元件列一行：安裝的是哪個 commit，以及是不是最新。只讀取，不安裝也不修改任何元件；macOS 和 Linux 都能用。
+
+- **複製安裝的元件**（全域 skills 和規則、md-preview、各 hook 和服務、cmux 側邊欄）：安裝的檔案沒有版本號，所以拿內容和 `origin/main` 的歷史比對，列出最後一個改過這個元件、內容又完全相同的 commit。
+  - `latest`：和最新的 `main` 相同。
+  - `outdated, N behind ...`：這個元件之後又改了 N 次；後面列出更新用的指令，先在主 clone 執行 `git pull` 再執行它。
+  - `matches no version on main`：和 `main` 的任何一版都不同，例如安裝後被直接修改，或從還沒合併的分支安裝。
+- **連結安裝的指令**（`run-deck-up`、`run-cmux-up`、`outbox-pull`、`gh-tickets`、`gh-tickets-watch`、`orchestrator-continue`）：直接從 clone 執行，所以列出那個 clone 目前的 commit、是否落後 `main`、有沒有還沒 commit 的修改。
+- 執行時先 `git fetch`；連不上時和上次取得的 `main` 比較，並在第一行說明。
+- 比的是安裝的檔案。執行中的 session 或服務可能還在用啟動時載入的舊內容。
+- 不包含 VS Code 擴充套件和 md-preview 的 SSH tunnel。
+- 測試：`python3 scripts/test-installed-versions.py` 用暫時的 repo 和家目錄，不碰安裝的檔案；`justfile` 或 `install.sh` 新增了要安裝的東西而這裡沒列到時，測試會失敗。
 
 ## 在 agent-deck 啟動專案 session
 

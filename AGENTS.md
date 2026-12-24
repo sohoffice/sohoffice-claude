@@ -47,6 +47,7 @@ Run the tests of what you changed; none needs network access or touches the inst
 | Skill and rules deploy | `scripts/test-skills.sh` |
 | skills-sync | `skills-sync/test-skills-sync.sh` |
 | pr-review's `run-review.sh`, Codex hook | `scripts/test-run-review.sh`, `python3 scripts/test-codex-hook.py` |
+| installed-versions, or anything a `just install-...` command installs | `python3 scripts/test-installed-versions.py` |
 | run-deck-up, run-cmux-up | `python3 scripts/test-deck-up.py`, `python3 scripts/test-cmux-up.py` |
 | Sessions on another machine | `scripts/test-remote-sessions.sh`, `scripts/test-remote-status.sh` |
 | outbox-pull | `scripts/test-outbox-pull.sh` |
