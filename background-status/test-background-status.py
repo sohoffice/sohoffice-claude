@@ -58,6 +58,16 @@ def stamp(at):
     return datetime.fromtimestamp(at, timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
+# The notes of an agent's notifications, as Claude Code 2.1.358 writes them.
+ENDED_NOTE = ("A task-notification fires each time this agent stops with no live background children of its own. The user "
+              "can send it another message and resume it, so the same task-id may notify more than once.")
+WAITS_NOTE = ("This agent stopped with background work of its own still running. It may resume on its own when that work "
+              "completes or reports, and the same task-id notifies again if it does; the result below may be interim.")
+RESUMED_NOTE = (ENDED_NOTE + " One or more messages sent to this agent arrived after this run's last step, too late for "
+                "the result below. The agent is being resumed with them and will notify again. Wait for that notification "
+                "before resending.")
+
+
 class Transcript:
     """Transcript lines as Claude Code writes them, for the entries the hook reads."""
 
@@ -93,9 +103,10 @@ class Transcript:
     def workflow(self, at, task):
         self.tool(at, "Workflow", {"taskId": task})
 
-    def ended(self, at, task, status="completed", how="user", summary='Agent "x" finished', result="Done."):
+    def ended(self, at, task, status="completed", how="user", summary='Agent "x" finished', note=ENDED_NOTE,
+              result="Done."):
         text = (f"<task-notification>\n<task-id>{task}</task-id>\n<status>{status}</status>\n"
-                f"<summary>{summary}</summary>\n<result>{result}</result>\n</task-notification>")
+                f"<summary>{summary}</summary>\n<note>{note}</note>\n<result>{result}</result>\n</task-notification>")
         self.notify(at, text, how)
 
     def stopped(self, at, task, kind="local_agent"):
@@ -195,20 +206,24 @@ class WorkTest(unittest.TestCase):
         self.t.ended(self.now - 30, "a1", status="running")
         self.assertEqual(self.work(), ("subagent", None))
 
-    def test_agent_waiting_on_its_own_background_work_has_not_ended(self):
-        waits = "is waiting on its own background work"
-        for how in ("user", "queue", "attachment"):
-            self.t = Transcript()
-            self.t.agent(self.now - 60, "a1")
-            self.t.ended(self.now - 30, "a1", how=how, summary=f'Agent "fix <x>" {waits}')
-            self.assertEqual(self.work(), ("subagent", None), how)
-            # The result of an agent that did end may hold the same words.
-            self.t.ended(self.now - 10, "a1", how=how, result=f"The agent {waits}")
-            self.assertEqual(self.work(), (None, None), how)
+    def test_agent_that_goes_on_after_its_turn_has_not_ended(self):
+        cases = [('Agent "x" is waiting on its own background work', WAITS_NOTE),
+                 ('Agent "x" stopped at its 200-turn limit (partial result)', WAITS_NOTE),
+                 ('Agent "x" finished', RESUMED_NOTE)]
+        for summary, note in cases:
+            for how in ("user", "queue", "attachment"):
+                with self.subTest(summary=summary, how=how):
+                    self.t = Transcript()
+                    self.t.agent(self.now - 60, "a1")
+                    self.t.ended(self.now - 30, "a1", how=how, summary=summary, note=note)
+                    self.assertEqual(self.work(), ("subagent", None))
+                    # The result of an agent that did end may hold the same words.
+                    self.t.ended(self.now - 10, "a1", how=how, result=f"<note>{note}</note>")
+                    self.assertEqual(self.work(), (None, None))
 
     def test_agent_waiting_on_its_own_background_work_can_be_stopped(self):
         self.t.agent(self.now - 60, "a1")
-        self.t.ended(self.now - 30, "a1", summary='Agent "x" is waiting on its own background work')
+        self.t.ended(self.now - 30, "a1", note=WAITS_NOTE)
         self.t.stopped(self.now - 10, "a1")
         self.assertEqual(self.work(), (None, None))
 

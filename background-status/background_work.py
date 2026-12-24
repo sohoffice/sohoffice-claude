@@ -62,9 +62,10 @@ MARKERS = ("backgroundTaskId", '"Bash"', "async_launched", '"taskId"', "<task-no
            '"TaskStop"', '"task_id"', "resumedAgentId")
 TASK_ID = re.compile(r"<task-id>([^<]+)</task-id>")
 STATUS = re.compile(r"<status>([^<]+)</status>")
-# A background agent whose turn ended with background work of its own still going: its notification says "completed",
-# and only the summary tells that it goes on when that work ends, and notifies again then (#126).
-AGENT_WAITS = re.compile(r"<summary>(?:(?!</summary>).)*is waiting on its own background work\s*</summary>", re.S)
+# A background agent that goes on after its turn ended: background work of its own still runs, or messages came too late
+# for that turn. Its notification says "completed" all the same, and only the note tells that it notifies again (#126).
+AGENT_GOES_ON = re.compile(r"<note>(?:(?!</note>).)*(?:This agent stopped with background work of its own still running"
+                           r"|The agent is being resumed with them and will notify again)", re.S)
 
 
 def epoch(stamp):
@@ -113,7 +114,7 @@ def background_work(lines, since, now):
         if not isinstance(entry, dict) or entry.get("isSidechain"):
             continue
         for text in notifications(entry):
-            if AGENT_WAITS.search(text):
+            if AGENT_GOES_ON.search(text.partition("<result>")[0]):  # the result is the agent's own words
                 continue
             task = TASK_ID.search(text)
             status = STATUS.search(text)
