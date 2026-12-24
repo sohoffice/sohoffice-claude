@@ -482,6 +482,8 @@ function sessionsOf(w) {
       name: (remote ? remote[1] : local ? local[1] : title) || a?.name || "agent",
       status: a ? (local && (a.status === "idle" || a.status === "working") ? local[2] : a.status) : (remote[2] ?? "remote"),
       owner: requests ? Number(requests[2]) : 0,
+      title, // the tab's title without the Owner's requests
+      suffixed: Boolean(remote || local), // whether that title still carries more than Claude Code's own
       surfaceId: t.surfaceId ?? a?.surfaceId,
     });
   }
@@ -495,6 +497,28 @@ function focusAgent(w, s) {
   selectOverride = w.id; // optimistic highlight; surface.focus switches workspace
   setSelectTick(selectTick() + 1);
   cmux("surface.focus", { surface_id: s.surfaceId, workspace_id: w.id });
+}
+
+// Takes the Owner's requests off the session's tab title, and so the badge off
+// its row, until the session's next reply that leaves some (#124). A title
+// with nothing else added goes back to Claude Code's own, as the
+// background-status hook does it. Nothing is sent to the session.
+function clearRequests(w, s) {
+  if (!w || !s?.surfaceId || !(s.owner > 0)) return;
+  const tab = { surface_id: s.surfaceId, workspace_id: w.id };
+  if (s.suffixed) cmux("tab.action", { action: "rename", title: s.title, ...tab });
+  else cmux("tab.action", { action: "clear_name", ...tab });
+}
+
+// The workspace's menu, which the row's own takes the place of, after the item that clears the badge.
+function agentMenu(w, a) {
+  return [
+    ForEach(
+      { items: () => (a()?.owner > 0 ? [a()] : []), key: (s) => s.id },
+      () => Group([Button("Clear Request Badge", () => clearRequests(w(), a())), Divider()])
+    ),
+    ...workspaceMenu(w),
+  ];
 }
 
 function agentRow(w, a) {
@@ -532,7 +556,8 @@ function agentRow(w, a) {
     .hoverBackground("#7f7f7f1c")
     .frame({ maxWidth: "infinity" })
     .cursor("pointer")
-    .onTap(() => focusAgent(w(), a()));
+    .onTap(() => focusAgent(w(), a()))
+    .contextMenu(agentMenu(w, a));
 }
 
 function workspaceRow(w, entry) {

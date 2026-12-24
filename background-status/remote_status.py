@@ -6,13 +6,15 @@ the requests its last reply leaves for the Owner (owner_requests.py) and the bac
 scripts/remote_sessions.py sends this file, after owner_requests.py and background_work.py, to the machine and runs
 it there as `python3 - <transcript path> <tmux session> [<stamp>]`, the tmux session being the one agent-deck runs
 the session's claude in ("-" when agent-deck names none). It prints the stamp, then the count, the kind of work ("-" for none, "?" when it cannot
-tell: the transcript or the claude process is not found) and when to read again because a timed work stops counting
-(an epoch, or "-"). The stamp changes with the transcript (its mtime and size) and with the claude process (its
+tell: the transcript or the claude process is not found), when to read again because a timed work stops counting
+(an epoch, or "-") and a digest of the last reply ("-" for none), which tells a new reply from other lines added to
+the transcript, such as a recap written while the session is idle (#124). The stamp changes with the transcript (its mtime and size) and with the claude process (its
 start), so when it is the one given, nothing changed and only the stamp is printed; a timed work's end is the
 caller's to watch. Only work started since the claude process did counts: an earlier process's is gone.
 It needs nothing but Python 3 and tmux there, and runs after remote_sessions.py's CURRENT_TRANSCRIPT prelude, which
 puts the transcript of the conversation role-context recorded for the session in the transcript path's place (#93).
 """
+import hashlib
 import os
 import subprocess
 import sys
@@ -80,7 +82,9 @@ def main(path, tmux_session, known=None):
                 kind, until = background_work(f, since, now)
         except (OSError, TypeError):
             pass
-    return f"{stamp} {owner_requests.from_transcript(path)} {kind or '-'} {until if until is not None else '-'}"
+    reply = owner_requests.reply_in(path)
+    digest = hashlib.sha256(reply.encode("utf-8", "replace")).hexdigest()[:16] if reply else "-"
+    return f"{stamp} {owner_requests.count(reply)} {kind or '-'} {until if until is not None else '-'} {digest}"
 
 
 if __name__ == "__main__":

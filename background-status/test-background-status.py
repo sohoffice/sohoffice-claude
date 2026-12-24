@@ -496,10 +496,10 @@ class HookTest(unittest.TestCase):
         self.run_hook("UserPromptSubmit", prompt="go on")
         self.assertEqual(self.actions(), [])
 
-    def run_again(self):
+    def run_again(self, event_name="Stop"):
         """The check a hook leaves for later, run now."""
         self.transcript.write_text("\n".join(self.t.lines) + "\n")
-        event = {"session_id": SESSION, "transcript_path": str(self.transcript), "hook_event_name": "Stop"}
+        event = {"session_id": SESSION, "transcript_path": str(self.transcript), "hook_event_name": event_name}
         r = subprocess.run([sys.executable, str(HOOK), "--again", "0", json.dumps(event)], capture_output=True,
                            text=True, env=self.environ, check=False)
         self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
@@ -515,6 +515,24 @@ class HookTest(unittest.TestCase):
         self.t.monitor(time.time() - 10, "m1", persistent=True)
         self.run_again()
         self.assertEqual(self.title(), "sohoffice-claude harness · monitoring")
+
+    def test_a_later_check_does_not_put_back_requests_the_owner_cleared(self):
+        self.t.add({"type": "assistant", "message": {"content": [{"type": "text", "text": REPLY}]}})
+        self.t.agent(time.time() - 10, "a1")
+        self.set_title("sohoffice-claude harness · shell")  # cleared from the sidebar, the work's kind kept
+        self.run_again()
+        self.assertEqual(self.title(), "sohoffice-claude harness · subagent")
+
+    def test_a_later_check_keeps_requests_still_on_the_title(self):
+        self.t.add({"type": "assistant", "message": {"content": [{"type": "text", "text": REPLY}]}})
+        self.set_title("sohoffice-claude harness · shell · owner 2")
+        self.run_again()
+        self.assertEqual(self.title(), "sohoffice-claude harness · owner 2")
+
+    def test_the_check_after_a_start_puts_the_requests_on(self):
+        self.t.add({"type": "assistant", "message": {"content": [{"type": "text", "text": REPLY}]}})
+        self.run_hook("SessionStart", source="resume")
+        self.assertTrue(self.wait_for(lambda: self.title() == "sohoffice-claude harness · owner 2", 10), self.calls())
 
     def test_session_end_clears_the_title(self):
         self.set_title("sohoffice-claude harness · subagent")

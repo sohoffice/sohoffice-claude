@@ -63,16 +63,21 @@ def last_reply(lines):
     return None
 
 
-def from_transcript(path):
-    """The requests the session's last reply leaves, read from the end of its transcript."""
+def reply_in(path):
+    """last_reply of the transcript, read from its end; None when it cannot be read."""
     try:
         with open(path, "rb") as f:
             size = f.seek(0, os.SEEK_END)
             f.seek(max(0, size - TAIL))
             lines = f.read().decode("utf-8", "replace").splitlines()
     except (OSError, TypeError):
-        return 0
-    return count(last_reply(lines[1:] if size > TAIL else lines))
+        return None
+    return last_reply(lines[1:] if size > TAIL else lines)
+
+
+def from_transcript(path):
+    """The requests the session's last reply leaves."""
+    return count(reply_in(path))
 
 
 def stamp(path):

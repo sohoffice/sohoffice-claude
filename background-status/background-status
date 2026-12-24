@@ -24,7 +24,8 @@ It also counts the requests the turn's reply leaves for the Owner, the numbered 
 "Actions required from you" heading (owner_requests.py, #90), and ends the title with " · owner <n>" while there
 are any, after the background work: "<name> · shell · owner 2". The sidebar shows the count as a badge.
 UserPromptSubmit takes that part off too, whether the Owner wrote or ended work woke the session; the turn's end
-counts again.
+counts again. The Owner can also take it off from the sidebar (#124), so a check left for later never puts one on,
+except the one after SessionStart, where a resumed session's title starts over.
 
 It changes only its own tab, and only for the session cmux shows there: not in a subagent (its input has
 `agent_id`), not with CMUX_CLAUDE_HOOKS_DISABLED=1 (run-review.sh sets it for reviewers), and not for another
@@ -89,10 +90,10 @@ def own_tab():
     return None, None
 
 
-def show(kind, owner=0, add=True):
+def show(kind, owner=0, add_kind=True, add_owner=True):
     """End this tab's title with the kind of background work and the Owner's requests, or take ours off.
 
-    Without `add`, a title that carries no kind gets none.
+    Without `add_kind`, a title that carries no kind gets none; without `add_owner`, the same for the requests.
     """
     surface = os.environ["CMUX_SURFACE_ID"]
     ws, title = own_tab()
@@ -100,8 +101,10 @@ def show(kind, owner=0, add=True):
         return
     rest = OWNER.sub("", title)
     base = SUFFIX.sub("", rest)
-    if not add and base == rest:
+    if not add_kind and base == rest:
         kind = None
+    if not add_owner and rest == title:
+        owner = 0
     wanted = base + (f" · {kind}" if kind else "") + (f" · owner {owner}" if owner else "")
     target = ["--tab", surface, "--workspace", ws]
     if wanted == title:
@@ -142,7 +145,7 @@ def check(event, again=False):
         owner = owner_requests.count(event["last_assistant_message"])
     else:
         owner = owner_requests.from_transcript(path)
-    show(kind, owner, add=not again)
+    show(kind, owner, add_kind=not again, add_owner=not again or event.get("hook_event_name") == "SessionStart")
     if until is not None:
         later({"session_id": session, "transcript_path": path, "hook_event_name": "Stop"}, until)
 
@@ -162,10 +165,10 @@ def main(argv):
         return
     if not os.environ.get("CMUX_SURFACE_ID") or os.environ.get("CMUX_CLAUDE_HOOKS_DISABLED") == "1":
         return
-    if event.get("hook_event_name") == "SessionStart":
+    if event.get("hook_event_name") == "SessionStart" and not again:
         # cmux records the session on the tab in its own SessionStart hook, which may not have run yet.
         later({"session_id": event.get("session_id"), "transcript_path": event.get("transcript_path"),
-               "hook_event_name": "Stop"}, time.time() + START_DELAY)
+               "hook_event_name": "SessionStart"}, time.time() + START_DELAY)
         return
     check(event, again)
 
