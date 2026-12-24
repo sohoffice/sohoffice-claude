@@ -10,6 +10,10 @@ deploy-skills force="":
 check-skills:
     @scripts/skills.sh check
 
+# List which commit each installed component is at, and whether it is the latest on main; changes nothing
+installed-versions:
+    @scripts/installed-versions.py
+
 # Stand up the sessions a project declares in .claude/sessions.json as agent-deck sessions (already running ones are left alone)
 run-deck-up project=invocation_directory() group="":
     @scripts/deck-up.py {{ if group != "" { "--group " + quote(group) } else { "" } }} {{quote(project)}}
