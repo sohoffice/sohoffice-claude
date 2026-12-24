@@ -472,18 +472,38 @@ class HookTest(unittest.TestCase):
         self.run_hook()
         self.assertEqual(self.title(), "sohoffice-claude harness")
 
-    def test_owner_writing_takes_the_count_off_and_keeps_the_work(self):
-        self.set_title("sohoffice-claude harness · shell · owner 2")
-        self.run_hook("UserPromptSubmit", prompt="1. a")
-        self.assertEqual(self.title(), "sohoffice-claude harness · shell")
-        self.set_title("sohoffice-claude harness · owner 1")
-        self.run_hook("UserPromptSubmit", prompt="1. a")
-        self.assertEqual(self.title(), "sohoffice-claude harness")
+    def test_a_turn_starting_takes_the_work_and_the_count_off(self):
+        self.t.agent(time.time() - 10, "a1")  # still going, and shown again when the turn ends
+        for suffix in (" · subagent", " · owner 1", " · subagent · owner 2"):
+            self.set_title("sohoffice-claude harness" + suffix)
+            self.run_hook("UserPromptSubmit", prompt="1. a")
+            self.assertEqual(self.title(), "sohoffice-claude harness")
+        self.run_hook()
+        self.assertEqual(self.title(), "sohoffice-claude harness · subagent")
 
-    def test_owner_writing_with_no_count_changes_nothing(self):
-        self.set_title("sohoffice-claude harness · subagent")
+    def test_a_turn_starting_with_no_suffix_changes_nothing(self):
         self.run_hook("UserPromptSubmit", prompt="go on")
         self.assertEqual(self.actions(), [])
+
+    def run_again(self):
+        """The check a hook leaves for later, run now."""
+        self.transcript.write_text("\n".join(self.t.lines) + "\n")
+        event = {"session_id": SESSION, "transcript_path": str(self.transcript), "hook_event_name": "Stop"}
+        r = subprocess.run([sys.executable, str(HOOK), "--again", "0", json.dumps(event)], capture_output=True,
+                           text=True, env=self.environ, check=False)
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+
+    def test_a_later_check_during_a_turn_puts_no_work_on_the_title(self):
+        self.t.agent(time.time() - 10, "a1")
+        self.run_again()
+        self.assertEqual(self.title(), "sohoffice-claude harness")
+        self.assertEqual(self.actions(), [])
+
+    def test_a_later_check_after_the_turn_changes_the_work(self):
+        self.set_title("sohoffice-claude harness · shell")
+        self.t.monitor(time.time() - 10, "m1", persistent=True)
+        self.run_again()
+        self.assertEqual(self.title(), "sohoffice-claude harness · monitoring")
 
     def test_session_end_clears_the_title(self):
         self.set_title("sohoffice-claude harness · subagent")
