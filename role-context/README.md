@@ -24,6 +24,7 @@ hook 往上找最近的 `claude` 程序，讀它原本的啟動參數（Linux �
 
 | 情況 | 送進對話的內容 |
 |---|---|
+| 在 subagent 裡觸發（輸入帶有 `agent_id`），也就是 subagent 自己壓縮對話時 | 不送任何內容，也不記錄對話：角色屬於上層 session，不屬於 subagent（#120） |
 | 有 `--append-system-prompt <文字>`（cmux、VS Code 擴充套件） | 那段文字 |
 | 有 `--append-system-prompt-file <路徑>`（agent-deck） | 那個檔案的內容 |
 | 兩者都沒有、是互動 session，而所在資料夾或上層有 `.claude/sessions.json` | 警告：列出專案的角色，要 session 在 Owner 指定角色前不開始工作，並提醒 Owner 用 `run-cmux-up --restart` 或 `run-deck-up` 重開 |
@@ -43,4 +44,4 @@ hook 往上找最近的 `claude` 程序，讀它原本的啟動參數（Linux �
 python3 role-context/test-role-context.py
 ```
 
-涵蓋：角色提示是文字、`=` 寫法、檔案；記錄對話（`--name`、`--name=`、`-n`，後來的覆寫先前的，沒有名稱、`claude -p`、格式不對的不記，名稱不能跳出資料夾，路徑和 `sessions_manifest.py` 讀的相同）；檔案讀不到；沒有角色但有 `sessions.json`（警告）；`claude -p`；什麼都沒有；讀取含空白的參數；hook 在 shell 底下時仍找到 claude；安裝程式重複執行只註冊一次、保留其他設定。
+涵蓋：角色提示是文字、`=` 寫法、檔案；記錄對話（`--name`、`--name=`、`-n`，後來的覆寫先前的，沒有名稱、`claude -p`、格式不對的不記，名稱不能跳出資料夾，路徑和 `sessions_manifest.py` 讀的相同）；檔案讀不到；沒有角色但有 `sessions.json`（警告）；`claude -p`；什麼都沒有；讀取含空白的參數；hook 在 shell 底下時仍找到 claude；subagent 壓縮時不輸出也不記錄，主 session 每種啟動方式都照舊送出角色；安裝程式重複執行只註冊一次、保留其他設定。
