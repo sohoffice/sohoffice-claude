@@ -27,12 +27,15 @@ just install-idle-guard
 | 上一次回覆超過 1 小時，Owner 送出一句話 | 擋下，說明閒置多久、要重寫的詞元數和費用，建議 `/clear` |
 | 被擋下後 10 分鐘內，同一個 session 再送一次（內容不限） | 放行 |
 | 被擋下超過 10 分鐘才再送 | 還是閒置的話，再擋一次 |
+| 主對話最後一次壓縮之後還沒有新的回覆，不論閒置多久 | 放行 |
 | slash command（例如 `/clear`、`/compact`）、`!` 開頭的 shell 指令 | 放行 |
 | Claude Code 自己送的提示：背景工作通知、排程、其他 session 的訊息 | 放行 |
 | 腳本打進 session 的訊息：開頭是 `[小寫-名稱]` 或 `[agent-deck from:…]` | 放行 |
 | 子代理（輸入帶有 `agent_id`）、新的對話（還沒有回覆） | 放行 |
 
-擋下時，Claude Code 顯示 hook 的說明，後面接著 `Original prompt:` 和剛才送出的文字，可以從那裡複製再送。閒置時間從 transcript 裡主對話最後一則回覆或最後一次壓縮的時間算起，取較晚的那個。子代理的回覆不算；Claude Code 自己寫的 assistant 列（`model` 為 `<synthetic>`，例如 API 錯誤、用量上限或 `No response requested.`）也不算，因為它們沒有更新快取。被擋下的時間記在 `~/.local/state/sohoffice-claude/idle-guard/<session id>`，放行時刪掉。hook 出錯時只寫到 stderr，並以 exit 0 結束，不會擋下提示。
+擋下時，Claude Code 顯示 hook 的說明，後面接著 `Original prompt:` 和剛才送出的文字，可以從那裡複製再送。閒置時間從 transcript 裡主對話最後一則回覆算起。子代理的回覆不算；Claude Code 自己寫的 assistant 列（`model` 為 `<synthetic>`，例如 API 錯誤、用量上限或 `No response requested.`）也不算，因為它們沒有更新快取。被擋下的時間記在 `~/.local/state/sohoffice-claude/idle-guard/<session id>`，放行時刪掉。hook 出錯時只寫到 stderr，並以 exit 0 結束，不會擋下提示。
+
+壓縮之後還沒有新回覆時放行，是因為對話已經縮小，而且摘要就是為了接著做（#130）。手動的 `/compact`、自動壓縮和 Claude Code 的 [idle compaction](https://code.claude.com/docs/en/settings-reference#idlecompaction) 都一樣。idle compaction 在閒置約 54 分鐘、快取過期前先壓縮對話；它預設要 200,000 詞元才觸發，`autoCompactWindow` 設成 200,000 時到不了，要在 `~/.claude/settings.json` 的 `env` 用 `CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS` 調低。大小不到門檻的對話，仍由這個 hook 提醒。
 
 ## 怎麼分辨 Owner 輸入的提示
 
@@ -50,7 +53,7 @@ orchestrator-continue 在 `/clear` 之後送出的下一件工作進的是新對
 
 ## 費用怎麼算
 
-詞元數是最後一則回覆的 `input_tokens`、`cache_creation_input_tokens` 和 `cache_read_input_tokens` 相加，也就是那時整段對話的大小。最後一次壓縮比最後一則回覆晚時，改用壓縮紀錄的 `compactMetadata.postTokens`。它只算摘要和保留下來的內容，不含系統提示和工具定義，本機 6 次壓縮後的下一則回覆是它的 2.1 到 3.6 倍，所以說明寫「至少約」；沒有這個欄位就不列詞元數和費用。費用是這些詞元的快取寫入價：Claude 訂閱的主對話用 1 小時快取，寫入價是基本輸入價的 2 倍；最後一則回覆只寫了 5 分鐘快取時用 1.25 倍。基本輸入價取自 [價目表](https://platform.claude.com/docs/en/about-claude/pricing)（2026-12-23），寫在 `idle-guard` 的 `BASE`；不在表上的模型只列詞元數。用訂閱時，這是同樣用量換算成 API 價格的金額，表示用量的大小。
+詞元數是最後一則回覆的 `input_tokens`、`cache_creation_input_tokens` 和 `cache_read_input_tokens` 相加，也就是那時整段對話的大小。費用是這些詞元的快取寫入價：Claude 訂閱的主對話用 1 小時快取，寫入價是基本輸入價的 2 倍；最後一則回覆只寫了 5 分鐘快取時用 1.25 倍。基本輸入價取自 [價目表](https://platform.claude.com/docs/en/about-claude/pricing)（2026-12-23），寫在 `idle-guard` 的 `BASE`；不在表上的模型只列詞元數。用訂閱時，這是同樣用量換算成 API 價格的金額，表示用量的大小。
 
 ## 測試
 
@@ -58,4 +61,4 @@ orchestrator-continue 在 `/clear` 之後送出的下一件工作進的是新對
 python3 -B idle-guard/test-idle-guard.py
 ```
 
-涵蓋：閒置超過 1 小時擋下並列出詞元數和費用；1 小時內放行；擋下後 10 分鐘內放行一次，超過 10 分鐘再擋；Claude Code 自己送的提示、腳本打進 session 的訊息、slash command、`!` 指令、子代理和新對話放行，Owner 打的 `[x]`、`[todo]` 這類開頭仍會擋；子代理的回覆和 Claude Code 自己寫的 assistant 列不算；壓縮算作最後的活動，並以壓縮後的大小計算；5 分鐘快取和不認得的模型的算法；輸入或 transcript 壞掉時不擋；輸出在 10,000 字元的上限內；安裝程式只註冊一次、保留其他 hook 和設定檔權限，註冊的指令能執行。
+涵蓋：閒置超過 1 小時擋下並列出詞元數和費用；1 小時內放行；擋下後 10 分鐘內放行一次，超過 10 分鐘再擋；Claude Code 自己送的提示、腳本打進 session 的訊息、slash command、`!` 指令、子代理和新對話放行，Owner 打的 `[x]`、`[todo]` 這類開頭仍會擋；子代理的回覆和 Claude Code 自己寫的 assistant 列不算；壓縮後還沒有新回覆時放行，有了新回覆就從那則回覆算起；5 分鐘快取和不認得的模型的算法；輸入或 transcript 壞掉時不擋；輸出在 10,000 字元的上限內；安裝程式只註冊一次、保留其他 hook 和設定檔權限，註冊的指令能執行。
