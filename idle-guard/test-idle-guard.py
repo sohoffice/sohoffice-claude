@@ -40,8 +40,8 @@ def synthetic(ago):
             "message": {"model": "<synthetic>", "usage": usage, "content": [{"type": "text", "text": "API Error"}]}}
 
 
-def compacted(ago, post=26_966):
-    meta = {"trigger": "manual", "preTokens": 160_002, **({"postTokens": post} if post else {})}
+def compacted(ago):
+    meta = {"trigger": "auto", "preTokens": 160_002, "postTokens": 26_966}
     return {"type": "system", "subtype": "compact_boundary", "isSidechain": False, "timestamp": stamp(ago),
             "compactMetadata": meta}
 
@@ -90,7 +90,6 @@ class HookTest(unittest.TestCase):
         self.assertEqual(out["decision"], "block")
         self.assertIn("已閒置 3 小時 5 分", out["reason"])
         self.assertIn("約 160,002 詞元", out["reason"])
-        self.assertNotIn("至少", out["reason"])
         self.assertIn("US$1.28", out["reason"])  # 160,002 tokens at Opus 5.5's 1-hour write price, $8 / MTok
         self.assertIn("/clear", out["reason"])
 
@@ -167,20 +166,23 @@ class HookTest(unittest.TestCase):
         self.assertIn("已閒置 1 小時 30 分", reason)
         self.assertIn("約 160,002 詞元", reason)
 
-    def test_a_compaction_counts_as_activity_with_its_new_size(self):
-        home = self.home([reply(3 * HOUR), compacted(60)])
-        self.assertIsNone(self.blocked(home.run()))  # just compacted: the next prompt goes through
+    def test_a_conversation_with_no_reply_since_a_compaction_goes_through(self):
+        for ago in (60, 2 * HOUR):
+            home = self.home([reply(3 * HOUR), compacted(ago)])
+            self.assertIsNone(self.blocked(home.run()), ago)
+            self.assertFalse(home.state.exists())
         home = self.home([reply(3 * HOUR), compacted(2 * HOUR), synthetic(HOUR)])
+        self.assertIsNone(self.blocked(home.run()))  # Claude Code's own row is not a reply
+        home = self.home([reply(3 * HOUR), compacted(2 * HOUR), reply(3 * HOUR)])
+        self.assertIsNone(self.blocked(home.run()))  # a reply kept from before, written after the compaction's row
+
+    def test_a_reply_after_a_compaction_counts_as_before(self):
+        home = self.home([reply(4 * HOUR), compacted(3 * HOUR), reply(2 * HOUR, read=50_000)])
         reason = self.blocked(home.run())["reason"]
         self.assertIn("已閒置 2 小時 0 分", reason)
-        self.assertIn("至少約 26,966 詞元", reason)  # postTokens leaves out the system prompt and tools
-        self.assertIn("至少約 US$0.22", reason)  # 26,966 tokens x $4 x 2, with the model of the reply before
-        home = self.home([reply(3 * HOUR), compacted(2 * HOUR, post=None)])
-        reason = self.blocked(home.run())["reason"]
-        self.assertNotIn("詞元", reason)
-        self.assertNotIn("US$", reason)
+        self.assertIn("約 60,002 詞元", reason)
         home = self.home([reply(3 * HOUR), compacted(2 * HOUR), reply(30)])
-        self.assertIsNone(self.blocked(home.run()))  # a reply after the compaction counts as before
+        self.assertIsNone(self.blocked(home.run()))
 
     def test_a_five_minute_cache_and_an_unknown_model_are_priced_as_they_are(self):
         home = self.home([reply(2 * HOUR, ttl="5m", read=0, write=100_000)])

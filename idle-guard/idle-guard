@@ -4,7 +4,8 @@
 After an hour without a reply the main conversation's prompt cache has expired, and the next prompt writes the whole
 conversation to the cache again. The hook blocks that prompt before it reaches the model, says how many tokens that
 write would take and what it would cost, and suggests /clear. The same session's next prompt within 10 minutes, of
-any content, goes through.
+any content, goes through. So does any prompt while the conversation has had no reply since a compaction (#130): it
+is small by then, and its summary was made to go on from.
 
 It blocks only prompts the Owner typed. Slash commands, subagents, prompts Claude Code makes itself (background task
 notifications, scheduled tasks, other sessions' messages) and messages scripts type into the session always go
@@ -51,19 +52,17 @@ def context(row):
                                               "cache_read_input_tokens"))
 
 
-def last_activity(path):
-    """(timestamp, reply, tokens, floor) for the main conversation's last reply or compaction, or None.
+def last_reply(path):
+    """The row of the main conversation's last reply, or None when a compaction came after it or there is none.
 
-    `reply` is the last reply the model wrote, which gives the model and the cache kind ({} when the transcript's tail
-    holds none); `tokens` is the conversation's size since then, None when unknown, and `floor` says it is only a lower bound. Claude Code's own assistant rows,
-    such as an API error or "No response requested.", have the model "<synthetic>" and are not replies. A compaction
-    writes no reply, so its boundary row gives the time and its postTokens the size: the summary and what it kept,
-    without the system prompt and tools, so the next prompt is 2 to 4 times as large."""
+    Claude Code's own assistant rows, such as an API error or "No response requested.", have the model "<synthetic>"
+    and are not replies. The two are compared by time: Claude Code sometimes writes a reply it kept from before the
+    compaction after the compaction's row."""
     with open(path, "rb") as f:
         f.seek(0, os.SEEK_END)
         f.seek(max(0, f.tell() - TAIL))
         lines = f.read().splitlines()
-    boundary = None
+    reply = None
     for line in reversed(lines):
         try:
             row = json.loads(line)
@@ -72,16 +71,10 @@ def last_activity(path):
         if not isinstance(row, dict) or row.get("isSidechain") or not row.get("timestamp"):
             continue
         if row.get("type") == "system" and row.get("subtype") == "compact_boundary":
-            boundary = boundary or row
-        elif row.get("type") == "assistant" and row.get("message", {}).get("model") != "<synthetic>":
-            if boundary is None:
-                return row["timestamp"], row, context(row), False
-            break
-    else:
-        row = {}
-        if boundary is None:
-            return None
-    return boundary["timestamp"], row, (boundary.get("compactMetadata") or {}).get("postTokens"), True
+            return reply if reply and reply["timestamp"] > row["timestamp"] else None
+        if reply is None and row.get("type") == "assistant" and row.get("message", {}).get("model") != "<synthetic>":
+            reply = row
+    return reply
 
 
 def cost(model, usage, tokens):
@@ -98,15 +91,15 @@ def cost(model, usage, tokens):
     return tokens * base * (1.25 if five_minute else 2) / 1_000_000
 
 
-def message(idle, row, tokens, floor=False):
+def message(idle, row):
     usage = row.get("message", {}).get("usage") or {}
+    tokens = context(row)
     hours, minutes = divmod(int(idle) // 60, 60)
     text = f"這段對話已閒置 {hours} 小時 {minutes} 分，提示快取已過期。"
     if tokens:
         usd = cost(row.get("message", {}).get("model"), usage, tokens)
-        about = "至少約" if floor else "約"
-        price = f"，{about} US${usd:.2f}" if usd is not None else ""
-        text += f"繼續的話，整段對話{about} {tokens:,} 詞元要重新寫入快取{price}。"
+        price = f"，約 US${usd:.2f}" if usd is not None else ""
+        text += f"繼續的話，整段對話約 {tokens:,} 詞元要重新寫入快取{price}。"
     return text + "建議改用 /clear 開始新對話。要照樣繼續，10 分鐘內再送一次，內容不限。"
 
 
@@ -130,17 +123,16 @@ def main():
         os.unlink(state)
         if now - blocked < GRACE:
             return
-    last = last_activity(path)
-    if last is None:
+    row = last_reply(path)
+    if row is None:
         return
-    when, row, tokens, floor = last
-    idle = now - datetime.fromisoformat(when.replace("Z", "+00:00")).timestamp()
+    idle = now - datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00")).timestamp()
     if idle < IDLE:
         return
     os.makedirs(STATE, exist_ok=True)
     with open(state, "w") as f:
         f.write(f"{now}\n")
-    print(json.dumps({"decision": "block", "reason": message(idle, row, tokens, floor)}, ensure_ascii=False))
+    print(json.dumps({"decision": "block", "reason": message(idle, row)}, ensure_ascii=False))
 
 
 if __name__ == "__main__":
