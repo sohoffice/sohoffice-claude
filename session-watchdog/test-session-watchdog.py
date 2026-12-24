@@ -142,6 +142,10 @@ class FinishedSubagents(Case):
         self.assertEqual(self.stalls(
             [launched(90), queued(80, AGENT, WAITING), result(70, resumedAgentId=AGENT)], [said(60)]), [AGENT])
 
+    def test_reported_when_it_was_being_resumed_and_did_nothing(self):
+        self.assertEqual(self.stalls(
+            [launched(90), queued(60, AGENT, 'Agent "verifier" is being resumed')], [said(60.5)]), [AGENT])
+
     def test_not_reported_after_the_session_stopped_it(self):
         stop = result(50, message=f"Successfully stopped task: {AGENT} (x)", task_id=AGENT,
                       task_type="local_agent")
@@ -180,6 +184,9 @@ class HalfWrittenRecord(Case):
             patch.start()
             self.addCleanup(patch.stop)
 
+    def state(self):
+        return json.loads((self.dir / "state.json").read_text())
+
     def run_once(self, record, sleep=lambda _: None):
         (self.records / "42.json").write_text(record)
         listed = mock.Mock(returncode=0, stdout=json.dumps([self.session]))
@@ -193,9 +200,9 @@ class HalfWrittenRecord(Case):
     def test_one_notice_for_a_silence_with_a_half_written_record_between(self):
         self.run_once(self.whole)
         self.assertEqual(len(self.sent), 1)
-        state = (self.dir / "state.json").read_text()
+        state = self.state()
         self.assertIn("skipped orchestrator", self.run_once(self.whole[:20]))
-        self.assertEqual((self.dir / "state.json").read_text(), state)
+        self.assertEqual(self.state(), state)
         self.run_once(self.whole)
         self.assertEqual(len(self.sent), 1)
 
@@ -211,10 +218,25 @@ class HalfWrittenRecord(Case):
         self.run_once(self.whole)
         self.assertEqual(len(self.sent), 1)
 
-    def test_old_notices_are_forgotten(self):
-        old = (NOW - dt.timedelta(days=8)).isoformat()
-        state = {"s1:seen": old, "s1:gone": old, "s1:recent": NOW.isoformat()}
-        self.assertEqual(set(watchdog.remembered(state, {"s1:seen"}, NOW)), {"s1:seen", "s1:recent"})
+    def test_a_notice_is_kept_from_when_its_silence_was_last_seen(self):
+        old, recent = ((NOW - dt.timedelta(days=d)).isoformat() for d in (8, 1))
+        state = {"s1:gone": [old, old], "s1:main": [old, recent]}
+        self.assertEqual(set(watchdog.remembered(state, NOW)), {"s1:main"})
+
+    def test_seeing_a_silence_again_renews_its_notice(self):
+        self.run_once(self.whole)
+        old = (NOW - dt.timedelta(days=6)).isoformat()
+        (self.dir / "state.json").write_text(json.dumps({k: [v[0], old] for k, v in self.state().items()}))
+        self.run_once(self.whole)
+        (_, seen), = self.state().values()
+        self.assertGreater(seen, old)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_a_notice_of_an_earlier_version_still_counts(self):
+        self.run_once(self.whole)
+        (self.dir / "state.json").write_text(json.dumps({k: v[0] for k, v in self.state().items()}))
+        self.run_once(self.whole)
+        self.assertEqual(len(self.sent), 1)
 
 
 if __name__ == "__main__":

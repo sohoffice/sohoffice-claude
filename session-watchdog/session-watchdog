@@ -39,12 +39,13 @@ STATE_FILE = os.path.join(STATE_DIR, "state.json")
 # Where agent-deck is looked for after PATH, which is short under launchd and systemd.
 AGENT_DECK_PATHS = [os.path.join(HOME, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin"]
 MAX_AGE = dt.timedelta(hours=24)  # silence longer than this is an abandoned subagent, not a stall
-KEEP_NOTICES = dt.timedelta(days=7)  # how long a notice is remembered once its silence is not seen
+KEEP_NOTICES = dt.timedelta(days=7)  # how long a notice is remembered after its silence was last seen
 MONITOR_GRACE = dt.timedelta(minutes=1)  # past a Monitor's time limit before it counts as over
 
 NOTIFY = re.compile(r"<task-id>(\w+)</task-id>(.*?)</task-notification>", re.S)
 AGENT_ID = re.compile(r"a[0-9a-f]{8,}")
-STILL_LIVE = ("is waiting on its own background work", "is being resumed")
+WAITING = "is waiting on its own background work"
+STILL_LIVE = (WAITING, "is being resumed")
 
 
 class HalfWritten(Exception):
@@ -101,9 +102,10 @@ def stopped_task(result):
 
 
 def subagents(transcript, now):
-    """Map each subagent id the session started to (live?, last report's summary, its time).
+    """Map each subagent id the session started to (live?, last report's summary, waiting since).
 
-    The time is None when the subagent has not reported since it was started or resumed.
+    The last is the time of a report that it waits on its own background work, None when its
+    last report says something else or it has not reported since it was started or resumed.
     """
     state, queued = {}, set()
     for d, line in records(transcript, now):
@@ -132,7 +134,7 @@ def subagents(transcript, now):
             body = m.group(2)
             summary = re.search(r"<summary>(.*?)</summary>", body, re.S)
             summary = summary.group(1).strip() if summary else ""
-            when = parse_time(d["timestamp"]) if d.get("timestamp") else None
+            when = parse_time(d["timestamp"]) if WAITING in body and d.get("timestamp") else None
             state[m.group(1)] = (any(s in body for s in STILL_LIVE), summary, when)
     return state
 
@@ -258,7 +260,7 @@ def find_stalls(session, threshold, now):
     clock = now or dt.datetime.now(dt.timezone.utc)
     subdir = os.path.join(transcript[: -len(".jsonl")], "subagents")
     stalls, newest = [], last_activity(transcript, now)
-    for agent, (live, summary, reported) in subagents(transcript, now).items():
+    for agent, (live, summary, waiting) in subagents(transcript, now).items():
         path = os.path.join(subdir, f"agent-{agent}.jsonl")
         last = last_activity(path, now)
         if last is None:
@@ -267,7 +269,7 @@ def find_stalls(session, threshold, now):
         silence = clock - last
         if not live or silence < threshold or silence > MAX_AGE:
             continue
-        if reported and at_rest(path, reported, clock, now):
+        if waiting and at_rest(path, waiting, clock, now):
             continue
         why = (f"its last notification says: {summary}." if summary
                else "it has sent no notification since it was started or resumed.")
@@ -301,18 +303,21 @@ def agent_deck():
 
 
 def load_state():
+    """Map "<session id>:<subagent id or main>" to [the noticed silence's start, when last seen]."""
     try:
-        return json.load(open(STATE_FILE))
+        with open(STATE_FILE) as f:
+            state = json.load(f)
     except (OSError, ValueError):
         return {}
+    now = dt.datetime.now(dt.timezone.utc).isoformat()
+    # An entry of an earlier version is the start alone.
+    return {k: [v, now] if isinstance(v, str) else v for k, v in state.items()}
 
 
-def remembered(state, seen, clock):
-    """The notices to keep: silences seen in this run, and recent ones.
-
-    A run can miss a silence that has not ended, so not seeing it is no reason to forget it.
-    """
-    return {k: v for k, v in state.items() if k in seen or clock - parse_time(v) < KEEP_NOTICES}
+def remembered(state, clock):
+    """The notices to keep: a run can miss a silence that has not ended, so not seeing it in one
+    run is no reason to forget it."""
+    return {k: v for k, v in state.items() if clock - parse_time(v[1]) < KEEP_NOTICES}
 
 
 def save_state(state):
@@ -352,8 +357,8 @@ def main():
     sessions = json.loads(out.stdout)
 
     state = load_state()
-    seen = set()
-    stamp = (now or dt.datetime.now(dt.timezone.utc)).astimezone().isoformat(timespec="seconds")
+    clock = now or dt.datetime.now(dt.timezone.utc)
+    stamp = clock.astimezone().isoformat(timespec="seconds")
     for s in sessions:
         if s.get("tool") != "claude" or s.get("status") in ("stopped", "error"):
             continue
@@ -367,8 +372,9 @@ def main():
             continue
         for agent, last, message in stalls:
             key = f"{s['id']}:{agent}"
-            seen.add(key)
-            if state.get(key) == last.isoformat():
+            noticed = [last.isoformat(), clock.isoformat()]
+            if key in state and state[key][0] == noticed[0]:
+                state[key] = noticed
                 continue  # already noticed for this silence
             if dry:
                 print(f"--- {s.get('title')} ({s['id']}) {agent}\n{message}\n")
@@ -377,9 +383,9 @@ def main():
             print(f"{stamp} {'sent' if ok else 'FAILED'} {s.get('title')} ({s['id']}) {agent}"
                   + (f": {detail}" if detail and not ok else ""), flush=True)
             if ok:
-                state[key] = last.isoformat()
+                state[key] = noticed
     if not dry:
-        save_state(state if a.session else remembered(state, seen, dt.datetime.now(dt.timezone.utc)))
+        save_state(remembered(state, clock))
 
 
 if __name__ == "__main__":

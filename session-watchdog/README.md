@@ -47,7 +47,7 @@ just install-session-watchdog
 
 - 用 `agent-deck session send` 傳給那個 session 本身；subagent 停住時傳給啟動它的 session。訊息說明是哪個 subagent、多久沒動靜、從幾點開始，並請它檢查背景程式、輸出檔與對話紀錄，再決定讓它繼續、用 `SendMessage` 叫醒它，或停掉重做，並把結果告訴 Owner。
 - 對方正在執行工具時，訊息在那個工具呼叫結束後送到；對方閒著時馬上送到。
-- 同一段沉默只通知一次，記在 `~/.claude/session-watchdog/state.json`；有新的寫入後再次停住，才會再通知。某一輪沒看到這段沉默，不會清掉它的紀錄；沒再看到的紀錄保留 7 天。傳送失敗的下次重試。
+- 同一段沉默只通知一次，記在 `~/.claude/session-watchdog/state.json`；有新的寫入後再次停住，才會再通知。某一輪沒看到這段沉默，不會清掉它的紀錄；紀錄從最後一次看到它算起保留 7 天。傳送失敗的下次重試。
 - 不會通知 Owner，也不會自動停掉任何東西。
 
 ## 測試與手動執行
