@@ -139,26 +139,29 @@ cached() {
   run "
 from remote_sessions import remote_read
 d, p = 'agent@modern-caffeine', '$tmp/t.jsonl'
-stamp, n, _, _, _ = remote_read(d, p)
-print(n, remote_read(d, p, (stamp, 7, '', None, None))[1], end=' ')
+stamp, n, _, _ = remote_read(d, p)
+print(n, remote_read(d, p, (stamp, 7, '', None))[1], end=' ')
 open(p, 'a').write('{\"type\":\"user\",\"message\":{\"content\":\"ok\"}}\\n')
-print(remote_read(d, p, (stamp, 7, '', None, None))[1])"
+print(remote_read(d, p, (stamp, 7, '', None))[1])"
 }
 expect "an unchanged transcript keeps the last count" "2 7 0" "$(cached "$reply")"
-# digests <transcript lines>: whether the last reply's digest stays the same after a recap is added to the transcript,
-# and after a new reply is.
+# digests <transcript lines>: whether there is a digest, whether the stamp changes with a recap added to the transcript,
+# whether the digest stays the same then, and after the same reply is given again.
 digests() {
   printf '%s\n' "$@" > "$tmp/t.jsonl"
   run "
-from remote_sessions import remote_read
+from remote_sessions import remote_read, reply_digest
 d, p = 'agent@modern-caffeine', '$tmp/t.jsonl'
 first = remote_read(d, p)
 open(p, 'a').write('{\"type\":\"system\",\"subtype\":\"away_summary\",\"content\":\"recap\"}\\n')
 recap = remote_read(d, p, first)
-open(p, 'a').write('{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"New.\"}]}}\\n')
-print(first[4] is not None, recap[0] != first[0], recap[4] == first[4], remote_read(d, p, recap)[4] == first[4])"
+last = open(p).readline().replace('{', '{\"uuid\":\"u2\",', 1)
+open(p, 'a').write(last)
+again = remote_read(d, p, recap)
+digest = [reply_digest(r[0]) for r in (first, recap, again)]
+print(digest[0] is not None, recap[0] != first[0], digest[1] == digest[0], digest[2] == digest[0], again[1])"
 }
-expect "the digest changes with the reply, not with other lines" "True True True False" "$(digests "$reply")"
+expect "the digest changes with each reply, not with other lines" "True True True False 2" "$(digests "$reply")"
 # recorded <name> <conversation> <transcript lines>: the requests counted for a session named harness or
 # "duck-king harness", whose agent-deck transcript is t.jsonl holding $reply, after role-context recorded under
 # <name> that it is on <conversation>, whose transcript holds the lines (#93). A conversation with no lines has none.
@@ -263,8 +266,8 @@ timed() {
 import time
 from remote_sessions import remote_read
 d, p, pane = 'agent@modern-caffeine', '$tmp/t.jsonl', 'agentdeck_harness_1'
-stamp, n, work, until, _ = remote_read(d, p, None, (), pane)
-print(work, round(until - time.time()), remote_read(d, p, (stamp, 7, 'shell', time.time() + $1, None), (), pane)[1])"
+stamp, n, work, until = remote_read(d, p, None, (), pane)
+print(work, round(until - time.time()), remote_read(d, p, (stamp, 7, 'shell', time.time() + $1), (), pane)[1])"
 }
 expect "a timed work's stamp is kept until it stops counting" "shell 120 7" "$(timed 60)"
 expect "and read again once it has" "shell 120 0" "$(timed -1)"
@@ -303,8 +306,8 @@ expect "no requests without a status" \
   "rename-tab --workspace WS --surface SURF duck-king harness @modern-caffeine" \
   "$(show 'duck-king harness @modern-caffeine · idle · owner 2' 'None, 2')"
 
-# polls <title or - > <python arguments>...: show_status run once for each pair, with one record of the badge. The
-# title is set first, "-" leaving it as the last call made it; prints the title after each.
+# polls <python list of (title, state, owner, reply)>: show_status run once for each, with one record of the badge. A
+# title of None leaves it as the last call made it. Prints what follows "@m" in the title after each, "-" for nothing.
 polls() {
   run "
 import subprocess, sys

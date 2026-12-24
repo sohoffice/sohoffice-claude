@@ -336,11 +336,11 @@ class OwnerRequestsTest(unittest.TestCase):
         task = {"type": "user", "message": {"content": "<task-notification>\n<task-id>b1</task-id>"}}
         meta = {"type": "user", "isMeta": True, "message": {"content": "reminder"}}
         side = {"type": "user", "isSidechain": True, "message": {"content": "brief"}}
-        self.assertEqual(owner_requests.last_reply(self.transcript(reply, tool, task, meta, side)), REPLY)
+        self.assertEqual(owner_requests.last_reply(self.transcript(reply, tool, task, meta, side))[0], REPLY)
         owner = {"type": "user", "message": {"content": "1. a 2. a"}}
-        self.assertIsNone(owner_requests.last_reply(self.transcript(reply, owner)))
+        self.assertIsNone(owner_requests.last_reply(self.transcript(reply, owner))[0])
         image = {"type": "user", "message": {"content": [{"type": "image"}, {"type": "text", "text": "[Image #1]"}]}}
-        self.assertIsNone(owner_requests.last_reply(self.transcript(reply, image)))
+        self.assertIsNone(owner_requests.last_reply(self.transcript(reply, image))[0])
 
 
 class HookTest(unittest.TestCase):

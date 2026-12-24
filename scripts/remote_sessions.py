@@ -254,14 +254,13 @@ def remote_script():
 
 
 def remote_read(dest, path, last=None, names=(), tmux=None):
-    """(stamp, requests, work, until, reply) of the session on dest, read there by remote_status.py from its transcript:
+    """(stamp, requests, work, until) of the session on dest, read there by remote_status.py from its transcript:
     the requests its last reply leaves for the Owner, 0 when the Owner has written since; the kind of background
     work it left going, "" for none, or None when that cannot be told, as when the transcript or the claude process
-    in the tmux session is not found; when a timed work stops counting (an epoch), or None; and a digest of the last
-    reply, or None. (None, 0, None, None, None) when the machine cannot be read. The transcript is that of the
-    conversation role-context recorded last for one of the session's names in path's project, else path. last is the
-    result of the previous read: while its stamp is unchanged and no timed work has stopped counting, dest does not
-    read the transcript again."""
+    in the tmux session is not found; and when a timed work stops counting (an epoch), or None. (None, 0, None,
+    None) when the machine cannot be read. The transcript is that of the conversation role-context recorded last
+    for one of the session's names in path's project, else path. last is the result of the previous read: while
+    its stamp is unchanged and no timed work has stopped counting, dest does not read the transcript again."""
     known = [last[0]] if last and last[0] and (last[3] is None or last[3] > time.time()) else []
     records = [record_file(Path(path).parent, name).name for name in names]
     try:
@@ -269,21 +268,26 @@ def remote_read(dest, path, last=None, names=(), tmux=None):
                               login_shell(shlex.join(["python3", "-", *records, "--", path, tmux or "-", *known]))],
                              input=remote_script(), capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
-        return None, 0, None, None, None
+        return None, 0, None, None
     words = out.stdout.split()
     if out.returncode != 0 or not words:
-        return None, 0, None, None, None
+        return None, 0, None, None
     if len(words) == 1 and words == known:
         return last
-    if len(words) != 5 or not words[1].isdigit():
-        return None, 0, None, None, None
+    if len(words) != 4 or not words[1].isdigit():
+        return None, 0, None, None
     work = {"-": "", "?": None}.get(words[2], words[2])
     try:
         until = None if words[3] == "-" else float(words[3])
     except ValueError:
-        return None, 0, None, None, None
-    return (words[0], int(words[1]), (work if work in ("", None, *BACKGROUND.values()) else None), until,
-            None if words[4] == "-" else words[4])
+        return None, 0, None, None
+    return words[0], int(words[1]), (work if work in ("", None, *BACKGROUND.values()) else None), until
+
+
+def reply_digest(stamp):
+    """The digest of the last reply that remote_status.py ends its stamp with, or None."""
+    digest = (stamp or "").rpartition(":")[2]
+    return None if digest in ("", "-") else digest
 
 
 def show_status(state, owner=0, reply=None, badge=None):
@@ -325,7 +329,8 @@ def read_state(dest, session_id, last):
     owner, reply = 0, None
     if state in TURN_OVER and path:
         last = {path: remote_read(dest, path, last.get(path), names, tmux)}
-        _, owner, work, _, reply = last[path]
+        stamp, owner, work, _ = last[path]
+        reply = reply_digest(stamp)
         # The transcript tells the background work, as on a local tab; a session waiting for someone stays so.
         if work is not None and state != "waiting":
             state = work or "idle"

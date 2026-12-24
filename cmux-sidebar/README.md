@@ -72,7 +72,7 @@ cmux 的 hook 看不到別台機器上的 session。`run-cmux-up` 替它開的�
 
 session 交還給 Owner 時，名稱右邊的琥珀色 badge 顯示回覆裡「需要你做的事」底下編號請求的數量，`a.`、`b.` 選項不算（#90）。本機 session 由 `background-status` hook 在標題加上 ` · owner <n>`，下一個回合開始時拿掉；別台機器上的 session 見上一節。怎麼數，見 [`background-status/README.md`](../background-status/README.md#等-owner-處理的請求)。
 
-看過但不打算回覆的請求，在 session 那一列按右鍵，選 Clear Request Badge，就把 badge 清掉（#124）；沒有 badge 時選單沒有這一項，其餘項目和工作區的右鍵選單相同。它只拿掉標題裡的 ` · owner <n>`，不會傳任何東西給 session；session 下一則留下請求的回覆會再顯示 badge。別台機器上的 session 由 `remote_sessions.py` 記住清掉的是哪一則回覆，所以之後每 10 秒的更新不會把它加回來。
+看過但不打算回覆的請求，在 session 那一列按右鍵，選 Clear Request Badge，就把 badge 清掉（#124）；沒有 badge 時選單沒有這一項，其餘項目和那一列所屬的工作區或群組標題的右鍵選單相同。它只拿掉標題裡的 ` · owner <n>`，不會傳任何東西給 session；session 下一則留下請求的回覆會再顯示 badge。別台機器上的 session 由 `remote_sessions.py` 記住清掉的是哪一則回覆，所以之後每 10 秒的更新不會把它加回來。
 
 範本在工作區標題上畫的紅色數字是 cmux 的 unread 通知數：點進分頁它就消失，不代表已經回覆，而且是整個工作區的合計，所以拿掉了，右鍵選單的 Mark as Read／Mark as Unread 也一併拿掉。cmux 的通知本身（左上角的鈴鐺、桌面通知）不受影響。釘選的圖示改成釘選就顯示。
 

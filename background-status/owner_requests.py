@@ -44,8 +44,8 @@ def owner_wrote(entry):
 
 
 def last_reply(lines):
-    """The text of the session's last reply, from transcript lines, or None when the Owner has written since or
-    there is none."""
+    """(text, uuid) of the session's last reply, from transcript lines; (None, None) when the Owner has written
+    since or there is none."""
     for line in reversed(lines):
         try:
             entry = json.loads(line)
@@ -54,30 +54,30 @@ def last_reply(lines):
         if not isinstance(entry, dict) or entry.get("isSidechain"):
             continue
         if entry.get("type") == "user" and owner_wrote(entry):
-            return None
+            return None, None
         if entry.get("type") == "assistant":
             content = (entry.get("message") or {}).get("content")
             texts = [b.get("text") for b in content or [] if isinstance(b, dict) and b.get("type") == "text"]
             if texts:
-                return "\n".join(t for t in texts if isinstance(t, str))
-    return None
+                return "\n".join(t for t in texts if isinstance(t, str)), entry.get("uuid")
+    return None, None
 
 
 def reply_in(path):
-    """last_reply of the transcript, read from its end; None when it cannot be read."""
+    """last_reply of the transcript, read from its end; (None, None) when it cannot be read."""
     try:
         with open(path, "rb") as f:
             size = f.seek(0, os.SEEK_END)
             f.seek(max(0, size - TAIL))
             lines = f.read().decode("utf-8", "replace").splitlines()
     except (OSError, TypeError):
-        return None
+        return None, None
     return last_reply(lines[1:] if size > TAIL else lines)
 
 
 def from_transcript(path):
     """The requests the session's last reply leaves."""
-    return count(reply_in(path))
+    return count(reply_in(path)[0])
 
 
 def stamp(path):
