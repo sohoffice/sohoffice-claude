@@ -481,6 +481,17 @@ class HookTest(unittest.TestCase):
         self.run_hook()
         self.assertEqual(self.title(), "sohoffice-claude harness · subagent")
 
+    def test_a_turn_ending_in_an_error_or_an_interrupt_shows_the_work_again(self):
+        self.t.agent(time.time() - 10, "a1")
+        for event, extra in (("StopFailure", {"error": "rate_limit",
+                                              "last_assistant_message": "API Error: Rate limit reached"}),
+                             ("Interrupt", {"source": "user", "reason": "stop"})):
+            self.set_title("sohoffice-claude harness · subagent")
+            self.run_hook("UserPromptSubmit", prompt="go on")
+            self.assertEqual(self.title(), "sohoffice-claude harness")
+            self.run_hook(event, **extra)
+            self.assertEqual(self.title(), "sohoffice-claude harness · subagent")
+
     def test_a_turn_starting_with_no_suffix_changes_nothing(self):
         self.run_hook("UserPromptSubmit", prompt="go on")
         self.assertEqual(self.actions(), [])
@@ -567,7 +578,7 @@ class InstallTest(unittest.TestCase):
         settings = self.install()
         self.assertEqual(settings["language"], "x")
         command = f"/usr/bin/python3 {self.home}/.claude/background-status/background-status"
-        for event in ("Stop", "SessionStart", "SessionEnd", "UserPromptSubmit"):
+        for event in ("Stop", "StopFailure", "Interrupt", "SessionStart", "SessionEnd", "UserPromptSubmit"):
             commands = [h["command"] for g in settings["hooks"][event] for h in g["hooks"]]
             self.assertEqual(commands.count(command), 1, event)
         self.assertIn(other, settings["hooks"]["Stop"])

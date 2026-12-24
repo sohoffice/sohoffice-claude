@@ -70,7 +70,7 @@ cmux 的 hook 看不到別台機器上的 session。`run-cmux-up` 替它開的�
 
 ## 等 Owner 處理的請求
 
-session 交還給 Owner 時，名稱右邊的琥珀色 badge 顯示回覆裡「需要你做的事」底下編號請求的數量，`a.`、`b.` 選項不算（#90）。本機 session 由 `background-status` hook 在標題加上 ` · owner <n>`，Owner 一送出訊息就拿掉；別台機器上的 session 見上一節。怎麼數，見 [`background-status/README.md`](../background-status/README.md#等-owner-處理的請求)。
+session 交還給 Owner 時，名稱右邊的琥珀色 badge 顯示回覆裡「需要你做的事」底下編號請求的數量，`a.`、`b.` 選項不算（#90）。本機 session 由 `background-status` hook 在標題加上 ` · owner <n>`，下一個回合開始時拿掉；別台機器上的 session 見上一節。怎麼數，見 [`background-status/README.md`](../background-status/README.md#等-owner-處理的請求)。
 
 範本在工作區標題上畫的紅色數字是 cmux 的 unread 通知數：點進分頁它就消失，不代表已經回覆，而且是整個工作區的合計，所以拿掉了，右鍵選單的 Mark as Read／Mark as Unread 也一併拿掉。cmux 的通知本身（左上角的鈴鐺、桌面通知）不受影響。釘選的圖示改成釘選就顯示。
 

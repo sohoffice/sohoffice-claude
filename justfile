@@ -58,7 +58,7 @@ install-compact-language:
 install-idle-guard:
     @idle-guard/install.sh
 
-# Copy background-status to ~/.claude/background-status and register it as a Stop, a SessionStart, a SessionEnd and a UserPromptSubmit hook, so a local cmux tab's title shows the session's background work and the Owner's requests (macOS only; install the cmux sidebar first)
+# Copy background-status to ~/.claude/background-status and register it as a Stop, StopFailure, Interrupt, SessionStart, SessionEnd and UserPromptSubmit hook, so a local cmux tab's title shows the session's background work and the Owner's requests (macOS only; install the cmux sidebar first)
 install-background-status:
     @background-status/install.sh
 

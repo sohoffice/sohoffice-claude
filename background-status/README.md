@@ -22,7 +22,7 @@ just install-cmux-sidebar        # 先裝看得懂後綴的側邊欄
 just install-background-status
 ```
 
-把 `background-status/background-status`、`owner_requests.py` 和 `background_work.py` 複製到 `~/.claude/background-status/`，並在 `~/.claude/settings.json` 註冊 `Stop`、`SessionStart`、`SessionEnd`、`UserPromptSubmit` 四個 hook。其他設定保持不變。可以重複執行；腳本改了之後要再跑一次。已經在跑的 session 在下一個回合就會用到，不用重開。
+把 `background-status/background-status`、`owner_requests.py` 和 `background_work.py` 複製到 `~/.claude/background-status/`，並在 `~/.claude/settings.json` 註冊 `Stop`、`StopFailure`、`Interrupt`、`SessionStart`、`SessionEnd`、`UserPromptSubmit` 六個 hook（`Interrupt` 需要 Claude Code 2.1.335 以上，較舊的版本不會觸發它）。其他設定保持不變。可以重複執行；腳本改了之後要再跑一次。已經在跑的 session 在下一個回合就會用到，不用重開。
 
 只裝在 Mac：它改的是 cmux 的分頁標題，cmux 只在 macOS 上。先裝側邊欄，是因為舊版側邊欄會把後綴當成 session 名稱的一部分。
 
@@ -31,6 +31,7 @@ just install-background-status
 | 事件 | 做什麼 |
 |---|---|
 | `Stop`（回合結束） | 讀 transcript，算出還在跑的背景工作，再數這一回合回覆裡的請求，把標題改成 `<原標題>[ · <狀態>][ · owner <n>]`；兩者都沒有時，標題帶著後綴就清掉，回到 Claude Code 自己設的標題 |
+| `StopFailure`（回合因 API 錯誤結束）、`Interrupt`（回合被中斷，例如按 Esc） | 這兩種結束沒有 `Stop`，所以同樣再算一次背景工作 |
 | `UserPromptSubmit`（新的回合開始，包括背景工作結束喚醒 session） | 清掉後綴，所以標題帶著背景工作就代表回合已經結束；標題沒有後綴就不改 |
 | `SessionStart` | 3 秒後再算一次（等 cmux 先把新 session 記到這個分頁），清掉上一個程序留下的後綴 |
 | `SessionEnd` | 清掉後綴 |
@@ -84,9 +85,10 @@ just install-background-status
 - 後綴也會出現在上方分頁列的標題裡。
 - 請求數只看回覆裡的標題文字：沒照溝通規則寫「需要你做的事」的回覆不會被數到。
 - badge 反映的是最後一則回覆：背景工作結束喚醒 session 時，如果那則回覆沒有再列一次請求，badge 就會消失，即使 Owner 還沒處理前一則的請求。
-- 手動 rename 過的分頁：有背景工作時保留你取的名稱再接上後綴，但清掉後綴時會回到 Claude Code 設的標題，你取的名稱也跟著不見。
+- 手動 rename 過的分頁：有背景工作時保留你取的名稱再接上後綴，但清掉後綴時（包括下一個回合開始時）會回到 Claude Code 設的標題，你取的名稱也跟著不見。
 - 背景工作只在回合結束後顯示；回合進行中標題不帶這一段，側邊欄顯示 Running。
 - 少數回合開始時沒有 `UserPromptSubmit`，例如別的 `Stop` hook 擋下結束、讓 session 繼續做：那個回合裡標題還帶著背景工作，側邊欄顯示 Waiting for …，而不是 Running。
+- Claude Code 2.1.335 之前沒有 `Interrupt`：按 Esc 中斷的回合，背景工作要到下一個回合結束才再顯示。
 - idle-guard 擋下的訊息也會清掉後綴；那則訊息沒有開始新的回合，背景工作要到下一個回合結束才再顯示。
 - Workflow 的結果欄位以 `taskId` 為主；本機還沒有實際的 Workflow 紀錄可以對照。
 
@@ -96,6 +98,6 @@ just install-background-status
 python3 -B background-status/test-background-status.py
 ```
 
-用假的 `cmux`（放在 `PATH` 最前面）和暫時的 HOME 跑，不會呼叫真的 cmux。涵蓋：三種工作的開始和結束，包括三種通知寫法、`running` 不算結束、`failed` 和 `killed` 算、`TaskStop` 停掉的不算；長駐 shell 的 3 分鐘、Monitor 的期限、跑得久的 shell 算到結束、讀不到指令的 shell 也一樣、長駐指令清單；persistent 的 Monitor 和 `Monitor expired` 事件；程序啟動前的工作不算；三種狀態的順序；下次檢查的時間；子代理的 transcript 和壞掉的行不算；改標題、狀態沒變不再改、換狀態、清掉後綴、沒有後綴時不動；長駐 shell 滿 3 分鐘後自動清掉；`SessionStart` 之後清掉舊後綴；`SessionEnd` 清掉；四種不動的情況和程序已經不在的紀錄；cmux 出錯和輸入不是 JSON 時 exit 0；數請求（三種標題、粗體標題、選項不算、到下一個標題或 `---` 為止、取最後一個標題、沒有標題或項目時是 0）；從 transcript 找最後一則回覆（tool 結果、通知、系統訊息和子代理不算 Owner 寫的，Owner 的文字或圖片算）；標題加上請求數、接在背景工作後面、沒有請求時清掉、輸入沒有回覆時讀 transcript；`UserPromptSubmit` 拿掉背景工作和請求數、沒有後綴時不改；延後的檢查更新背景工作、標題沒有時不加；安裝程式註冊四個 hook、重複執行只註冊一次、保留其他設定和檔案權限，並複製 `owner_requests.py` 和 `background_work.py`。
+用假的 `cmux`（放在 `PATH` 最前面）和暫時的 HOME 跑，不會呼叫真的 cmux。涵蓋：三種工作的開始和結束，包括三種通知寫法、`running` 不算結束、`failed` 和 `killed` 算、`TaskStop` 停掉的不算；長駐 shell 的 3 分鐘、Monitor 的期限、跑得久的 shell 算到結束、讀不到指令的 shell 也一樣、長駐指令清單；persistent 的 Monitor 和 `Monitor expired` 事件；程序啟動前的工作不算；三種狀態的順序；下次檢查的時間；子代理的 transcript 和壞掉的行不算；改標題、狀態沒變不再改、換狀態、清掉後綴、沒有後綴時不動；長駐 shell 滿 3 分鐘後自動清掉；`SessionStart` 之後清掉舊後綴；`SessionEnd` 清掉；四種不動的情況和程序已經不在的紀錄；cmux 出錯和輸入不是 JSON 時 exit 0；數請求（三種標題、粗體標題、選項不算、到下一個標題或 `---` 為止、取最後一個標題、沒有標題或項目時是 0）；從 transcript 找最後一則回覆（tool 結果、通知、系統訊息和子代理不算 Owner 寫的，Owner 的文字或圖片算）；標題加上請求數、接在背景工作後面、沒有請求時清掉、輸入沒有回覆時讀 transcript；`UserPromptSubmit` 拿掉背景工作和請求數、沒有後綴時不改；`StopFailure` 和 `Interrupt` 重新加上背景工作；延後的檢查更新背景工作、標題沒有時不加；安裝程式註冊四個 hook、重複執行只註冊一次、保留其他設定和檔案權限，並複製 `owner_requests.py` 和 `background_work.py`。
 
 別台機器上的部分（`remote_status.py` 透過 SSH 執行、從 transcript 判斷背景工作、stamp 沒變時沿用）由 `scripts/test-remote-status.sh` 測，見[根目錄 README](../README.md#別台機器上的角色)。
