@@ -4,8 +4,8 @@
 Run every 10 minutes by the service local.session-watchdog (launchd on macOS, a systemd timer on Linux). For each agent-deck Claude session
 that is not stopped:
 
-- a live subagent (started or resumed by the session, with no final notification since) whose
-  transcript has been silent for the threshold, and
+- a live subagent (started or resumed by the session, and since then neither finished nor
+  stopped) whose transcript has been silent for the threshold, and
 - the session itself, when agent-deck shows it running and its transcript and its subagents'
   transcripts have all been silent for the threshold,
 
@@ -15,7 +15,8 @@ progress. One notice per silence: a stall is noticed again only after new activi
 The session's transcript is its current conversation, which Claude Code records in
 ~/.claude/sessions/<pid>.json for the session's claude process; agent-deck's transcript_path
 can still name the conversation before a /clear. Where that record cannot be found (no /proc, as
-on macOS, or no claude process), agent-deck's path is used. A session whose record says Claude
+on macOS, or no claude process), agent-deck's path is used; where it stays half-written, the
+session is left for the next run. A session whose record says Claude
 is idle is waiting for input, not stalled, so it gets no notice of its own.
 
 Usage: session-watchdog [--minutes N] [--dry-run] [--now ISO-TIME] [--session ID-OR-TITLE]
@@ -28,6 +29,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 HOME = os.path.expanduser("~")
 CLAUDE_SESSIONS = os.path.join(HOME, ".claude", "sessions")
@@ -37,9 +39,16 @@ STATE_FILE = os.path.join(STATE_DIR, "state.json")
 # Where agent-deck is looked for after PATH, which is short under launchd and systemd.
 AGENT_DECK_PATHS = [os.path.join(HOME, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin"]
 MAX_AGE = dt.timedelta(hours=24)  # silence longer than this is an abandoned subagent, not a stall
+KEEP_NOTICES = dt.timedelta(days=7)  # how long a notice is remembered once its silence is not seen
+MONITOR_GRACE = dt.timedelta(minutes=1)  # past a Monitor's time limit before it counts as over
 
-NOTIFY = re.compile(r"<task-id>(a[0-9a-f]{8,})</task-id>(.*?)</task-notification>", re.S)
+NOTIFY = re.compile(r"<task-id>(\w+)</task-id>(.*?)</task-notification>", re.S)
+AGENT_ID = re.compile(r"a[0-9a-f]{8,}")
 STILL_LIVE = ("is waiting on its own background work", "is being resumed")
+
+
+class HalfWritten(Exception):
+    """Claude Code's record of the session's process could not be read whole."""
 
 
 def parse_time(s):
@@ -86,27 +95,83 @@ def strings(obj):
             yield from strings(v)
 
 
+def stopped_task(result):
+    """The id of the background task or subagent that a TaskStop result says it stopped."""
+    return result.get("task_id") if "stopped" in str(result.get("message")) else None
+
+
 def subagents(transcript, now):
-    """Map each subagent id the session started to (live?, last notification summary)."""
-    state = {}
+    """Map each subagent id the session started to (live?, last report's summary, its time).
+
+    The time is None when the subagent has not reported since it was started or resumed.
+    """
+    state, queued = {}, set()
     for d, line in records(transcript, now):
         if d.get("type") not in ("user", "queue-operation"):
             continue  # other records (such as API request copies) repeat old history
-        if "gentId" not in line and "<task-id>a" not in line:
+        if "gentId" not in line and "<task-id>a" not in line and '"task_id"' not in line:
             continue
         result = d.get("toolUseResult")
         if isinstance(result, dict):
-            # The Agent tool's launch result, or SendMessage resuming a subagent.
+            # The Agent tool's launch result, SendMessage resuming a subagent, or TaskStop.
             if result.get("status") == "async_launched" and result.get("agentId"):
-                state[result["agentId"]] = (True, "")
+                state[result["agentId"]] = (True, "", None)
             if result.get("resumedAgentId"):
-                state[result["resumedAgentId"]] = (True, "")
+                state[result["resumedAgentId"]] = (True, "", None)
+            if stopped_task(result) in state:
+                state[stopped_task(result)] = (False, "", None)
         for m in NOTIFY.finditer("\n".join(strings(d))):
+            if not AGENT_ID.fullmatch(m.group(1)):
+                continue
+            # A report is queued when the subagent sends it and recorded again when it is
+            # delivered, by when the subagent may have been stopped or resumed.
+            if d.get("operation") == "enqueue":
+                queued.add(m.groups())
+            elif m.groups() in queued:
+                continue
             body = m.group(2)
             summary = re.search(r"<summary>(.*?)</summary>", body, re.S)
             summary = summary.group(1).strip() if summary else ""
-            state[m.group(1)] = (any(s in body for s in STILL_LIVE), summary)
+            when = parse_time(d["timestamp"]) if d.get("timestamp") else None
+            state[m.group(1)] = (any(s in body for s in STILL_LIVE), summary, when)
     return state
+
+
+def at_rest(path, reported, clock, now):
+    """Whether a subagent that reported it waits on background work has none left to wait on.
+
+    Claude Code's last word on such a subagent can stay "waiting" after all of it ended. It is
+    at rest when it has done nothing since that report and every background command, Monitor
+    and subagent in its transcript has ended, a Monitor also by passing its time limit, which
+    is not always reported.
+    """
+    running, last = {}, None  # running: task id -> when it ends by itself, if known
+    for d, _ in records(path, now):
+        if d.get("type") not in ("user", "assistant") \
+                and (d.get("attachment") or {}).get("type") != "queued_command":
+            continue
+        when = parse_time(d["timestamp"]) if d.get("timestamp") else None
+        last = when or last
+        result = d.get("toolUseResult")
+        if isinstance(result, dict):
+            if result.get("backgroundTaskId"):
+                running[result["backgroundTaskId"]] = None
+            if result.get("taskId") and result.get("timeoutMs") is not None:  # Monitor
+                running[result["taskId"]] = None if result.get("persistent") or not when else \
+                    when + dt.timedelta(milliseconds=result["timeoutMs"]) + MONITOR_GRACE
+            if result.get("status") == "async_launched" and result.get("agentId"):
+                running[result["agentId"]] = None
+            if result.get("resumedAgentId"):
+                running[result["resumedAgentId"]] = None
+            running.pop(stopped_task(result), None)
+        for m in NOTIFY.finditer("\n".join(strings(d))):
+            body = m.group(2)
+            if "[Monitor expired" in body or (
+                    "<status>" in body and not any(s in body for s in STILL_LIVE)):
+                running.pop(m.group(1), None)
+    if last is None or last > reported:
+        return False
+    return all(end is not None and end <= clock for end in running.values())
 
 
 def claude_process(session_id):
@@ -129,23 +194,36 @@ def claude_process(session_id):
     return None
 
 
+def read_record(path, tries=5, wait=0.2):
+    for attempt in range(tries):
+        if attempt:
+            time.sleep(wait)
+        try:
+            with open(path, encoding="utf-8") as f:
+                return json.load(f)
+        except ValueError:
+            continue
+    raise HalfWritten(path)
+
+
 def current_conversation(session):
     """(transcript path, Claude's own status) of the session's current conversation.
 
     Claude Code's record of the process follows /clear, which agent-deck's transcript_path does
     not; without the record, agent-deck's path and no status. The record's path is kept even
     before its transcript is written, as just after /clear: there is nothing to watch yet, and
-    the conversation before the /clear is not the session's work any more.
+    the conversation before the /clear is not the session's work any more. Claude Code rewrites
+    the record in place, so one that does not parse is read again; if it never does, HalfWritten
+    is raised, since agent-deck's path could name the conversation before a /clear.
     """
     pid = claude_process(session.get("id", ""))
     if pid is not None:
         try:
-            with open(os.path.join(CLAUDE_SESSIONS, f"{pid}.json")) as f:
-                record = json.load(f)
+            record = read_record(os.path.join(CLAUDE_SESSIONS, f"{pid}.json"))
             folder = re.sub(r"[^A-Za-z0-9]", "-", record["cwd"])
             return (os.path.join(CLAUDE_PROJECTS, folder, f"{record['sessionId']}.jsonl"),
                     record.get("status"))
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, KeyError, TypeError):
             pass
     return session.get("transcript_path") or "", None
 
@@ -180,7 +258,7 @@ def find_stalls(session, threshold, now):
     clock = now or dt.datetime.now(dt.timezone.utc)
     subdir = os.path.join(transcript[: -len(".jsonl")], "subagents")
     stalls, newest = [], last_activity(transcript, now)
-    for agent, (live, summary) in subagents(transcript, now).items():
+    for agent, (live, summary, reported) in subagents(transcript, now).items():
         path = os.path.join(subdir, f"agent-{agent}.jsonl")
         last = last_activity(path, now)
         if last is None:
@@ -188,6 +266,8 @@ def find_stalls(session, threshold, now):
         newest = max(newest, last) if newest else last
         silence = clock - last
         if not live or silence < threshold or silence > MAX_AGE:
+            continue
+        if reported and at_rest(path, reported, clock, now):
             continue
         why = (f"its last notification says: {summary}." if summary
                else "it has sent no notification since it was started or resumed.")
@@ -225,6 +305,14 @@ def load_state():
         return json.load(open(STATE_FILE))
     except (OSError, ValueError):
         return {}
+
+
+def remembered(state, seen, clock):
+    """The notices to keep: silences seen in this run, and recent ones.
+
+    A run can miss a silence that has not ended, so not seeing it is no reason to forget it.
+    """
+    return {k: v for k, v in state.items() if k in seen or clock - parse_time(v) < KEEP_NOTICES}
 
 
 def save_state(state):
@@ -272,7 +360,12 @@ def main():
         if a.session and a.session not in (s.get("id", ""), s.get("title")) \
                 and not s.get("id", "").startswith(a.session):
             continue
-        for agent, last, message in find_stalls(s, threshold, now):
+        try:
+            stalls = find_stalls(s, threshold, now)
+        except HalfWritten as e:
+            print(f"{stamp} skipped {s.get('title')} ({s['id']}): half-written record {e}", flush=True)
+            continue
+        for agent, last, message in stalls:
             key = f"{s['id']}:{agent}"
             seen.add(key)
             if state.get(key) == last.isoformat():
@@ -286,8 +379,7 @@ def main():
             if ok:
                 state[key] = last.isoformat()
     if not dry:
-        # An unfiltered run forgets silences that ended; a filtered one keeps the other sessions' entries.
-        save_state(state if a.session else {k: v for k, v in state.items() if k in seen})
+        save_state(state if a.session else remembered(state, seen, dt.datetime.now(dt.timezone.utc)))
 
 
 if __name__ == "__main__":
