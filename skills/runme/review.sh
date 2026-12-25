@@ -14,6 +14,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 base=$(cd "$(dirname "$1")" && pwd)/$(basename "$1" .md)
 review=$base.review.md
 work=$(mktemp -d "${TMPDIR:-/tmp}/runme-review.XXXXXX") || exit 2
+work=$(cd "$work" && pwd -P)  # Codex writes its answer only to a path with no "..", "//" or link in it
 trap 'rm -rf "$work"' EXIT
 umask 077
 rm -f "$base.approval"
