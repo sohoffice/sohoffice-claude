@@ -184,7 +184,7 @@ run-cmux-up --restart   # 參數不對的本機分頁也關掉重開，接回原
   - 以同一組金鑰檢查和 ssh 選項，加上 `BatchMode=yes`、5 秒連線逾時，不會跳出提示、也不會卡住；`offline` 時改成每 60 秒讀一次。
   - 同一台機器的分頁共用一條 SSH 連線（`~/.ssh/sohoffice-cm/` 下的 ControlPath，閒置 60 秒後關閉；家目錄路徑長到 socket 放不下時不共用，每次各自登入），不會每 10 秒重新登入一次。在遠端只執行 `agent-deck list --json`。
   - 由分頁自己的程式改名，是因為 cmux 預設（`cmuxOnly`）只讓從 cmux 終端機啟動的程式操作它；背景服務做不到。
-  - `run-cmux-up` 以分頁裡跑的指令辨認分頁，不看標題，所以狀態不影響它；它把標題改回 `<project> <role> @<machine>` 後，下一次讀取會再接上狀態。
+  - `run-cmux-up` 以分頁裡跑的指令辨認分頁，不看標題，所以狀態不影響它；比對標題時先去掉狀態，名稱正確就不改，不正確才改回 `<project> <role> @<machine>`，下一次讀取再接上狀態。
   - 這個功能加入前開的分頁沒有狀態；關掉分頁再執行一次 `run-cmux-up` 就會有。
 - **ssh 選項：** 一律加 `-o ForwardAgent=no -o ClearAllForwardings=yes`：不轉送 ssh-agent，所以遠端的 session 拿不到 Mac 的金鑰；也不開 port forward。
 - **`-n`：** 只做唯讀的事：金鑰檢查、連線測試、遠端的 `run-deck-up -n`、讀 `agent-deck list`；列出會執行的 cmux 指令，不開分頁、不改遠端的 session。
