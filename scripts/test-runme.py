@@ -80,7 +80,7 @@ cp "$1" "$STUB/prompt.md"; [ -z "${EDIT:-}" ] || echo "more" >> "$EDIT"
 echo "reviewer: stub m high"; cp "$STUB/answer.md" "$2"
 """)
     env = {**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}", "STUB": str(tmp), "HOME": str(tmp), "TMPDIR": str(tmp),
-           "RUNME_RUN_REVIEW": str(tmp / "review"), "LC_ALL": "C.UTF-8" if sys.platform == "linux" else "en_US.UTF-8"}
+           "RUNME_RUN_REVIEW": str(tmp / "review"), "PAGER": "cat", "LC_ALL": "C.UTF-8" if sys.platform == "linux" else "en_US.UTF-8"}
     for name in ("RUN_ALL_PASSWORDS", "RUN_ALL_SUDO_VARS", "ANSIBLE_VAULT_PASSWORD_FILE", "NOPASSWD"):
         env.pop(name, None)
 
