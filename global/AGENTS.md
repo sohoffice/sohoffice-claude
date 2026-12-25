@@ -51,8 +51,9 @@
 - The URL mirrors the path: `http://127.0.0.1:8721/<root>/<path below the root>`, the
   roots being `workspaces` (`~/workspaces`), `checkouts` (`~/checkouts`) and
   `scratchpad` (Claude's scratchpads: `/private/tmp/claude-<uid>` on macOS,
-  `/tmp/claude-<uid>` on Linux). On a machine the user reaches through an SSH port
-  forward, `MD_PREVIEW_URL` sets the base the URL starts with. A file outside the roots,
+  `/tmp/claude-<uid>` on Linux). On a machine set up for the user's phone, the base is
+  `https://<its Tailscale name>:8451` instead, and behind an SSH port forward it is
+  `MD_PREVIEW_URL`; give the URL as the command prints it. A file outside the roots,
   a dot file and anything in `.git` cannot be shown; `md-preview url` says so, and then
   give the path. Other files under the roots, such as images, SVG and code, can be shown
   the same way.
@@ -61,6 +62,8 @@
   md-preview's source is `md-preview/` in the `sohoffice-claude` repository: change it
   there through a PR, then install it with `just install-md-preview`, never by editing
   `~/.claude/md-preview` in place.
+- A slide deck built into `~/slides/<project>/<deck>/` is shown the same way: print its URL
+  with `~/.claude/slides/slides url <path>`, where that command exists.
 
 # Agents other than Claude Code
 

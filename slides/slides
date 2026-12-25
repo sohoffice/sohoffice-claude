@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""slides: serve the built slide decks in ~/slides to the Owner, shared by all projects.
+
+A project builds a deck into ~/slides/<project>/<deck>/, and it opens at http://127.0.0.1:3041/<project>/<deck>/.
+
+  slides url <path>   print the URL of a deck folder or file below ~/slides; fails for any other path
+  slides serve        run the server in the foreground (the service local.slides keeps it running)
+
+The server binds 127.0.0.1 only. For the Owner's other devices, `tailscale serve` forwards HTTPS port 8450 to it, and
+~/.config/sohoffice-claude/tailnet-host holds this machine's Tailscale name: the server answers that Host as well as
+127.0.0.1 and localhost, and `url` prints https://<that name>:8450/... The README's 〈從手機開啟服務〉 has the setup.
+"""
+import os, sys
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import quote
+
+PORT = int(os.environ.get("SLIDES_PORT", "3041"))
+ROOT = Path.home() / "slides"
+
+
+def tailnet_host():
+    try:
+        return (Path.home() / ".config/sohoffice-claude/tailnet-host").read_text().strip().lower()
+    except FileNotFoundError:
+        return ""
+
+
+NAME = tailnet_host()
+BASE = f"https://{NAME}:8450" if NAME else f"http://127.0.0.1:{PORT}"
+HOSTS = {"127.0.0.1", "localhost"} | ({NAME} if NAME else set())
+
+
+class Handler(SimpleHTTPRequestHandler):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=str(ROOT), **kwargs)
+
+    def send_head(self):
+        """Every GET and HEAD comes through here; an unknown Host is refused, against DNS rebinding."""
+        if self.headers.get("Host", "").partition(":")[0].lower() not in HOSTS:
+            return self.send_error(403)
+        return super().send_head()
+
+    def do_GET(self):
+        if self.path == "/_health":
+            self.send_response(200)
+            self.end_headers()
+            return self.wfile.write(b"slides")
+        super().do_GET()
+
+    def end_headers(self):
+        # A rebuilt deck shows on the next reload.
+        self.send_header("Cache-Control", "no-cache")
+        super().end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+def url_of(arg):
+    try:
+        path = Path(arg).expanduser().resolve(strict=True)
+        parts = path.relative_to(ROOT.resolve()).parts
+    except (OSError, ValueError):
+        sys.exit(f"slides: not an existing path below {ROOT}: {arg}")
+    return BASE + "/" + "/".join(quote(p) for p in parts) + ("/" if parts and path.is_dir() else "")
+
+
+def main():
+    args = sys.argv[1:]
+    if args[:1] == ["url"] and len(args) == 2:
+        print(url_of(args[1]))
+    elif args == ["serve"]:
+        ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    main()

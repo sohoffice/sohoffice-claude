@@ -3,6 +3,7 @@
 - [用途](#用途)
 - [安裝](#安裝)
 - [網址](#網址)
+  - [從手機和其他裝置看](#從手機和其他裝置看)
   - [從 Mac 看別台機器](#從-mac-看別台機器)
 - [顯示什麼](#顯示什麼)
 - [安全](#安全)
@@ -35,7 +36,13 @@ just install-md-preview
 
 `md-preview url <路徑>` 印出檔案或資料夾的網址；不能顯示的會說明原因並以錯誤結束。指向某一節時加上 `#<標題 slug>`，規則跟 GitHub 相同，所以網址固定。
 
+### 從手機和其他裝置看
+
+機器照根目錄 README 的〈[從手機開啟服務](../README.md#從手機開啟服務)〉設好之後，Owner 的手機、平板和 Mac 都用同一個網址：`https://<機器的 Tailscale 名稱>:8451/<根目錄>/...`。`md-preview url` 會直接印出這種網址，名稱來自 `~/.config/sohoffice-claude/tailnet-host`。改了這個檔案要重新執行 `just install-md-preview`。
+
 ### 從 Mac 看別台機器
+
+那台機器設好上一節的入口時，直接開它的 8451，不用這一節的 tunnel。
 
 伺服器只聽 `127.0.0.1`，所以 Owner 用 SSH port forward 看 agent-host 上的檔案，不開對外的埠。Mac 自己的 md-preview 已經用了 8721，所以每台機器轉到自己的本機埠，例如 modern-caffeine 用 18721：
 
@@ -52,7 +59,7 @@ just install-md-preview-tunnel agent@modern-caffeine 18721
 - 登入不能需要輸入：服務沒有終端機可以問密碼，重新開機後也一樣。沒有密碼的金鑰直接可用。有密碼的金鑰，只放進 ssh-agent 不夠，重新開機後 agent 是空的：先執行 `ssh-add --apple-use-keychain <金鑰>` 把密碼存進 Keychain，再在 `~/.ssh/config` 那台機器的 `Match` 區塊加 `UseKeychain yes`、`AddKeysToAgent yes`。ssh 設定照根目錄 README 的〈[從 Mac 連到 agent 帳號](../README.md#從-mac-連到-agent-帳號)〉，那台的 `authorized_keys` 要允許轉到 `127.0.0.1:8721`。
 - 紀錄在 `~/.claude/md-preview/tunnel-<host>.log`。macOS 上看狀態：`launchctl print gui/$(id -u)/local.md-preview-tunnel.<host>`。停用的方法見〈[常駐服務](../README.md#常駐服務)〉。
 
-裝好後開 `http://127.0.0.1:18721/`。在那台機器上設 `MD_PREVIEW_URL=http://127.0.0.1:18721`（例如放進該帳號 `~/.claude/settings.json` 的 `env`），`md-preview url` 印出的就是 Mac 上能直接開的網址。
+裝好後開 `http://127.0.0.1:18721/`。在那台機器上設 `MD_PREVIEW_URL=http://127.0.0.1:18721`（例如放進該帳號 `~/.claude/settings.json` 的 `env`），`md-preview url` 印出的就是 Mac 上能直接開的網址。`MD_PREVIEW_URL` 優先於 `tailnet-host`，改用 Tailscale 入口時要刪掉它。
 
 ## 顯示什麼
 
@@ -62,10 +69,11 @@ just install-md-preview-tunnel agent@modern-caffeine 18721
 
 ## 安全
 
-- 只聽 `127.0.0.1`，只接受 Host 為 `127.0.0.1` 或 `localhost`（任何埠，讓 port forward 能用）的請求，擋掉 DNS rebinding。
+- 只聽 `127.0.0.1`，只接受 Host 為 `127.0.0.1`、`localhost`，或 `tailnet-host`、`MD_PREVIEW_URL` 設定的主機名稱（任何埠，讓 port forward 能用）的請求，擋掉 DNS rebinding。
+- 沒有登入：經 Tailscale 能連到 8451 的裝置，都看得到三個根目錄裡的檔案。
 - Markdown 經 DOMPurify 消毒後才顯示；原始檔回應帶 `Content-Security-Policy: sandbox` 與 `X-Content-Type-Options: nosniff`，SVG 單獨開也不能執行 script。
 - 頁面從 jsdelivr 與 cdnjs 載入固定版本的 marked、DOMPurify、highlight.js、Mermaid 與 github-markdown-css；檔案內容不會送出本機。
 
 ## 修改
 
-在這個資料夾修改並走 PR，合併後在主 clone 執行 `just install-md-preview`。要在別的 port 試跑：`MD_PREVIEW_PORT=8722 ./md-preview serve`。
+在這個資料夾修改並走 PR，合併後在主 clone 執行 `just install-md-preview`。要在別的 port 試跑：`MD_PREVIEW_PORT=8722 ./md-preview serve`。Host 檢查和網址的測試在 `python3 slides/test-slides.py`。
