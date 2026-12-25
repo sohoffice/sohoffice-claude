@@ -21,8 +21,8 @@ def parse_manifest(text, folder_name):
     sessions = []
     for s in data.get("sessions") or []:
         skills = [k for k in (s.get("skills") or ([s["skill"]] if s.get("skill") else [])) if k]
-        # A session with no role or no skill cannot be named or told its role: skip it, as the extension does.
-        if s.get("role") and skills:
+        # A session with no role cannot be named: skip it, as the extension does.
+        if s.get("role"):
             sessions.append({**s, "skills": skills})
     return project, sessions
 
@@ -53,9 +53,13 @@ def by_machine(specs, machine):
 
 
 def role_prompt(project, spec):
-    first, *rest = spec["skills"]
+    """The role's system prompt: its first skill defines the role; without skills, the project's CLAUDE.md does."""
     description = f", {spec['description']}" if spec.get("description") else ""
-    return (f"You are the {spec['role']} of the {project} project{description}. "
+    you_are = f"You are the {spec['role']} of the {project} project{description}. "
+    if not spec["skills"]:
+        return you_are + "Follow the project CLAUDE.md, which defines your role.\n"
+    first, *rest = spec["skills"]
+    return (you_are +
             "At session start, and whenever their content is no longer in your context (for example after a "
             f"compaction), follow the project CLAUDE.md and invoke the {first} skill, which defines your role"
             + "".join(f", and the {s} skill" for s in rest) + ".\n")
