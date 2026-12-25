@@ -290,6 +290,11 @@ def reply_digest(stamp):
     return None if digest in ("", "-") else digest
 
 
+def plain_title(title):
+    """A tab's title without the status and the Owner's requests show_status ends it with."""
+    return STATUS_SUFFIX.sub("", OWNER_SUFFIX.sub("", title))
+
+
 def show_status(state, owner=0, reply=None, badge=None):
     """End this tab's title with " · <state>", then " · owner <n>" while the Owner has requests, or with nothing
     when state is None. The title is read each time, so a rename by run-cmux-up or by hand is kept.
@@ -307,7 +312,7 @@ def show_status(state, owner=0, reply=None, badge=None):
         badge["cleared"] = badge.pop("shown")
     if reply and reply == badge.get("cleared"):
         owner = 0
-    base = STATUS_SUFFIX.sub("", OWNER_SUFFIX.sub("", title))
+    base = plain_title(title)
     want = (f"{base} · {state}" if state else base) + (f" · owner {owner}" if state and owner else "")
     if not base or not ws:
         return
