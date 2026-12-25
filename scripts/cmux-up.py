@@ -28,7 +28,8 @@ import sys
 import time
 from pathlib import Path
 
-from remote_sessions import SESSION_ID, SSH_OPTIONS, connect_problem, destination, key_problem, login_shell
+from remote_sessions import (SESSION_ID, SSH_OPTIONS, connect_problem, destination, key_problem, login_shell,
+                             plain_title)
 from sessions_manifest import (STAND_UP, by_machine, latest_conversation, parse_manifest, read_manifest,
                                recorded_conversation, role_prompt, this_machine, title_of, transcripts)
 
@@ -384,7 +385,7 @@ def remote_machine(machine, mspecs, project, folder, opts, width, run, new_tab, 
                 tab, connected = s, any(l.split()[0] == "ssh" and attach_line in l for l in lines)
                 break
         if tab and connected:
-            if tab.get("title") != title:
+            if plain_title(tab.get("title") or "") != title:  # The tab's own program appends the status.
                 run("rename-tab", "--workspace", ws["ref"], "--surface", tab["ref"], title)
             print(f"{tag} attached on {machine} ({tab['ref']})")
             placed[role] = tab["ref"]
