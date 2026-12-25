@@ -220,11 +220,16 @@ ansible {name} -i {name}, -c local -e @"$RUN_ALL_SUDO_VARS" -m debug -a 'msg=len
         check("a sudo password equal to the vault password is kept", *reaches("same", VAULT))
         check("a sudo password containing the vault password is kept", *reaches("within", f"a{VAULT}b"))
         store("damaged", "x$REDACTED$")
+        write("echo reached", password=True)
+        review()
+        code, shown = run(("Vault password", VAULT))
+        check("a masked password stops the run before the first step", code == 4 and "damaged for damaged;" in shown
+              and "reached" not in shown, shown)
         code, shown = store("last", "another")
-        check("a masked password is reported and not written back", code == 0 and "not used for: damaged." in shown
+        check("a masked password is reported and not written back", code == 0 and "is removed: damaged." in shown
               and "damaged" not in shown[shown.find("stored in"):], shown)
         code, shown = store("last", "another")
-        check("the other passwords stay", code == 0 and "not used for" not in shown and "same, within" in shown, shown)
+        check("the other passwords stay", code == 0 and "is removed" not in shown and "same, within" in shown, shown)
 finally:
     shutil.rmtree(tmp)
 sys.exit(1 if failed else 0)
