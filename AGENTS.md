@@ -51,6 +51,7 @@ Run the tests of what you changed; none needs network access or touches the inst
 | run-deck-up, run-cmux-up | `python3 scripts/test-deck-up.py`, `python3 scripts/test-cmux-up.py` |
 | Sessions on another machine | `scripts/test-remote-sessions.sh`, `scripts/test-remote-status.sh` |
 | outbox-pull | `scripts/test-outbox-pull.sh` |
+| slides, md-preview | `python3 slides/test-slides.py` |
 | background-status | `python3 -B background-status/test-background-status.py` |
 | compact-language | `python3 -B compact-language/test-compact-language.py` |
 | idle-guard | `python3 -B idle-guard/test-idle-guard.py` |

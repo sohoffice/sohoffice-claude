@@ -13,9 +13,11 @@ It serves three fixed roots, each a top-level folder of its tree:
 
 Markdown renders like GitHub; images and SVG are shown; other text is shown as code.
 Dot folders are shown, except .git; dot files are neither listed nor served.
-The server binds 127.0.0.1 only and answers only the Hosts 127.0.0.1 and localhost, on any port, so an SSH port
-forward to another local port works too. MD_PREVIEW_URL (e.g. http://127.0.0.1:18721) sets the base `url` prints,
-for a machine whose explorer the Owner reaches through such a forward.
+The server binds 127.0.0.1 only. For the Owner's other devices, `tailscale serve` forwards HTTPS port 8451 to it, and
+~/.config/sohoffice-claude/tailnet-host holds this machine's Tailscale name: `url` then prints
+https://<that name>:8451/... The README's 〈從手機開啟服務〉 has the setup. MD_PREVIEW_URL (e.g. http://127.0.0.1:18721,
+the local end of an SSH port forward) sets another base for `url` and wins over the file; the server does not read it.
+The server answers only the Hosts 127.0.0.1, localhost and the name in the file, on any port.
 """
 import json, mimetypes, os, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -23,14 +25,24 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 PORT = int(os.environ.get("MD_PREVIEW_PORT", "8721"))
-BASE = os.environ.get("MD_PREVIEW_URL", f"http://127.0.0.1:{PORT}").rstrip("/")
+
+
+def tailnet_host():
+    try:
+        return (Path.home() / ".config/sohoffice-claude/tailnet-host").read_text().strip().lower()
+    except FileNotFoundError:
+        return ""
+
+
+NAME = tailnet_host()
+BASE = (os.environ.get("MD_PREVIEW_URL") or (f"https://{NAME}:8451" if NAME else f"http://127.0.0.1:{PORT}")).rstrip("/")
 ROOTS = {
     "workspaces": Path.home() / "workspaces",
     "checkouts": Path.home() / "checkouts",
     # Claude Code's scratchpads: /tmp is a link to /private/tmp on macOS, and paths are given resolved.
     "scratchpad": Path(f"{'/private/tmp' if sys.platform == 'darwin' else '/tmp'}/claude-{os.getuid()}"),
 }
-HOSTS = {"127.0.0.1", "localhost"}
+HOSTS = {"127.0.0.1", "localhost"} | ({NAME} if NAME else set())
 HIDDEN_DIRS = {".git"}
 MARKDOWN = {".md", ".markdown"}
 IMAGES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico"}
@@ -143,7 +155,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         host, _, port = self.headers.get("Host", "").partition(":")
-        if host not in HOSTS or not (port == "" or port.isdigit()):
+        if host.lower() not in HOSTS or not (port == "" or port.isdigit()):
             return self.send(403, b"forbidden", "text/plain")
         url = urlsplit(self.path)
         path = unquote(url.path)

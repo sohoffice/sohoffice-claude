@@ -38,6 +38,10 @@ install-outbox-pull:
 install-md-preview:
     @md-preview/install.sh
 
+# Copy slides to ~/.claude/slides and (re)start its service, local.slides, which serves the decks in ~/slides
+install-slides:
+    @slides/install.sh
+
 # Keep an SSH tunnel to another machine's md-preview, on 127.0.0.1:<port> here: just install-md-preview-tunnel agent@modern-caffeine 18721
 install-md-preview-tunnel dest port:
     @md-preview/install-tunnel.sh "{{dest}}" "{{port}}"
