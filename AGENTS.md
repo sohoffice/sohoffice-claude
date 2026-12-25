@@ -4,6 +4,7 @@
 - [Layout](#layout)
 - [Making a change](#making-a-change)
 - [Review settings](#review-settings)
+- [Going on by itself](#going-on-by-itself)
 - [Tests](#tests)
 
 ## What this repository is
@@ -37,6 +38,28 @@ installation and tests. `just --list` lists the deploy and install commands.
 
 For the `pr-review` skill, this repository uses the defaults: no reviewer App (the reviewer approves with a PR
 comment), no PR channel, the human's approval for every PR, and the default reviewer effort.
+
+## Going on by itself
+
+The harness session goes from one ticket to the next without the Owner typing `/clear`, with the
+`orchestrator-continue` skill, which its `sessions.json` entry lists. These are this repository's settings for it.
+
+- **The next ticket.** An open issue of this repository (`gh issue list --state open --json number,title,labels`): one
+  the Owner named in the conversation first, then by label, `P0`, `P1`, `P2`; within a label, one already begun before
+  a new one, then the oldest. An issue the harness opens gets the label it suggests, and the report to the Owner says
+  which and why. Skip an issue that:
+  - has no such label: ask the Owner for one in the next report;
+  - has the `waiting` label: it waits on a date or on someone else, which its last comment names. Take the label off
+    when that is over;
+  - has an open PR that waits on the Owner's approval.
+- **Waiting on the Owner is not a stop point.** While a PR waits for approval, go on with another ticket, in its own
+  worktree. At most two PRs wait at a time.
+- **Stop points.** Stop, tell the Owner why, and do not run `orchestrator-continue` when:
+  - no issue is left to pick;
+  - two PRs wait on the Owner's approval;
+  - a merged change needs a step only the Owner can do, and the other work depends on it.
+- **Work for other projects** goes on as the `harness` skill says; a message from another session cancels a pending
+  clear, and is handled first.
 
 ## Tests
 
