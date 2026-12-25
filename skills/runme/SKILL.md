@@ -50,10 +50,10 @@ echo "=== 2/2 Restart ==="
 - **Complete.** The human runs the whole file with one command and edits nothing: no placeholders, no "then do the same for the others", no step left to the reply. Look up every value first; a value only the human knows is asked for in the session, before the file is written, unless it is a [secret](#secrets).
 - **A separator first.** Each block starts by printing `=== <n>/<total> <what it does> ===`, so the output shows which step it belongs to.
 - **Show the output.** Never hide a command's output or errors (`>/dev/null`, `-q`, `|| true`), except output that holds a secret. End each step with a command that shows its result, such as the service's state.
-- **Stops at the first failure.** Each block runs with `set -e -o pipefail`, and a failed block ends the run. Order the steps so that what follows is safe to skip, and write each so that running the file again is safe.
+- **Stops at the first failure.** Each block runs with `set -e -o pipefail`, and a failed block ends the run. A check gets a line of its own: `A && B` does not stop the block when `A` fails. Order the steps so that what follows is safe to skip, and write each so that running the file again is safe.
 - **Nothing asks between the steps.** The introduction says what the file changes, what cannot be undone, and how to undo the rest; where a backup is possible, a step makes one first. When the reviewer finds something that cannot be undone, `run-all.sh` asks once, before the first step.
 - **Say what you found.** The reviewer cannot see the machines. Put in the introduction the state the steps depend on, as you read it and when, and let the first step check what may have changed since.
-- **A repository's script or recipe** runs only at the commit that was reviewed: the block first checks `[ "$(git rev-parse HEAD)" = <full commit> ] && [ -z "$(git status --porcelain)" ]`, in a checkout or worktree kept at that commit.
+- **A repository's script or recipe** runs only at the commit that was reviewed: the block first checks `[ "$(git rev-parse HEAD)" = <full commit> ]` and `[ -z "$(git status --porcelain)" ]`, each on a line of its own, in a checkout or worktree kept at that commit.
 - **Every block runs,** named or not. Show text that is not a command outside code blocks, or give the block `"excludeFromRunAll":"true"`.
 - **Folder.** A block runs in the folder the file is in, not the one the human is in: use absolute paths, or start the block with `cd`.
 - **Shell.** Blocks run in the human's login shell, whatever the fence says: zsh on a Mac, usually bash on Linux. Write what both accept; for a prompt, `printf` and then `read -r`, not `read -p`.
@@ -61,7 +61,7 @@ echo "=== 2/2 Restart ==="
 
 ## Passwords
 
-A file that needs `sudo` on another machine, or an Ansible vault, has this line of its own: `<!-- password: vault -->`. `run-all.sh` then asks for the vault password once, before the first step, and checks it. Until the run ends, the blocks have:
+A file that needs a `sudo` password, or an Ansible vault, has this line of its own: `<!-- password: vault -->`. `run-all.sh` then asks for the vault password once, before the first step, and checks it. Until the run ends, the blocks have:
 
 | Need | Use |
 | :--- | :--- |
@@ -71,7 +71,7 @@ A file that needs `sudo` on another machine, or an Ansible vault, has this line 
 
 - **Where the `sudo` passwords are.** In `~/.config/runme/sudo-passwords.yml`, encrypted with the vault password, so a session cannot read them. The human stores them once, and again when one changes, with a single command in a terminal; a machine takes every name it is used under, ssh's first, then the inventory's: `~/.claude/skills/runme/passwords.py set --vault <the project's vault file> web1,web1.example.com`. `--vault` checks that the password also opens the project's vault.
 - **Where the vault password is during a run.** In the memory of one process, which answers on a socket only the human's account can open and ends with the run. Another program of the same account could ask it meanwhile; it is never in a file, an argument, the environment or the log. Never call `passwords.py` to look at a password.
-- **`sudo` on this machine** asks by itself, with Touch ID where the human set that up.
+- **`sudo` on this machine** is `sudo-on.sh localhost '<command>'`, with the password stored under `localhost`. Plain `sudo` is only for a machine where the human set up Touch ID for it, so that it asks for no password.
 - **A project's recipe** that asks for a password by itself is changed to use the two variables when they are set.
 
 ## Secrets
@@ -81,7 +81,8 @@ A secret never appears on the screen, in the log, in the file or in a command's 
 ```bash
 echo "=== 2/3 Store the token ==="
 printf 'Token (typing is not shown): '; read -rs token; echo
-[ -n "$token" ] && echo "read ${#token} characters"
+[ -n "$token" ]
+echo "read ${#token} characters"
 printf '%s' "$token" | gh secret set DEPLOY_TOKEN --repo example/app
 unset token
 ```

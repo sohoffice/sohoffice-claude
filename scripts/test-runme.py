@@ -140,6 +140,9 @@ echo "reviewer: stub m high"; cp "$STUB/answer.md" "$2"
     code, shown = run(("[y/N]", "n"))
     check("what cannot be undone is asked about", code == 4 and "hello-from-block" not in shown, shown)
     check("y runs it", run(("[y/N]", "y"))[0] == 0)
+    code, shown = run(("[y/N]", "\x03"))
+    check("Ctrl-C at the question runs nothing, and the log ends", code == 4 and "hello-from-block" not in shown
+          and log.read_text().endswith("=== run-all exit 4 ===\n"), shown)
     answer()
 
     if not shutil.which("ansible-vault"):
@@ -154,7 +157,7 @@ echo "reviewer: stub m high"; cp "$STUB/answer.md" "$2"
         (tmp / "pw").write_text(VAULT)
         subprocess.run(["ansible-vault", "encrypt", "--vault-password-file", tmp / "pw", "--output", vault, "-"],
                        input="secret_value: from-the-vault\n", text=True, check=True, capture_output=True, env=env)
-        code, shown = terminal([SKILL / "passwords.py", "set", "--vault", vault, "box,box.example"],
+        code, shown = terminal([SKILL / "passwords.py", "set", "--vault", vault, "box,box.example,localhost"],
                                [("Vault password", "wrong"), ("Vault password", VAULT), ("sudo password on box", SUDO),
                                 ("Again", SUDO)], env)
         stored = tmp / ".config/runme/sudo-passwords.yml"
@@ -176,6 +179,15 @@ ansible box.example -i box.example, -c local -e @"$RUN_ALL_SUDO_VARS" -m debug -
         time.sleep(2)
         left = subprocess.run(["pgrep", "-f", "passwords.py serve " + str(tmp)], capture_output=True, text=True).stdout
         check("nothing holds the password after the run", not left and not list(tmp.glob("run-all.*")), left)
+
+        (tmp / "ssh.dest").unlink()
+        write(f"{on} localhost 'echo \"as root: $((1 + 1))\"'", password=True)
+        review()
+        code, shown = run(("Vault password", VAULT))
+        check("localhost needs no ssh", code == 0 and "as root: 2" in shown and not (tmp / "ssh.dest").exists(), shown)
+        code, shown = run(("Vault password", "\x03"))
+        check("Ctrl-C at the password runs nothing, and the log ends", code == 4 and "as root" not in shown
+              and log.read_text().endswith("=== run-all exit 4 ===\n"), shown)
 
         write(f"{on} me@box 'cat; echo end'", password=True)
         review()

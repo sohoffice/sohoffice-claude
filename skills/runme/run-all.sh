@@ -28,6 +28,7 @@ stop() {
   exit "$1"
 }
 approved() { [ "$(head -1 "$approval" 2>/dev/null)" = "sha256 $(shasum -a 256 < "$1" | cut -d' ' -f1)" ]; }
+trap 'echo; stop 4 "interrupted"' INT
 
 [ -f "$approval" ] || stop 3 "not reviewed; the session that wrote it runs $here/review.sh on it first"
 approved "$1" || stop 3 "changed since its review; the session that wrote it runs $here/review.sh on it again"
@@ -35,7 +36,7 @@ sed 1d "$approval"
 echo
 
 if grep -qx '<!-- password: vault -->' "$1"; then
-  private=$(mktemp -d "${TMPDIR:-/tmp}/run-all.XXXXXX") || exit 2
+  private=$(mktemp -d "${TMPDIR:-/tmp}/run-all.XXXXXX") || stop 2 "no temporary folder"
   trap 'rm -rf "$private"; [ -z "${holder:-}" ] || kill "$holder" 2>/dev/null' EXIT
   holder=$("$here/passwords.py" serve "$private/s" $$) || stop 4 "no vault password"
   export RUN_ALL_PASSWORDS="$private/s" ANSIBLE_VAULT_PASSWORD_FILE="$here/passwords.py"
@@ -47,6 +48,7 @@ elif ! grep -qx 'CANNOT BE UNDONE: none' "$approval"; then
 fi
 # Again, since the file may have changed while the question waited.
 approved "$1" || stop 3 "changed since its review"
+trap - INT
 
 export DO_NOT_TRACK=true
 run=(runme run --all --skip-prompts --filename "$1")

@@ -10,13 +10,14 @@ found there, and a step that depends on something the file neither shows nor che
 How it runs: runme runs every block in order in the human's login shell (zsh on a Mac, bash on Linux), each with
 `set -e -o pipefail`, in the folder the file is in; the first block that fails ends the run. The output goes to a log an
 AI session reads. A file with the line `<!-- password: vault -->` has the vault password asked for once, before the first
-block; `sudo-on.sh <user>@<machine> '<command>'` then runs a command as root there, and Ansible gets the vault password
+block; `sudo-on.sh <user>@<machine> '<command>'` (or `localhost`) then runs a command as root there, and Ansible gets the vault password
 and the sudo passwords, without asking.
 
 Check, for every block and for every script, recipe or playbook it calls:
 
 1. Function. Does it do what the introduction says, on the right machine, as the right account, with the right paths
    and values? Does each step show its result, and would a failure be noticed and stop the run?
+   `A && B` does not stop a block when `A` fails, so a check needs a line of its own.
 2. Harm. Could it, also when a step fails halfway or a variable is empty: delete or overwrite data; stop or restart a
    service; lock the human out (ssh, sudo, firewall, VPN, network); open a port or weaken an access rule; change
    permissions or accounts; touch production where a test was meant; run downloaded code that is not checked?
