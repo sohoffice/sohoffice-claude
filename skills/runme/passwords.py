@@ -25,6 +25,8 @@ from pathlib import Path
 SUDO_FILE = Path(os.environ.get("RUN_ALL_SUDO_VARS") or Path.home() / ".config/runme/sudo-passwords.yml")
 SOCKET = "RUN_ALL_PASSWORDS"
 ENTRY = re.compile(r'^  "(.+?)": !unsafe (".*")$', re.M)
+# What `ansible-vault view` shows in place of the vault password.
+MASK = "$REDACTED$"
 TRIES = 3
 
 
@@ -50,8 +52,17 @@ def ansible_vault(password, *args, text=""):
 
 def read_sudo(password):
     """The stored sudo passwords by machine, or None when the password does not open the file."""
-    text = ansible_vault(password, "view", str(SUDO_FILE))
-    return None if text is None else {name: json.loads(value) for name, value in ENTRY.findall(text)}
+    # Not `view`: it masks the vault password wherever it shows, also inside a sudo password.
+    text = ansible_vault(password, "decrypt", "--output", "-", str(SUDO_FILE))
+    if text is None:
+        return None
+    sudo = {name: json.loads(value) for name, value in ENTRY.findall(text)}
+    # An earlier version read with `view`, so its `set` could store the mask over another machine's password.
+    lost = sorted(name for name, value in sudo.items() if MASK in value)
+    if lost:
+        print(f"The stored sudo password was damaged and is not used for: {', '.join(lost)}. "
+              f"Store it again: {Path(__file__).resolve()} set <machine>...", file=sys.stderr)
+    return {name: value for name, value in sudo.items() if name not in lost}
 
 
 def ask_vault(prompt, opens):
