@@ -49,7 +49,7 @@ Put the project's agent sessions in `.claude/sessions.json` at the workspace fol
 |---|---|
 | `project` | Session name prefix; defaults to the folder name |
 | `sessions[].role` | Role; the session is named `<project> <role>` |
-| `sessions[].skills` | Skills the session invokes, in order; the first defines the role. `"skill": "<name>"` is accepted for a single skill |
+| `sessions[].skills` | Optional skills the session invokes, in order; the first defines the role. `"skill": "<name>"` is accepted for a single skill. Without it the project's `CLAUDE.md` defines the role, which is enough for a project with one role |
 | `sessions[].description` | Optional words on the role, added to the system prompt after the project, such as `owning the back end` |
 | `sessions[].remoteControl` | Start the session with Remote Control (`--remote-control <name>`), to drive it from claude.ai/code or the Claude app |
 | `sessions[].parent` | Optional role of the session this one works under; the view indents it below that session. A session whose parent is not shown is top-level |
@@ -61,7 +61,7 @@ When the folder opens, and with **Claude Sessions: Stand Up All Sessions** (the 
 
 - It resumes the newest conversation in the folder whose latest title is the session name, so a window reload brings each role back where it was.
 - With no such conversation, it starts a new one and sends the stand-up message.
-- The system prompt is `You are the <role> of the <project> project[, <description>]. At session start, and whenever their content is no longer in your context (for example after a compaction), follow the project CLAUDE.md and invoke the <first skill> skill, which defines your role[, and the <next skill> skill]...` It is passed with `--append-system-prompt` both when starting and when resuming.
+- The system prompt is `You are the <role> of the <project> project[, <description>]. At session start, and whenever their content is no longer in your context (for example after a compaction), follow the project CLAUDE.md and invoke the <first skill> skill, which defines your role[, and the <next skill> skill]...` For a session without skills, the part after the first sentence is `Follow the project CLAUDE.md, which defines your role.` The prompt is passed with `--append-system-prompt` both when starting and when resuming.
 - The stand-up message, sent only when a new conversation starts (a resumed one carries on without it), is `Stand up: load your role's instructions as your system prompt says, confirm your role in one or two lines, then wait for instructions. Do not start any work yet.`
 
 The terminals are transient: a window reload ends them, and the stand-up on open resumes their conversations. To start a role afresh, rename its old conversation with `/rename`.

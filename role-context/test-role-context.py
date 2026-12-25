@@ -62,6 +62,7 @@ class ContextTest(unittest.TestCase):
         ctx = rc.context_for(["claude", "--resume", "x"], sub)
         self.assertTrue(ctx.startswith("WARNING"))
         self.assertIn("orchestrator, harness", ctx)
+        self.assertIn("if it lists none, follow the project CLAUDE.md", ctx)
 
     def test_no_prompt_print_mode_is_silent(self):
         self.manifest()

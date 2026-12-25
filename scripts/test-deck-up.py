@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks which conversation deck-up.py resumes, with a stub agent-deck and a temporary home; nothing is started.
+"""Checks which conversation deck-up.py resumes and the role prompt it gives, with a stub agent-deck and a temporary home; nothing is started.
 
 Run: python3 scripts/test-deck-up.py
 """
@@ -152,6 +152,31 @@ class DeckUpTest(unittest.TestCase):
         self.state.write_text(json.dumps({"sessions": []}))
         _, calls = self.run_deck_up()
         self.assertEqual(calls[0][calls[0].index("--resume-session") + 1], NEW)
+
+    def launched_prompts(self, *specs):
+        """The role prompt each declared session is launched with, by role."""
+        (self.folder / ".claude" / "sessions.json").write_text(json.dumps({"project": "demo", "sessions": specs}))
+        self.state.write_text(json.dumps({"sessions": []}))
+        _, calls = self.run_deck_up()
+        return {c[c.index("-t") + 1]: Path(c[c.index("--instructions-file") + 1]).read_text() for c in calls}
+
+    def test_a_session_without_skills_is_told_to_follow_claude_md(self):
+        prompt = "You are the editor of the demo project. Follow the project CLAUDE.md, which defines your role.\n"
+        for skills in ({}, {"skills": []}, {"skill": ""}):
+            self.assertEqual(self.launched_prompts({"role": "editor", **skills}), {"editor": prompt})
+
+    def test_a_session_with_skills_is_told_to_invoke_them(self):
+        start = ("You are the {} of the demo project{}. At session start, and whenever their content is no longer in "
+                 "your context (for example after a compaction), follow the project CLAUDE.md and invoke the harness "
+                 "skill, which defines your role")
+        self.assertEqual(
+            self.launched_prompts({"role": "a", "skill": "harness"},
+                                  {"role": "b", "description": "owning tools", "skills": ["harness", "way-of-working"]}),
+            {"a": start.format("a", "") + ".\n",
+             "b": start.format("b", ", owning tools") + ", and the way-of-working skill.\n"})
+
+    def test_a_session_without_a_role_is_skipped(self):
+        self.assertEqual(self.launched_prompts({"skills": ["harness"]}), {})
 
 
 if __name__ == "__main__":

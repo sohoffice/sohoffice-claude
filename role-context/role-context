@@ -172,9 +172,9 @@ def context_for(argv, cwd):
         roles = "unreadable"
     return (f"WARNING: this session was started without a role, but its project declares roles in {manifest}: "
             f"{roles}. Do not start any work until the Owner tells you which role you are; then invoke that role's "
-            "skills as sessions.json lists them. Tell the Owner that a role session started this way has no role "
-            "prompt, and that reopening its tab with `run-cmux-up --restart` (cmux) or `run-deck-up` (agent-deck) "
-            "gives it one.")
+            "skills as sessions.json lists them or, if it lists none, follow the project CLAUDE.md, which defines the "
+            "role. Tell the Owner that a role session started this way has no role prompt, and that reopening its tab "
+            "with `run-cmux-up --restart` (cmux) or `run-deck-up` (agent-deck) gives it one.")
 
 
 def main():

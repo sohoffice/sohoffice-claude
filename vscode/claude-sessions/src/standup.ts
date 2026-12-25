@@ -12,7 +12,7 @@ import * as path from 'path';
 // }
 // "parent" names the role of the session this one works under; the view shows it indented below that session.
 // The session name is "<project> <role>"; the system prompt and stand-up message come from the templates below.
-// "skill": "<name>" is accepted for a single skill.
+// "skill": "<name>" is accepted for a single skill. Without skills, the project's CLAUDE.md defines the role.
 // "model" and "effort" are passed to claude as --model and --effort; without them the session takes the CLI's defaults.
 // "machine" names the machine the session runs on (see thisMachine); sessions of other machines are left out.
 export interface SessionSpec {
@@ -74,8 +74,8 @@ export function readManifest(folder: string): Manifest | undefined {
     // A session of another machine is started there, not here: a session with no "machine" runs on a machine with no label.
     if ((s?.machine || undefined) !== machine) continue;
     const skills = (s?.skills ?? (s?.skill ? [s.skill] : [])).filter(Boolean);
-    // A session with no role or no skill cannot be named or told its role: skip it.
-    if (!s?.role || !skills.length) continue;
+    // A session with no role cannot be named: skip it.
+    if (!s?.role) continue;
     sessions.push({ role: s.role, skills, description: s.description, remoteControl: s.remoteControl, parent: s.parent, model: s.model, effort: s.effort });
   }
   return { project, sessions };
@@ -85,11 +85,13 @@ export function sessionName(manifest: Manifest, spec: SessionSpec): string {
   return `${manifest.project} ${spec.role}`;
 }
 
-// The first skill defines the role; the others load after it, in order.
+// The first skill defines the role; the others load after it, in order. Without skills, the project's CLAUDE.md does.
 export function systemPrompt(manifest: Manifest, spec: SessionSpec): string {
-  const [first, ...rest] = spec.skills;
   const description = spec.description ? `, ${spec.description}` : '';
-  return `You are the ${spec.role} of the ${manifest.project} project${description}. ` +
+  const youAre = `You are the ${spec.role} of the ${manifest.project} project${description}. `;
+  if (!spec.skills.length) return youAre + 'Follow the project CLAUDE.md, which defines your role.';
+  const [first, ...rest] = spec.skills;
+  return youAre +
     'At session start, and whenever their content is no longer in your context (for example after a compaction), ' +
     `follow the project CLAUDE.md and invoke the ${first} skill, which defines your role` +
     rest.map(s => `, and the ${s} skill`).join('') + '.';
