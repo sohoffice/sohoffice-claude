@@ -39,7 +39,20 @@ class Handler(SimpleHTTPRequestHandler):
         """Every GET and HEAD comes through here; an unknown Host is refused, against DNS rebinding."""
         if self.headers.get("Host", "").partition(":")[0].lower() not in HOSTS:
             return self.send_error(403)
+        self.path = self.deck_of(self.path)
         return super().send_head()
+
+    def deck_of(self, url):
+        """The deck's folder for a slide's URL, which Slidev's router makes up (<deck>/2, <deck>/presenter/2) and no
+        file answers; any other URL unchanged."""
+        path = url.partition("?")[0]
+        if "." in path.rpartition("/")[2] or Path(self.translate_path(path)).exists():
+            return url
+        while path := path.rstrip("/").rpartition("/")[0]:
+            folder = Path(self.translate_path(path))
+            if folder.is_dir():
+                return path + "/" if (folder / "index.html").is_file() else url
+        return url
 
     def do_GET(self):
         if self.path == "/_health":

@@ -73,6 +73,14 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.headers["Cache-Control"], "no-cache")
         self.assertEqual(self.get("/../workspaces/a.md")[0], 404)
 
+    def test_slide_urls_open_their_deck(self):
+        self.serve(SLIDES)
+        for path in ("/demo/gate%201/2", "/demo/gate%201/2?clicks=1", "/demo/gate%201/presenter/2"):
+            self.assertEqual(self.get(path), (200, b"deck"), path)
+        for path in ("/demo/gate%201/assets/x.js", "/demo/none/", "/demo/none/2", "/none", "/none/2"):
+            self.assertEqual(self.get(path)[0], 404, path)
+        self.assertEqual(self.get("/demo/gate%201/2", "evil.example")[0], 403)
+
     def test_hosts_without_a_name(self):
         for script, path in ((SLIDES, "/demo/gate%201/"), (MD_PREVIEW, "/_raw/workspaces/a.md")):
             with self.subTest(script=script.name):
@@ -88,7 +96,7 @@ class ServerTest(unittest.TestCase):
         self.name_machine()
         for script, path, port in ((SLIDES, "/demo/gate%201/", 8450), (MD_PREVIEW, "/_raw/workspaces/a.md", 8451)):
             with self.subTest(script=script.name):
-                self.serve(script)
+                self.serve(script, MD_PREVIEW_URL="http://127.0.0.1:18721")
                 for host in ("127.0.0.1", NAME, NAME.upper(), f"{NAME}:{port}"):
                     self.assertEqual(self.get(path, host)[0], 200, host)
                 for host in ("evil.example", "other.example.ts.net", f"{NAME}.evil.example"):

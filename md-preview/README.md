@@ -69,7 +69,7 @@ just install-md-preview-tunnel agent@modern-caffeine 18721
 
 ## 安全
 
-- 只聽 `127.0.0.1`，只接受 Host 為 `127.0.0.1`、`localhost`，或 `tailnet-host`、`MD_PREVIEW_URL` 設定的主機名稱（任何埠，讓 port forward 能用）的請求，擋掉 DNS rebinding。
+- 只聽 `127.0.0.1`，只接受 Host 為 `127.0.0.1`、`localhost` 或 `tailnet-host` 裡的名稱（任何埠，讓 port forward 能用）的請求，擋掉 DNS rebinding。`MD_PREVIEW_URL` 只影響 `url` 印出的網址，不影響伺服器接受哪些 Host。
 - 沒有登入：經 Tailscale 能連到 8451 的裝置，都看得到三個根目錄裡的檔案。
 - Markdown 經 DOMPurify 消毒後才顯示；原始檔回應帶 `Content-Security-Policy: sandbox` 與 `X-Content-Type-Options: nosniff`，SVG 單獨開也不能執行 script。
 - 頁面從 jsdelivr 與 cdnjs 載入固定版本的 marked、DOMPurify、highlight.js、Mermaid 與 github-markdown-css；檔案內容不會送出本機。

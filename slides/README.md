@@ -10,6 +10,12 @@
 
 常駐的簡報伺服器，所有專案共用。專案把 Slidev 簡報 build 到 `~/slides/<專案>/<簡報>/`，Owner 用瀏覽器就能看，手機也可以。簡報不靠 session 開著：session 結束或電腦重新開機後，網址照樣能開。
 
+build 時 `--base` 要和網址的路徑相同，否則 JS 和 CSS 載入失敗，頁面一片空白：
+
+```sh
+slidev build --base /<專案>/<簡報>/ --out ~/slides/<專案>/<簡報>
+```
+
 ## 安裝
 
 ```sh
@@ -31,7 +37,7 @@ just install-slides
 
 `~/.claude/slides/slides url <路徑>` 印出 `~/slides` 底下檔案或資料夾的網址：機器設好 Tailscale 名稱時印第二種，否則印第一種。路徑不存在或不在 `~/slides` 底下時以錯誤結束。
 
-簡報重新 build 之後，重新載入就看得到新版（回應帶 `Cache-Control: no-cache`）。
+簡報重新 build 之後，重新載入就看得到新版（回應帶 `Cache-Control: no-cache`）。某一頁的網址（例如 `.../<簡報>/2`）也能直接開或重新載入：沒有這個檔案時，伺服器回那份簡報的 `index.html`。
 
 ## 安全
 
