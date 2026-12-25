@@ -223,7 +223,7 @@ run-cmux-up --restart   # 參數不對的本機分頁也關掉重開，接回原
 
 - label 兩邊相同：`local.md-preview`、`local.slides`、`local.session-watchdog`。只在 macOS 的 tunnel 是 `local.md-preview-tunnel.<host>`。查看 Linux 上的狀態：`systemctl --user status local.md-preview`、`systemctl --user list-timers local.session-watchdog.timer`。
 - Linux 上服務要在登出後繼續跑，該帳號要開 linger（`loginctl enable-linger`）。這是主機設定的工作（agent-host 由 sohoffice/sohoffice-lab#101 設好），安裝腳本只檢查，沒開就警告，不會自己用 sudo。
-- 停用：macOS `launchctl bootout gui/$(id -u)/<label>`；Linux `systemctl --user disable --now <label>.service`（或 `.timer`），再刪掉 unit 檔。
+- 停用：macOS `launchctl bootout gui/$(id -u)/<label>`；Linux `systemctl --user disable --now <label>.service`（或 `.timer`）。再刪掉上表的設定檔：macOS 上只要 plist 還在，下次登入又會啟動。
 
 ### 從手機開啟服務
 
@@ -320,10 +320,10 @@ iTerm2、cmux、`osascript`、`open`、Brilliant、Claude in Chrome、computer u
 - **遠端的 `~/.ssh/authorized_keys`：** 這把公鑰那一行建議加上前綴，只留需要的功能：
 
   ```text
-  restrict,pty,port-forwarding,permitopen="127.0.0.1:8721" ssh-ed25519 AAAA... mac-to-agent@modern-caffeine
+  restrict,pty ssh-ed25519 AAAA... mac-to-agent@modern-caffeine
   ```
 
-  `restrict` 關掉所有轉送和 pty；`pty` 讓分頁能接上 agent-deck；`port-forwarding` 加 `permitopen` 只開放轉到 md-preview（`127.0.0.1:8721`，見〈[路徑與外部工具](#路徑與外部工具)〉）。`authorized_keys` 由 Owner 修改，腳本不會碰。
+  `restrict` 關掉所有轉送和 pty；`pty` 讓分頁能接上 agent-deck。只有用 SSH tunnel 看那台機器的 md-preview 時（見〈[路徑與外部工具](#路徑與外部工具)〉），才改成 `restrict,pty,port-forwarding,permitopen="127.0.0.1:8721"`，只開放轉到 md-preview；停用 tunnel 後改回來。`authorized_keys` 由 Owner 修改，腳本不會碰。
 - **自己確認：**
 
   ```sh
