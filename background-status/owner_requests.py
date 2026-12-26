@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""The requests a session's reply leaves for the Owner (#90): the numbered items under its "需要你做的事" (or
-"需要你處理的事項") or "Actions required from you" heading, the lettered options under an item not counted.
+"""The requests a session's reply leaves for the Owner (#90): the numbered items under its "需要你做的事" or
+"需要你處理的事項" (either also with 您) or "Actions required from you" heading, the lettered options under an item not
+counted.
 
-background-status imports it for a local session, and remote_status.py for a session on another machine (#92).
+background-status imports it for a local session, remote_status.py for a session on another machine (#92), and
+fleet-status for a session agent-deck runs (#147).
 """
 import json
 import os
 import re
 
-HEADING = re.compile(r"^#{0,6}\s*(?:\*\*)?\s*(?:需要你做的事|需要你處理的事項|Actions required from you)\s*[:：]?\s*(?:\*\*)?\s*[:：]?\s*$",
-                     re.IGNORECASE)
+HEADING = re.compile(r"^#{0,6}\s*(?:\*\*)?\s*(?:需要[你您](?:做的事|處理的事項)|Actions required from you)"
+                     r"\s*[:：]?\s*(?:\*\*)?\s*[:：]?\s*$", re.IGNORECASE)
 ITEM = re.compile(r"^\d+[.)]\s")  # not indented: a request, not an option under one
 END = re.compile(r"^(?:#{1,6}\s|(?:-{3,}|\*{3,}|_{3,})\s*$)")
 TAIL = 4 * 1024 * 1024  # bytes of a transcript read from its end; the last reply is in them

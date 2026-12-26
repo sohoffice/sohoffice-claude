@@ -147,7 +147,7 @@ export function parseActivity(lines: string[], marker = DEFAULT_MARKER): Activit
 }
 
 const SUMMARY_HEADING = /^[#*\s]*(executive summary|執行摘要)[*\s:：]*$/im;
-const ACTIONS_HEADING = /^[#*\s]*(actions required from you|需要你處理的事項)[*\s:：]*$/im;
+const ACTIONS_HEADING = /^[#*\s]*(actions required from you|需要[你您](?:做的事|處理的事項))[*\s:：]*$/im;
 const HEADLINE_MAX = 120;
 
 // The first sentence of the summary, cut to HEADLINE_MAX characters.
@@ -163,7 +163,7 @@ export function parseSummary(reply: string): Summary | undefined {
   const section = reply.slice(heading.index);
   // The summary text runs from the end of the heading to the next "---" or actions heading.
   const body = reply.slice(heading.index + heading[0].length);
-  const end = body.search(/^\s*(---+\s*$|[#*\s]*(actions required from you|需要你處理的事項))/im);
+  const end = body.search(/^\s*(---+\s*$|[#*\s]*(actions required from you|需要[你您](?:做的事|處理的事項)))/im);
   const text = (end < 0 ? body : body.slice(0, end))
     .replace(/\*\*|__|`/g, '').trim()
     .split(/\n\s*\n/).map(p => p.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n');
