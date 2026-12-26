@@ -11,12 +11,30 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REQUEST = "Done.\n\n---\n\n### 需要您處理的事項\n\n1. **Merge** the PR\n"
+ASKED = {"status": "Waiting on you", "headline": "Merge the PR"}
 NO_REQUEST = "Done.\n\n1. one\n"
+
+
+def monitor(task, seconds=None):
+    """The transcript entries of a Monitor started by the claude above the hook, which stops counting `seconds` from
+    now, or never. They are dated ahead, as that claude starts only when the test runs the hook."""
+    ahead = 60
+    result = {"taskId": task, "persistent": True}
+    if seconds is not None:
+        result = {"taskId": task, "timeoutMs": (seconds - ahead) * 1000}
+    at = datetime.fromtimestamp(time.time() + ahead, timezone.utc).isoformat()
+    return [{"type": "assistant", "timestamp": at, "message": {"content": [
+                {"type": "tool_use", "id": f"use-{task}", "name": "Monitor", "input": {}}]}},
+            {"type": "user", "timestamp": at, "toolUseResult": result, "message": {"content": [
+                {"type": "tool_result", "tool_use_id": f"use-{task}"}]}}]
+
 
 # Keeps the hints in hints.json and logs each call; `annotate --self` edits them as the real one does.
 AGENT_DECK = """#!/usr/bin/env python3
@@ -28,11 +46,12 @@ if os.path.exists(home + "/broken"):
     sys.exit(1)
 assert args[:3] == ["session", "annotate", "--self"], args
 hints = json.load(open(home + "/hints.json"))
-if "--hint" in args:
-    key, value = args[args.index("--hint") + 1].split("=", 1)
-    hints[key] = value
-if "--unset" in args:
-    hints.pop(args[args.index("--unset") + 1], None)
+for flag, edit in zip(args[3:], args[4:]):
+    if flag == "--hint":
+        key, value = edit.split("=", 1)
+        hints[key] = value
+    if flag == "--unset":
+        hints.pop(edit, None)
 json.dump(hints, open(home + "/hints.json", "w"))
 print(json.dumps({"success": True, "hints": hints}))
 """
@@ -43,7 +62,7 @@ class HookTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name)
-        # The hook as installed, with owner_requests.py beside it.
+        # The hook as installed, with the modules it imports beside it.
         subprocess.run(["bash", str(HERE / "install.sh")], env={**os.environ, "HOME": tmp.name}, check=True,
                        capture_output=True)
         self.hook = self.home / ".claude" / "fleet-status" / "fleet-status"
@@ -85,8 +104,23 @@ class HookTest(unittest.TestCase):
         self.assertEqual((run.returncode, run.stdout), (0, ""))
         return run.stderr
 
-    def stop(self, reply, **kwargs):
-        self.assertEqual(self.run_hook({"hook_event_name": "Stop", "last_assistant_message": reply}, **kwargs), "")
+    def stop(self, reply, transcript=None, **kwargs):
+        event = {"hook_event_name": "Stop", "session_id": "s1", "transcript_path": transcript,
+                 "last_assistant_message": reply}
+        self.assertEqual(self.run_hook(event, **kwargs), "")
+
+    def again(self, transcript, run):
+        """The check a hook leaves for later, run now."""
+        out = subprocess.run([sys.executable, str(self.hook), "--again", "0", json.dumps({"transcript_path": transcript}),
+                              json.dumps(run)], capture_output=True, text=True, env=self.env)
+        self.assertEqual((out.returncode, out.stdout, out.stderr), (0, "", ""))
+
+    def record(self, run=None):
+        path = self.home / ".local/state/sohoffice-claude/fleet-status/abc-123"
+        if run:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"run": run, "headline": None}))
+        return json.loads(path.read_text())
 
     def transcript(self, *entries):
         path = self.home / "t.jsonl"
@@ -95,27 +129,102 @@ class HookTest(unittest.TestCase):
 
     def test_a_request_marks_the_session_until_the_next_turn(self):
         self.stop(REQUEST)
-        self.assertEqual(self.hints(), {"purpose": "stand up", "status": "Waiting on you"})
+        self.assertEqual(self.hints(), {"purpose": "stand up", **ASKED})
         self.stop(REQUEST)
-        self.assertEqual(self.hints()["status"], "Waiting on you")
+        self.assertEqual(self.hints(), {"purpose": "stand up", **ASKED})
         self.assertEqual(self.run_hook({"hook_event_name": "UserPromptSubmit", "prompt": "1a"}), "")
         self.assertEqual(self.hints(), {"purpose": "stand up"})
+
+    def test_the_headline_is_the_first_request_and_how_many_there_are(self):
+        heading = "### 需要你做的事\n\n"
+        for items, want in (
+                ("1. **核准 PR**：見 [#148](https://example.com/148)\n   a. `yes`\n", "核准 PR：見 #148"),
+                ("1. **Merge** it\n2. two\n3. three\n", "(1/3) Merge it"),
+                ("1. " + "x" * 300 + "\n", "x" * 199 + "…")):
+            with self.subTest(want):
+                self.stop(heading + items)
+                self.assertEqual(self.hints()["headline"], want)
+        self.stop(heading + "1. \n")
+        self.assertEqual(self.hints(), {"purpose": "stand up", "status": "Waiting on you"})
 
     def test_a_reply_without_requests_takes_the_mark_off(self):
         self.stop(NO_REQUEST)
         self.assertEqual(self.hints(), {"purpose": "stand up"})
-        self.set(status="Waiting on you")
+        self.stop(REQUEST)
         self.stop(NO_REQUEST)
-        self.assertEqual(self.hints(), {})
+        self.assertEqual(self.hints(), {"purpose": "stand up"})
 
     def test_a_status_set_by_someone_else_is_kept(self):
-        for status in ("in-progress", "needs-input", "waiting-on-you"):
+        for status in ("in-progress", "in-flight", "needs-input", "waiting-on-you"):
             with self.subTest(status):
                 self.set(status=status)
                 self.stop(REQUEST)
-                self.stop(NO_REQUEST)
+                self.assertEqual(self.hints(), {"status": status, "headline": "Merge the PR"})
+                self.stop(NO_REQUEST, self.transcript(*monitor("m1")))
                 self.run_hook({"hook_event_name": "UserPromptSubmit"})
+                self.run_hook({"hook_event_name": "SessionEnd"})
                 self.assertEqual(self.hints(), {"status": status})
+
+    def test_a_headline_set_by_someone_else_is_kept(self):
+        self.set(headline="theirs")
+        self.stop(REQUEST)
+        self.assertEqual(self.hints(), {"status": "Waiting on you", "headline": "theirs"})
+        self.run_hook({"hook_event_name": "UserPromptSubmit"})
+        self.assertEqual(self.hints(), {"headline": "theirs"})
+        self.set()
+        self.stop(REQUEST)
+        self.set(status="Waiting on you", headline="set over ours")
+        self.run_hook({"hook_event_name": "UserPromptSubmit"})
+        self.assertEqual(self.hints(), {"headline": "set over ours"})
+
+    def test_background_work_is_in_progress_unless_the_owner_is_asked(self):
+        going = self.transcript(*monitor("m1"))
+        self.stop(NO_REQUEST, going)
+        self.assertEqual(self.hints(), {"purpose": "stand up", "status": "In flight"})
+        self.stop(REQUEST, going)
+        self.assertEqual(self.hints(), {"purpose": "stand up", **ASKED})
+        self.stop(NO_REQUEST, going)
+        self.assertEqual(self.hints(), {"purpose": "stand up", "status": "In flight"})
+        self.run_hook({"hook_event_name": "UserPromptSubmit", "transcript_path": going})
+        self.assertEqual(self.hints(), {"purpose": "stand up"})
+        self.stop(NO_REQUEST, self.transcript(*monitor("m1", -1)))
+        self.assertEqual(self.hints(), {"purpose": "stand up"})
+
+    def test_the_end_of_the_session_ends_its_work_but_not_its_requests(self):
+        self.stop(NO_REQUEST, self.transcript(*monitor("m1")))
+        self.run_hook({"hook_event_name": "SessionEnd"})
+        self.assertEqual(self.hints(), {"purpose": "stand up"})
+        self.stop(REQUEST)
+        self.run_hook({"hook_event_name": "SessionEnd"})
+        self.assertEqual(self.hints(), {"purpose": "stand up", **ASKED})
+
+    def test_timed_work_is_checked_again_when_it_stops_counting(self):
+        self.stop(NO_REQUEST, self.transcript(*monitor("m1", 3)))
+        self.assertEqual(self.hints()["status"], "In flight")
+        deadline = time.time() + 20
+        while "status" in self.hints() and time.time() < deadline:
+            time.sleep(0.2)
+        self.assertEqual(self.hints(), {"purpose": "stand up"})
+
+    def test_a_later_check_only_takes_its_own_runs_mark_off(self):
+        run = ["s1", os.getpid(), 0]
+        ended, going = [*monitor("m1", -1)], [*monitor("m1", -1), *monitor("m2")]
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        for name, status, recorded, asked, entries, want in (
+                ("ended", "In flight", run, run, ended, None),
+                ("other work goes on", "In flight", run, run, going, "In flight"),
+                ("claude is gone", "In flight", ["s1", gone.pid, 0], ["s1", gone.pid, 0], going, None),
+                ("another conversation", "In flight", ["s2", *run[1:]], run, ended, "In flight"),
+                ("another claude", "In flight", ["s1", 1, 0], run, ended, "In flight"),
+                ("the Owner is asked", "Waiting on you", run, run, ended, "Waiting on you"),
+                ("someone else's", "in-progress", run, run, ended, "in-progress"),
+                ("a turn runs", None, run, run, going, None)):
+            with self.subTest(name):
+                self.record(recorded)
+                self.set(**({"status": status} if status else {}))
+                self.again(self.transcript(*entries), asked)
+                self.assertEqual(self.hints().get("status"), want)
 
     def test_session_start_reads_the_conversation_it_is_on(self):
         reply = {"type": "assistant", "message": {"content": [{"type": "text", "text": REQUEST}]}}
@@ -133,6 +242,12 @@ class HookTest(unittest.TestCase):
         del self.env["AGENTDECK_INSTANCE_ID"]
         self.stop(REQUEST)
         self.assertEqual(self.calls(), [])
+
+    def test_the_record_names_the_conversation_and_the_claude(self):
+        self.stop(REQUEST)
+        record = self.record()
+        self.assertEqual((record["run"][0], record["headline"]), ("s1", "Merge the PR"))
+        self.assertLess(abs(record["run"][2] - time.time()), 30)
 
     def test_errors_do_not_fail_the_turn(self):
         self.assertIn("fleet-status:", self.run_hook({}, raw="not json"))
@@ -153,7 +268,8 @@ class HookTest(unittest.TestCase):
         data = json.loads(settings.read_text())
         ours = shlex.join(["/usr/bin/python3", str(self.hook)])
         commands = {event: [h["command"] for g in groups for h in g["hooks"]] for event, groups in data["hooks"].items()}
-        self.assertEqual(commands, {"Stop": ["other", ours], "UserPromptSubmit": [ours], "SessionStart": [ours]})
+        self.assertEqual(commands, {"Stop": ["other", ours], "UserPromptSubmit": [ours], "SessionStart": [ours],
+                                    "SessionEnd": [ours]})
         self.assertEqual(data["model"], "opus")
         self.assertEqual(stat.S_IMODE(settings.stat().st_mode), 0o640)
 

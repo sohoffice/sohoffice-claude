@@ -70,7 +70,7 @@ install-idle-guard:
 install-background-status:
     @background-status/install.sh
 
-# Copy fleet-status to ~/.claude/fleet-status and register it as a Stop, UserPromptSubmit and SessionStart hook, so agent-deck web's Fleet shows a session that waits for the Owner under "Needs input"
+# Copy fleet-status to ~/.claude/fleet-status and register it as a Stop, UserPromptSubmit, SessionStart and SessionEnd hook, so agent-deck web's Fleet shows what a session waits for the Owner on under "Needs input", and one whose background work goes on under "In progress"
 install-fleet-status:
     @fleet-status/install.sh
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Install fleet-status: copy it and background-status's owner_requests.py to ~/.claude/fleet-status/ and register it in
-# ~/.claude/settings.json as a Stop, UserPromptSubmit and SessionStart hook, keeping everything else in that file.
+# Install fleet-status: copy it and background-status's owner_requests.py and background_work.py to
+# ~/.claude/fleet-status/ and register it in ~/.claude/settings.json as a Stop, UserPromptSubmit, SessionStart and
+# SessionEnd hook, keeping everything else in that file.
 # Safe to run again; run it after every change.
 set -euo pipefail
 
@@ -10,6 +11,7 @@ settings=$HOME/.claude/settings.json
 
 mkdir -p "$dest"
 install -m 644 "$here/../background-status/owner_requests.py" "$dest/owner_requests.py"
+install -m 644 "$here/../background-status/background_work.py" "$dest/background_work.py"
 install -m 755 "$here/fleet-status" "$dest/fleet-status"
 
 # Check that it runs before registering it: a subagent's input must print nothing and change nothing.
@@ -22,7 +24,7 @@ path, script = sys.argv[1], sys.argv[2]
 command = shlex.join(["/usr/bin/python3", script])
 settings = json.load(open(path)) if os.path.exists(path) else {}
 hooks = settings.setdefault("hooks", {})
-for event in ("Stop", "UserPromptSubmit", "SessionStart"):
+for event in ("Stop", "UserPromptSubmit", "SessionStart", "SessionEnd"):
     groups = hooks.setdefault(event, [])
     # Drop any earlier registration of fleet-status, then add this one.
     for group in groups:
@@ -42,5 +44,5 @@ except BaseException:
     os.unlink(tmp)
     raise
 PY
-echo "fleet-status is registered as a Stop, UserPromptSubmit and SessionStart hook in $settings;"
+echo "fleet-status is registered as a Stop, UserPromptSubmit, SessionStart and SessionEnd hook in $settings;"
 echo "running sessions pick it up at their next turn, with no restart"
