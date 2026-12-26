@@ -66,7 +66,8 @@ def damaged(sudo):
 def ask_vault(prompt, opens):
     """Ask for the vault password until opens(password) is not None; return both."""
     for _ in range(TRIES):
-        password = getpass.getpass(prompt)
+        # As ansible strips a password it reads from a file, here from ansible_vault(), but not one a script prints.
+        password = getpass.getpass(prompt).strip(" \t\n\r\v\f")
         found = opens(password) if password else None
         if found is not None:
             return password, found

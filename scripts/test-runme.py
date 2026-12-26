@@ -206,12 +206,12 @@ ansible box.example -i box.example, -c local -e @"$RUN_ALL_SUDO_VARS" -m debug -
             return terminal([SKILL / "passwords.py", "set", name],
                             [("Vault password", VAULT), (f"sudo password on {name}", password), ("Again", password)], env)
 
-        def reaches(name, password):
+        def reaches(name, password, typed=VAULT):
             (tmp / "sudo.password").write_text(password)
             write(f"""{on} me@{name} 'echo "as root: $((1 + 1))"'
 ansible {name} -i {name}, -c local -e @"$RUN_ALL_SUDO_VARS" -m debug -a 'msg=length-{{{{ ansible_become_password | length }}}}-'""", password=True)
             review()
-            code, shown = run(("Vault password", VAULT))
+            code, shown = run(("Vault password", typed))
             return code == 0 and "as root: 2" in shown and f"length-{len(password)}-" in shown, shown
 
         store("same", VAULT)
@@ -219,6 +219,9 @@ ansible {name} -i {name}, -c local -e @"$RUN_ALL_SUDO_VARS" -m debug -a 'msg=len
         store("last", "another")
         check("a sudo password equal to the vault password is kept", *reaches("same", VAULT))
         check("a sudo password containing the vault password is kept", *reaches("within", f"a{VAULT}b"))
+        store("outer", " outer ")
+        check("spaces around the vault password are dropped, those around a sudo password are kept",
+              *reaches("outer", " outer ", typed=f" {VAULT}\t "))
         store("damaged", "x$REDACTED$")
         write("echo reached", password=True)
         review()
