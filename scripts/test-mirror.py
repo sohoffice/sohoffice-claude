@@ -187,6 +187,14 @@ class StandUpMirrorTest(unittest.TestCase):
         self.assertEqual((ok, calls), (False, []))
         self.assertIn("not mirrored; session x1", out)
 
+    def test_one_run_from_a_path_with_a_space_is_known(self):
+        session = {**self.session(), "command": self.command().replace(str(HERE), "'/tmp/my checkout/scripts")
+                   .replace("remote_sessions.py", "remote_sessions.py'")}
+        self.assertIn("remote_sessions.py' mirror", session["command"])
+        ok, calls, _ = self.mirror(session)
+        self.assertTrue(ok)
+        self.assertEqual(calls[-1], ["session", "start", "m1"])
+
     def test_dry_run_only_prints(self):
         ok, calls, out = self.mirror(dry_run=True)
         self.assertEqual((ok, calls), (True, []))
@@ -201,14 +209,18 @@ class MainTest(unittest.TestCase):
             folder = Path(tmp).resolve() / "demo"
             (folder / ".claude").mkdir(parents=True)
             (folder / ".claude" / "sessions.json").write_text(json.dumps({"project": "demo", "sessions": [
-                {"role": "developer", "machine": "host1"}, {"role": "designer", "machine": "host2"}]}))
+                {"role": "developer", "machine": "host1"}, {"role": "designer", "machine": "host2"}, {"role": "tester"}]}))
             stood_up, mirrored, out = [], [], io.StringIO()
 
             def stand_up(machine, mspecs, project, folder, dry_run, width, running_here, skip):
+                self.running_here = running_here
                 stood_up.append((machine, [s["role"] for s in mspecs], skip))
                 return machine == "host1", project, f"agent@{machine}", {s["role"]: "abc-1" for s in mspecs
                                                                           if s["role"] not in skip}
-            with mock.patch.object(deck_up, "deck", return_value="[]"), \
+            def deck(*cmd):
+                return "[]" if cmd[0] == "list" else json.dumps({"id": "t1"})
+            with mock.patch.object(deck_up, "deck", deck), \
+                    mock.patch.dict(deck_up.os.environ, {"XDG_STATE_HOME": tmp, "HOME": tmp}), \
                     mock.patch.object(deck_up, "this_machine", return_value=label), \
                     mock.patch.object(deck_up, "stand_up", stand_up), \
                     mock.patch.object(deck_up, "mirror", lambda tag, title, *_: mirrored.append(title) or True), \
@@ -228,6 +240,12 @@ class MainTest(unittest.TestCase):
         stood_up, mirrored, _, _ = self.run_main(None, "--skip", "developer")
         self.assertEqual(stood_up[0], ("host1", ["developer"], ["developer"]))
         self.assertEqual(mirrored, ["designer @host2"])
+
+    def test_a_role_this_run_starts_here_counts_as_running_here(self):
+        """The other machine's sessions.json may still place it there."""
+        self.run_main(None)
+        self.assertIsNotNone(self.running_here("tester"))
+        self.assertIsNone(self.running_here("developer"))
 
     def test_a_machine_with_a_label_never_connects(self):
         stood_up, mirrored, code, out = self.run_main("host1", "--skip", "developer")

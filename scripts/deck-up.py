@@ -81,11 +81,20 @@ def deck(*args):
     return subprocess.run(["agent-deck", *args], check=True, capture_output=True, text=True).stdout
 
 
+def is_mirror(session):
+    """Whether the session runs `remote_sessions.py mirror`, from whichever checkout."""
+    try:
+        words = shlex.split(session.get("command") or "")
+    except ValueError:
+        return False
+    return any(Path(a).name == "remote_sessions.py" and b == "mirror" for a, b in zip(words, words[1:]))
+
+
 def mirror(tag, title, dest, remote_id, folder, group, existing, dry_run):
     """Stand up the agent-deck session that mirrors the session remote_id on dest. One that already does is left
     alone. Returns False when another session has the title."""
     current = existing.get(title)
-    if current and "remote_sessions.py mirror " not in (current.get("command") or ""):
+    if current and not is_mirror(current):
         print(f"{tag} not mirrored; session {current['id']} has the title {title} but is no mirror", file=sys.stderr)
         return False
     running = bool(current) and alive(current)
@@ -293,8 +302,12 @@ def main():
             existing[role] = current
         print(f"{tag} {label} ({current.get('id', '?')})")
 
+    own = {s["role"] for s in specs}
+
     def running_here(role):
-        """The local agent-deck session the role's claude runs in, or None."""
+        """Where the role's claude runs on this machine, or None."""
+        if role in own:  # Started above, so not in the list read before that.
+            return "agent-deck, as this machine's sessions.json says"
         ids = [s["id"] for s in here if s.get("title") == role and s.get("tool") == "claude" and alive(s)]
         return f"agent-deck session ({ids[0]})" if ids else None
 
