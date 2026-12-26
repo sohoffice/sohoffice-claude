@@ -86,7 +86,7 @@ just deploy-skills
   - Antigravity（`agy`）的 `~/.gemini/config/AGENTS.md`，名稱是 `agy:AGENTS.md`。
   
   任何一份部署後被直接修改或刪除，下一次部署會停下來並顯示差異；從沒部署過、內容又跟 repo 不同的也一樣，要搬回 `global/AGENTS.md` 或以 `force` 覆蓋。
-- 三個工具讀到的全域規則是同一份，包括當審查者時：Claude 的 `--setting-sources user` 本來就讀 `~/.claude/CLAUDE.md`；Codex 的 `--ignore-user-config` 依 `codex exec --help` 只跳過 `config.toml`，所以應該也讀 `~/.codex/AGENTS.md`，但這點尚未實測。審查者因此會照規則在輸出裡加 `▸` 階段行和執行摘要；審查的結論以 GitHub 上的 review 或核准留言為準，不看輸出，所以不另外排除。
+- 三個工具讀到的全域規則是同一份，包括當審查者時：Claude 的 `--setting-sources user` 本來就讀 `~/.claude/CLAUDE.md`；Codex 的 `--ignore-user-config` 只跳過 `config.toml`，仍然會讀 `~/.codex/AGENTS.md`（2026-12-26 以 codex-cli 0.174.0 實測，#109）。審查者因此會照規則在輸出裡加 `▸` 階段行和執行摘要；審查的結論以 GitHub 上的 review 或核准留言為準，不看輸出，所以不另外排除。
 - 只檢查、不部署：`just check-skills`。
 - 測試：`scripts/test-skills.sh` 以暫時的 repo 和部署目標驗證全域規則三份的部署、手動修改與刪除的偵測，不碰 `~/.claude`、`~/.codex`、`~/.gemini`。
 - 執行中的 session 只在啟動時載入 skills 和全域規則，部署後要請它們重讀改過的檔案。
