@@ -16,7 +16,10 @@ missing one takes the role's newest. The role prompt
 agent-deck appends at every start, restart and resume, so editing sessions.json and re-running updates it.
 Every session runs in auto mode (claude --permission-mode auto), whatever agent-deck's own default is.
 A session with a "machine" field runs only on the machine of that label ($SOHOFFICE_MACHINE, else
-~/.config/sohoffice-claude/machine); one without runs only on a machine with no label. The others are listed as skipped.
+~/.config/sohoffice-claude/machine); one without runs only on a machine with no label. A machine with a label lists
+the others as skipped. A machine with none, the Mac, starts them on their machine over SSH, with run-deck-up there, and
+gives each a mirror here: an agent-deck session titled "<role> @<machine>" that attaches to it with remote_sessions.py,
+so agent-deck web here shows it too.
 """
 import argparse
 import hashlib
@@ -28,6 +31,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from remote_sessions import stand_up
 from sessions_manifest import (STAND_UP, by_machine, latest_conversation, read_manifest, recorded_conversation,
                                role_prompt, this_machine)
 
@@ -77,6 +81,44 @@ def deck(*args):
     return subprocess.run(["agent-deck", *args], check=True, capture_output=True, text=True).stdout
 
 
+def mirror(tag, title, dest, remote_id, folder, group, existing, dry_run):
+    """Stand up the agent-deck session that mirrors the session remote_id on dest. One that already does is left
+    alone. Returns False when another session has the title."""
+    current = existing.get(title)
+    if current and "remote_sessions.py mirror " not in (current.get("command") or ""):
+        print(f"{tag} not mirrored; session {current['id']} has the title {title} but is no mirror", file=sys.stderr)
+        return False
+    running = bool(current) and alive(current)
+
+    def command(sid):
+        """What the mirror with this ID runs."""
+        return "exec " + shlex.join(["python3", str(Path(__file__).resolve().with_name("remote_sessions.py")),
+                                     "mirror", dest, remote_id, sid])
+
+    if running and current["command"] == command(current["id"]) and current.get("tool") == "shell":
+        print(f"{tag} already mirrored ({current['id']})")
+        return True
+
+    def run(*cmd):
+        if dry_run:
+            print(quoted(cmd))
+            return None
+        return deck(*cmd)
+
+    if not current:
+        added = run("add", str(folder), "-t", title, "-g", group, "--no-parent", "--json")
+        current = json.loads(added) if added else {"id": f"<{title}>"}
+    sid = current["id"]
+    run("session", "set", sid, "command", command(sid))
+    # agent-deck takes a command whose path contains "claude", as this repository's does, for a claude session, whose
+    # flags and resume do not fit it. Only `session set` corrects that, so the session is not made with `launch`.
+    run("session", "set", sid, "tool", "shell")
+    run("session", *(["restart", "--force"] if running else ["start"]), sid)
+    if not dry_run:
+        print(f"{tag} mirrored ({sid})")
+    return True
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("project_dir", nargs="?", default=".")
@@ -91,10 +133,12 @@ def main():
     if not (folder / ".claude" / "sessions.json").is_file():
         sys.exit(f"no .claude/sessions.json in {folder}")
     project, specs = read_manifest(folder)
-    # Sessions the manifest places on another machine are listed, never started here.
-    specs, elsewhere = by_machine(specs, this_machine())
-    for role, machine in elsewhere.items():
-        print(f"{role}: runs on {machine}; skipped on this machine")
+    # Sessions the manifest places on another machine never run here: they are listed, or mirrored below.
+    labelled, declared = this_machine(), specs
+    specs, elsewhere = by_machine(declared, labelled)
+    if labelled:
+        for role, machine in elsewhere.items():
+            print(f"{role}: runs on {machine}; skipped on this machine")
     for role in opts.skip:
         print(f"{role}: skipped (--skip)")
     specs = [s for s in specs if s["role"] not in opts.skip]
@@ -248,6 +292,21 @@ def main():
             current = current.get("session", current)
             existing[role] = current
         print(f"{tag} {label} ({current.get('id', '?')})")
+
+    def running_here(role):
+        """The local agent-deck session the role's claude runs in, or None."""
+        ids = [s["id"] for s in here if s.get("title") == role and s.get("tool") == "claude" and alive(s)]
+        return f"agent-deck session ({ids[0]})" if ids else None
+
+    # A machine with a label never connects to another: only the Mac holds a key for the others.
+    for machine in [] if labelled else dict.fromkeys(elsewhere.values()):
+        mspecs = [s for s in declared if s.get("machine") == machine]
+        width = max(len(s["role"]) for s in mspecs) + 1
+        ok, _, dest, sessions = stand_up(machine, mspecs, project, folder, opts.dry_run, width, running_here, opts.skip)
+        for role, sid in sessions.items():
+            ok = mirror(f"{role}:".ljust(width), f"{role} @{machine}", dest, sid, folder, group, existing,
+                        opts.dry_run) and ok
+        failed = failed or not ok
     sys.exit(1 if failed else 0)
 
 if __name__ == "__main__":

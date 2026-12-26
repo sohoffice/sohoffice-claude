@@ -6,6 +6,7 @@
 - [部署全域 skills](#部署全域-skills)
 - [查看安裝的版本](#查看安裝的版本)
 - [在 agent-deck 啟動專案 session](#在-agent-deck-啟動專案-session)
+  - [別台機器角色的分身](#別台機器角色的分身)
 - [在 cmux 啟動專案 session](#在-cmux-啟動專案-session)
   - [別台機器上的角色](#別台機器上的角色)
 - [在 macOS 和 Linux 上使用](#在-macos-和-linux-上使用)
@@ -32,7 +33,7 @@
 | [全域 skills](skills/) | Claude Code skills | 所有專案共用的 skills（checkout、commit-pr、harness、orchestrator-continue、pr-review、requirement-design、runme、slidev、task-execution、task-planning、testing-document），以 `just deploy-skills` 部署到 `~/.claude/skills/` |
 | [全域規則](global/AGENTS.md) | Claude Code、Codex、Antigravity 指示 | 所有專案共用的使用者層級指示（核心原則、溝通規則、文件規則、md-preview），以 `just deploy-skills` 部署到 `~/.claude/CLAUDE.md`、`~/.codex/AGENTS.md`、`~/.gemini/config/AGENTS.md` |
 | [Claude Sessions](vscode/claude-sessions/README.md) | VS Code 擴充套件 | 在側邊欄列出目前專案所有 Claude Code session 與狀態（busy、需要回應、idle、未執行），點一下就切到該 session 的終端機 |
-| [run-deck-up](scripts/run-deck-up) | 腳本 | 讀專案的 `.claude/sessions.json`，把宣告的 session 一次在 agent-deck 啟動起來；在專案資料夾執行 `run-deck-up` |
+| [run-deck-up](scripts/run-deck-up) | 腳本 | 讀專案的 `.claude/sessions.json`，把宣告的 session 一次在 agent-deck 啟動起來，別台機器的角色在那台機器啟動後，在本機建立分身接上；在專案資料夾執行 `run-deck-up` |
 | [run-cmux-up](scripts/run-cmux-up) | 腳本 | 讀專案的 `.claude/sessions.json`，把宣告的 session 開成 cmux 一個 workspace 裡的分頁，別台機器的角色在那台機器啟動後以 SSH 接上；在專案資料夾執行 `run-cmux-up` |
 | [Markdown Preview Fluent](vscode/markdown-preview-fluent/README.md) | VS Code 擴充套件 | 調整內建 Markdown 預覽的樣式：白底、易讀的字體、左側 H1 到 H3 導覽，以及在預覽編輯器中用 Cmd+Left/Right 上一頁、下一頁 |
 | [outbox-pull](scripts/outbox-pull) | 腳本 | 在 Mac 上把 agent-host 的 session 留給 Owner 的檔案（例如 playtest build）從 `~/outbox/<name>/` 拉到 `~/Desktop/<name>-playtest`；以 `just install-outbox-pull` 安裝 |
@@ -45,6 +46,7 @@
 | [idle-guard](idle-guard/README.md) | Claude Code hook | UserPromptSubmit hook：對話閒置超過 1 小時、提示快取過期後，先擋下 Owner 送出的第一句話，說明重寫快取要多少詞元和費用，建議改用 `/clear`；10 分鐘內再送一次就放行，Claude Code 自己送的提示一律放行。以 `just install-idle-guard` 安裝 |
 | [background-status](background-status/README.md) | Claude Code hook | Stop、StopFailure、Interrupt、SessionStart、SessionEnd、UserPromptSubmit hook：本機 cmux 分頁裡的 session 回合結束、背景的 subagent、shell 或 Monitor 還在跑時，把狀態接在分頁標題後面，並加上回覆裡等 Owner 處理的請求數，給 cmux 側邊欄顯示；只裝在 Mac，以 `just install-background-status` 安裝 |
 | [fleet-status](fleet-status/README.md) | Claude Code hook | Stop、UserPromptSubmit、SessionStart hook：agent-deck 的 session 回合結束、回覆裡留著等 Owner 處理的請求時，設定它的 `status` 註記，讓 `agent-deck web` 的 Fleet 把它放進「Needs input」欄；Owner 回覆後清掉。以 `just install-fleet-status` 安裝 |
+| [agent-deck-web](agent-deck-web/README.md) | 服務 | 常駐的 `agent-deck web`，只在 tailnet 內開放：Owner 從 Mac 或 iPad 在一個網頁看所有 agent-deck session，別台機器上的角色以分身顯示。以 `just install-agent-deck-web` 安裝 |
 | [cmux 側邊欄](cmux-sidebar/README.md) | cmux 自訂側邊欄 | 依群組列出 cmux 工作區，每個工作區底下列出它的 agent session 和狀態（Running、Idle 等），本機和別台機器上回合結束、背景工作還在跑的 session 顯示 Waiting for subagent、Waiting for shell 或 Monitoring；點 session 就切到它的分頁。以 `just install-cmux-sidebar` 安裝 |
 | [orchestrator-continue](orchestrator-continue/README.md) | 腳本 | 協調者做完一件事後，等這一輪結束、給人一段緩衝時間插手，再自己清空對話並送出下一件事；cmux 和 agent-deck 都能用，以 `just install-orchestrator-continue` 安裝 |
 | [skills-sync](skills-sync/README.md) | 腳本 | 每 10 分鐘把主 clone 更新到最新的 `main`，有新的 commit 就部署全域 skills 和全域規則，讓 harness 不在的那台機器也跟得上；由 launchd（macOS）或 systemd timer（Linux）執行，以 `just install-skills-sync` 安裝 |
@@ -66,6 +68,7 @@ compact-language/   讓壓縮的摘要和之後的回覆維持設定語言的 ho
 idle-guard/         閒置 1 小時後擋下第一句話、建議 /clear 的 hook，以 just install-idle-guard 安裝
 background-status/  把本機 session 的背景工作和等 Owner 處理的請求數接在 cmux 分頁標題後面的 hook，以 just install-background-status 安裝
 fleet-status/       讓 agent-deck web 的 Fleet 標出等 Owner 決定的 session 的 hook，以 just install-fleet-status 安裝
+agent-deck-web/     常駐的 agent-deck web 網頁，以 just install-agent-deck-web 安裝
 orchestrator-continue/ 協調者自己清空對話並接下一件事的腳本，以 just install-orchestrator-continue 安裝
 skills-sync/        定時把主 clone 更新到最新 main 並部署全域 skills 和全域規則的腳本，以 just install-skills-sync 安裝
 cmux-sidebar/       cmux 的自訂側邊欄 agents-tree，以 just install-cmux-sidebar 安裝
@@ -139,9 +142,21 @@ run-deck-up -g DK    # 指定 agent-deck group（巢狀 group 可只給最後一
 - 角色提示（跟擴充套件附加的 system prompt 相同）寫到 `~/.local/state/deck-standup/<專案路徑>/<role>-<hash>.md`（每個專案資料夾、每個角色各一個，不會互相覆蓋），以 `--instructions-file` 交給 agent-deck，每次 start、restart、resume 都會重新附加；改了 `sessions.json` 之後再跑一次就會更新。
 - 測試：`python3 scripts/test-deck-up.py` 以假的 agent-deck 驗證接回哪段對話（記錄的、agent-deck 記的、最近寫入的），以及在跑的 session 不受影響。
 - 每個 session 一律用自動模式（`claude --permission-mode auto`），不看 agent-deck 設定檔的預設：新建的加上 `--auto-mode --skip-permissions=false`（agent-deck 的 `dangerous_mode` 會蓋過自動模式）；既有但 `auto_mode` 不是 true 的，因為 agent-deck 建立後就不能改 `auto_mode`，改在 extra-args 補上 `--permission-mode auto`（取代原有的 `--permission-mode`），同樣到下次 start 或 restart 才生效。既有 session 若帶 `--dangerously-skip-permissions`（包括沒存權限選項、沿用 agent-deck `dangerous_mode` 預設為 true 的），agent-deck 無法關掉，腳本不啟動它、列出來並以 exit 1 結束：刪掉該 session 再跑一次，就會以自動模式重建並續用原本的對話。
-- `sessions.json` 裡標了別台機器（`machine`）的 session 不啟動，列成「`<role>`: runs on `<機器>`; skipped on this machine」，`-n` 也一樣；見〈[session 分在兩台機器](#session-分在兩台機器)〉。
+- `sessions.json` 裡標了別台機器（`machine`）的 session：在沒有標籤的機器（Mac）上，到那台機器啟動，再在本機建立分身，見下一節；在有標籤的機器上不啟動，列成「`<role>`: runs on `<機器>`; skipped on this machine」，`-n` 也一樣。見〈[session 分在兩台機器](#session-分在兩台機器)〉。
 - `model`、`effort` 對應同名參數；`remoteControl` 以 `--extra-arg --remote-control "<project> <role>"` 傳給 claude；`parent` 對應 `--parent`，所以父 session 要排在前面。
 - 同一個專案不要同時讓 VS Code 擴充套件自動啟動，否則每個角色會有兩個 session。
+
+### 別台機器角色的分身
+
+在 Mac 上執行 `run-deck-up`，標了別台機器的角色也一起處理，讓 [agent-deck-web](agent-deck-web/README.md) 在一個網頁顯示兩台機器的 session（#151）。
+
+- **啟動：** 連線前的檢查、在那台機器啟動 session、查出它的 ID，都和 `run-cmux-up` 相同，見〈[別台機器上的角色](#別台機器上的角色)〉的第 1 到 5 步。本機 agent-deck 已經有同名的 claude 在跑時，那個角色不在遠端啟動。
+- **分身：** 每個角色一個本機的 agent-deck session，標題 `<role> @<machine>`，工具是 `shell`，執行 `scripts/remote_sessions.py mirror`，以 `ssh -t` 接上那台機器的 `agent-deck session attach <id>`。已經接對的不動，停掉的再啟動，接到舊 session 的改接後重啟；重複執行不會多開。同名但不是分身的 session 不動，列出來並以 exit 1 結束。
+- **註記：** 每 10 秒把遠端 session 的 `status`、`headline` 註記帶到分身（讀不到時每 60 秒），所以它等 Owner 時，分身也在「Needs input」欄，Owner 回覆後一起清掉。別人在分身上設的值不動；分身寫過的值記在 `~/.local/state/sohoffice-claude/mirrors/<分身的 ID>`。斷線時保留最後的值。
+- **斷線：** 自己重連，等 5 秒起、每次加倍、最多 60 秒，不用按 Enter，因為分身平常沒有人看著。網路中斷約 45 秒後 ssh 才發現。斷線期間打的字會丟掉，不會送進 session。遠端的 attach 因為別的原因結束時（例如在網頁的終端機裡按了 `Ctrl+Q`），也一樣自己接回去。
+- **不停止遠端的 session：** 停掉或刪掉分身，遠端照跑。
+- **畫面大小：** 沒有人看的分身也算一個接著的終端機，重連時可能暫時改變遠端畫面的大小，之後以最近有動作的一方為準。
+- 測試：`python3 -B scripts/test-mirror.py`，不連線也不啟動任何東西。
 
 ## 在 cmux 啟動專案 session
 
@@ -214,16 +229,16 @@ run-cmux-up --restart   # 參數不對的本機分頁也關掉重開，接回原
 
 ### 常駐服務
 
-`just install-md-preview`、`just install-md-preview-tunnel`（只在 macOS）、`just install-slides`、`just install-session-watchdog`、`just install-skills-sync` 都用 `scripts/service.sh` 安裝服務：每個服務只描述一次（label、執行檔與參數、常駐或間隔、log），再依系統產生設定。
+`just install-md-preview`、`just install-md-preview-tunnel`（只在 macOS）、`just install-slides`、`just install-agent-deck-web`、`just install-session-watchdog`、`just install-skills-sync` 都用 `scripts/service.sh` 安裝服務：每個服務只描述一次（label、執行檔與參數、常駐或間隔、log），再依系統產生設定。
 
 | | macOS | Linux |
 |---|---|---|
 | 設定檔 | `~/Library/LaunchAgents/<label>.plist`，以 `plutil -lint` 檢查 | `~/.config/systemd/user/<label>.service`；週期性的工作另有 `<label>.timer` |
 | 載入 | `launchctl bootout` 再 `bootstrap` | `systemctl --user daemon-reload`、`enable`、`restart` |
-| 常駐（md-preview、slides；md-preview-tunnel 只在 macOS） | `KeepAlive` | `Restart=always` |
+| 常駐（md-preview、slides、agent-deck-web；md-preview-tunnel 只在 macOS） | `KeepAlive` | `Restart=always` |
 | 每 10 分鐘（session-watchdog） | `StartInterval` 600 | timer 的 `OnUnitActiveSec=600s`，載入時先跑一次 |
 
-- label 兩邊相同：`local.md-preview`、`local.slides`、`local.session-watchdog`。只在 macOS 的 tunnel 是 `local.md-preview-tunnel.<host>`。查看 Linux 上的狀態：`systemctl --user status local.md-preview`、`systemctl --user list-timers local.session-watchdog.timer`。
+- label 兩邊相同：`local.md-preview`、`local.slides`、`local.agent-deck-web`、`local.session-watchdog`。只在 macOS 的 tunnel 是 `local.md-preview-tunnel.<host>`。查看 Linux 上的狀態：`systemctl --user status local.md-preview`、`systemctl --user list-timers local.session-watchdog.timer`。
 - Linux 上服務要在登出後繼續跑，該帳號要開 linger（`loginctl enable-linger`）。這是主機設定的工作（agent-host 由 sohoffice/sohoffice-lab#101 設好），安裝腳本只檢查，沒開就警告，不會自己用 sudo。
 - 停用：macOS `launchctl bootout gui/$(id -u)/<label>`；Linux `systemctl --user disable --now <label>.service`（或 `.timer`）。再刪掉上表的設定檔：macOS 上只要 plist 還在，下次登入又會啟動。
 
@@ -235,7 +250,8 @@ Owner 的手機和平板經 Tailscale 開這些服務。每台機器用 Tailscal
 |---|---|---|---|
 | [slides](slides/README.md) | 8450 | `127.0.0.1:3041` | Mac |
 | [md-preview](md-preview/README.md) | 8451 | `127.0.0.1:8721` | Mac、agent-host |
-| 保留給之後的服務 | 8452–8459 | | |
+| [agent-deck-web](agent-deck-web/README.md) | 8452 | `127.0.0.1:8420` | Mac |
+| 保留給之後的服務 | 8453–8459 | | |
 
 **設定一台機器：**
 
@@ -245,7 +261,7 @@ Owner 的手機和平板經 Tailscale 開這些服務。每台機器用 Tailscal
    ```sh
    mkdir -p ~/.config/sohoffice-claude
    echo '<機器>.<tailnet>.ts.net' > ~/.config/sohoffice-claude/tailnet-host
-   just install-md-preview    # 有簡報的機器再執行 just install-slides
+   just install-md-preview    # 有簡報的機器再執行 just install-slides，有 agent-deck-web 的再執行 just install-agent-deck-web
    ```
 
 3. 開啟入口。設定會保留，重新開機後自動恢復。Linux 上由有 sudo 權限的 Owner 執行，前面加 `sudo`：
@@ -253,14 +269,15 @@ Owner 的手機和平板經 Tailscale 開這些服務。每台機器用 Tailscal
    ```sh
    tailscale serve --bg --https=8451 http://127.0.0.1:8721
    tailscale serve --bg --https=8450 http://127.0.0.1:3041    # 只在有簡報的機器
+   tailscale serve --bg --https=8452 http://127.0.0.1:8420    # 只在有 agent-deck-web 的機器
    ```
 
 設定檔存在時，`md-preview url` 和 `slides url` 印出手機也能開的網址。環境變數 `MD_PREVIEW_URL` 優先於設定檔，所以改用這個入口的機器要把舊的 `MD_PREVIEW_URL` 刪掉。
 
-- **新增服務：** 服務只聽 `127.0.0.1` 並檢查 Host，從 8452 起取下一個 port，加進上面的表，再執行 `tailscale serve --bg --https=<port> http://127.0.0.1:<本機 port>`。一個服務用一個 port，不用子路徑。
+- **新增服務：** 服務只聽 `127.0.0.1` 並檢查 Host，從 8453 起取下一個 port，加進上面的表，再執行 `tailscale serve --bg --https=<port> http://127.0.0.1:<本機 port>`。一個服務用一個 port，不用子路徑。
 - **查看和關閉：** `tailscale serve status` 列出目前開放了什麼；`tailscale serve --https=<port> off` 關掉一個。
 - **不要對外公開：** 這些 port 一律不用 `tailscale funnel`，也不用 443。Funnel 會把服務公開到網際網路，而 md-preview 看得到 `~/workspaces` 裡的檔案。
-- **誰看得到：** 服務沒有登入，存取規則允許的裝置都能看，所以規則只列 Owner 自己的裝置。
+- **誰看得到：** slides 和 md-preview 沒有登入，存取規則允許的裝置都能看；agent-deck-web 另外要 token。所以規則只列 Owner 自己的裝置。
 - **機器名稱會公開：** HTTPS 憑證會記在公開的 Certificate Transparency 紀錄裡，任何人都查得到機器的完整 Tailscale 名稱，但連不進來。
 - 實際的 Tailscale 名稱和 IP 不寫進這個公開的 repo。
 
@@ -279,7 +296,7 @@ iTerm2、cmux、`osascript`、`open`、Brilliant、Claude in Chrome、computer u
 
 使用者層級的 `~/.claude/settings.json`、status line 腳本不在這個 repo 裡。在新的帳號（例如 agent-host 的 `agent`）上要自己設定：
 
-- `just deploy-skills` 部署全域 skills 和全域規則；`just install-role-context` 註冊角色提示的 SessionStart hook；`just install-compact-language` 註冊讓壓縮摘要維持設定語言的 hook；`just install-idle-guard` 註冊閒置 1 小時後提醒改用 `/clear` 的 hook；`just install-background-status`（只在 Mac）註冊把背景工作和請求數接在 cmux 分頁標題後面的 hook；用 `agent-deck web` 的機器執行 `just install-fleet-status`，註冊在 Fleet 標出等 Owner 決定的 session 的 hook；`just install-run-deck-up` 連結 `run-deck-up`；`just install-md-preview`、`just install-session-watchdog` 安裝服務，有簡報的機器再執行 `just install-slides`，要從手機開的話照〈[從手機開啟服務](#從手機開啟服務)〉設定；Mac 上 `just install-md-preview-tunnel` 裝看 agent-host md-preview 的 tunnel；harness 不在這台機器上時，`just install-skills-sync` 讓全域 skills 和全域規則自動部署。
+- `just deploy-skills` 部署全域 skills 和全域規則；`just install-role-context` 註冊角色提示的 SessionStart hook；`just install-compact-language` 註冊讓壓縮摘要維持設定語言的 hook；`just install-idle-guard` 註冊閒置 1 小時後提醒改用 `/clear` 的 hook；`just install-background-status`（只在 Mac）註冊把背景工作和請求數接在 cmux 分頁標題後面的 hook；用 `agent-deck web` 的機器執行 `just install-fleet-status`，註冊在 Fleet 標出等 Owner 決定的 session 的 hook；`just install-run-deck-up` 連結 `run-deck-up`；`just install-md-preview`、`just install-session-watchdog` 安裝服務，有簡報的機器再執行 `just install-slides`，要在網頁看 agent-deck session 的機器執行 `just install-agent-deck-web`，要從手機開的話照〈[從手機開啟服務](#從手機開啟服務)〉設定；Mac 上 `just install-md-preview-tunnel` 裝看 agent-host md-preview 的 tunnel；harness 不在這台機器上時，`just install-skills-sync` 讓全域 skills 和全域規則自動部署。
 - `agent-deck` 的 hook 指向該帳號自己的 `agent-deck` 路徑（例如 `~/.local/bin/agent-deck`）。
 - iTerm2 的 hook 只在 macOS 設定，Linux 上不要加。
 - 機器標籤（見下一節）、Slack 秘密、reviewer App 設定目錄，由 Owner 放置。
@@ -299,7 +316,7 @@ iTerm2、cmux、`osascript`、`open`、Brilliant、Claude in Chrome、computer u
 
 ### 從 Mac 連到 agent 帳號
 
-`run-cmux-up` 和 `outbox-pull` 以 `agent@modern-caffeine` 連線。Owner 在 Mac 上設定一次：
+`run-cmux-up`、`run-deck-up` 和 `outbox-pull` 以 `agent@modern-caffeine` 連線。Owner 在 Mac 上設定一次：
 
 - **agent 專用的金鑰**，不用 `sohoffice-claude_ed25519`（那把只給 `claude` 帳號；`run-cmux-up` 會拒絕）。例如：
 
@@ -341,8 +358,8 @@ iTerm2、cmux、`osascript`、`open`、Brilliant、Claude in Chrome、computer u
 - `.claude/sessions.json` 的 session 可以加選填欄位 `"machine": "<機器標籤>"`。標籤寫具體的主機名稱，例如 `modern-caffeine`，不寫 `agent-host` 這種群組：Mac 上的 `run-cmux-up` 也以它當 ssh 的主機（Owner 2026-12-04 決定，#42）。
 - 每台機器有自己的標籤：環境變數 `SOHOFFICE_MACHINE`，沒有的話讀 `${XDG_CONFIG_HOME:-~/.config}/sohoffice-claude/machine` 的第一行。modern-caffeine 的 `agent` 帳號寫 `modern-caffeine`；Mac 不用設。
 - 有 `machine` 的 session 只在標籤相同的機器上啟動；沒有 `machine` 的 session 只在沒有標籤的機器上啟動。所以沒用到這個欄位的專案，在 Mac 上行為完全不變。
-- `run-deck-up` 會列出被略過的 session（`orchestrator: runs on modern-caffeine; skipped on this machine`），`-n` 也一樣。Claude Sessions VS Code 擴充套件也不顯示、不啟動別台機器的 session。
-- Mac 上的 `run-cmux-up` 則在那台機器上啟動它們，並開分頁接上；見〈[別台機器上的角色](#別台機器上的角色)〉。在有標籤的機器上，沒有 `machine` 的 session 仍只列出、略過。
+- 在有標籤的機器上，`run-deck-up` 會列出被略過的 session（`designer: runs on <機器>; skipped on this machine`），`-n` 也一樣，不會連到別台機器。Claude Sessions VS Code 擴充套件也不顯示、不啟動別台機器的 session。
+- Mac 上的 `run-cmux-up` 則在那台機器上啟動它們，並開分頁接上，見〈[別台機器上的角色](#別台機器上的角色)〉；`run-deck-up` 建立分身，見〈[別台機器角色的分身](#別台機器角色的分身)〉。在有標籤的機器上，沒有 `machine` 的 session 仍只列出、略過。
 - `parent` 指向別台機器上的 session 時，`run-deck-up` 新建的 session 不設 parent，既有的 session 若還連著舊的 parent 就解除（`agent-deck session unset-parent`），並說明原因：agent-deck 的 parent 關係只在同一台機器上。
 
 ### 跨機器聯絡

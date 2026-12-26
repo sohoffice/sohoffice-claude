@@ -28,10 +28,9 @@ import sys
 import time
 from pathlib import Path
 
-from remote_sessions import (SESSION_ID, SSH_OPTIONS, connect_problem, destination, key_problem, login_shell,
-                             plain_title)
-from sessions_manifest import (STAND_UP, by_machine, latest_conversation, parse_manifest, read_manifest,
-                               recorded_conversation, role_prompt, this_machine, title_of, transcripts)
+from remote_sessions import plain_title, stand_up
+from sessions_manifest import (STAND_UP, by_machine, latest_conversation, read_manifest, recorded_conversation,
+                               role_prompt, this_machine, title_of, transcripts)
 
 ENV = {**os.environ, "CMUX_QUIET": "1"}  # Silence the legacy-command notices.
 # What the background-status hook appends to a local session's tab title: its background work (#83), then the
@@ -278,103 +277,21 @@ def remote_machine(machine, mspecs, project, folder, opts, width, run, new_tab, 
                    placed):
     """Start the sessions placed on another machine there with its run-deck-up, and give each a tab here that
     attaches to it over SSH. Returns False when something failed; local sessions are handled either way."""
-    def fail(message):
-        print(f"{machine}: {message}", file=sys.stderr)
-        return False
+    live = {}
 
-    dest = destination(machine)
-    if not dest:
-        return fail(f"'{machine}' or the account '{os.environ.get('SOHOFFICE_REMOTE_USER')}' is not a plain name; "
-                    "not connecting")
-    try:
-        rel = folder.relative_to(Path.home())
-    except ValueError:
-        return fail(f"{folder} is not under your home folder, so its folder on {machine} is unknown")
-    problem = key_problem(dest)
-    if problem:
-        return fail(f"not connecting to {dest}:\n{problem}")
-    problem = connect_problem(dest)
-    if problem:
-        return fail(f"cannot reach {dest}; its sessions are left as they are:\n{problem}")
-
-    cd = 'cd "$HOME"/' + shlex.quote(str(rel))
-
-    def remote(command):
-        """Run a read-only command in the project folder there; its output, or None with the error printed."""
-        out = subprocess.run(["ssh", *SSH_OPTIONS, "-o", "BatchMode=yes", dest, login_shell(f"{cd} && {command}")],
-                             capture_output=True, text=True, stdin=subprocess.DEVNULL)
-        if out.returncode != 0:
-            fail(f"reading the project on {dest} failed:\n{out.stderr.strip()}")
-            return None
-        return out.stdout
-
-    # The other machine's sessions.json decides what its run-deck-up starts; a difference, as before a pull
-    # there, is listed.
-    out = remote("printf '%s\\0' \"$PWD\" && cat .claude/sessions.json")
-    if out is None:
-        return False
-    try:
-        remote_dir, manifest = out.split("\0")
-        rproject, rspecs = parse_manifest(manifest, Path(remote_dir).name)
-    except ValueError:
-        return fail(f"cannot read .claude/sessions.json on {dest}")
-    there = [s["role"] for s in by_machine(rspecs, machine)[0]]
-    here = [s["role"] for s in mspecs]
-    if set(there) != set(here) or rproject != project:
-        print(f"{machine}: its sessions.json differs from this one (here: {project}: {', '.join(here) or 'none'}; "
-              f"there: {rproject}: {', '.join(there) or 'none'}); following {machine}'s", file=sys.stderr)
-
-    # A role whose claude runs here, in any tab or started by this run, would show twice under one Remote Control
-    # name: it is not started there.
-    live = live_local_names(history)
-    skip = []
-    for role in there:
+    def running_here(role):
+        """The local tab a role's claude runs in, any tab or one started by this run, or None."""
+        if not live:
+            live.update(live_local_names(history) or {None: None})
         ref = next((live[k] for k in [("title", f"{project} {role}"), ("conversation", f"{project} {role}"),
                                        ("conversation", role)] if k in live), None)
-        if role in local_roles or ref:
-            print(f"{role}:".ljust(width) + f" runs in a local tab ({ref or placed.get(role)}); "
-                  f"not started on {machine}", file=sys.stderr)
-            skip.append(role)
-    ok = not skip
-    there = [r for r in there if r not in skip]
+        return f"tab ({ref or placed.get(role)})" if role in local_roles or ref else None
 
-    deck = ["run-deck-up", *(["-n"] if opts.dry_run else []), *[a for r in skip for a in ("--skip", r)]]
-    up = ["ssh", *SSH_OPTIONS, dest, login_shell(f"{cd} && {shlex.join(deck)}")]
-    print(f"{machine}: {shlex.join(up)}")
-    if subprocess.run(up, stdin=subprocess.DEVNULL).returncode != 0:
-        ok = fail(f"run-deck-up on {dest} failed")
-
-    listing = remote("agent-deck list --json")
-    if listing is None:
-        return False
-    try:
-        sessions = [s for s in json.loads(listing) if s.get("path") == remote_dir and not s.get("archived")]
-    except ValueError:
-        return fail(f"cannot read agent-deck's sessions on {dest}")
-    # The group run-deck-up used, chosen as it chooses without -g: the one group of this folder's sessions,
-    # else the project.
-    groups = {s.get("group") for s in sessions}
-    group = groups.pop() if len(groups) == 1 else rproject
-
+    ok, rproject, dest, sessions = stand_up(machine, mspecs, project, folder, opts.dry_run, width, running_here)
     ws = current_ws()
     surfaces = [s for s in (ws or {}).get("surfaces", []) if s.get("type") == "terminal"]
-    for role in there:
+    for role, sid in sessions.items():
         tag = f"{role}:".ljust(width)
-        matches = [s for s in sessions if s.get("group") == group and s.get("title") == role]
-        if not matches:
-            if opts.dry_run:
-                print(f"{tag} gets a tab on {machine} once run-deck-up there has launched it")
-            else:
-                ok = fail(f"{role} has no agent-deck session in group {group} of {remote_dir}; no tab opened")
-            continue
-        if len(matches) > 1 or matches[0].get("tool") != "claude":
-            ok = fail(f"{role}: {len(matches)} agent-deck sessions titled {role} in group {group}, or not claude; "
-                      "no tab opened")
-            continue
-        sid = matches[0]["id"]
-        if not SESSION_ID.match(sid):
-            ok = fail(f"{role}: unexpected agent-deck session id {sid!r}; no tab opened")
-            continue
         title = f"{rproject} {role} @{machine}"
         # The role's tab is the one whose processes attach to its session; a title proves nothing.
         attach_line = " ".join(["session", "attach", sid])

@@ -1,0 +1,10 @@
+# agent-deck's settings for the local.agent-deck-web service only; the user's own are in ~/.config/agent-deck.
+
+# brew updates agent-deck, not the service.
+[updates]
+auto_update = false
+check_enabled = false
+
+# The page never creates, stops or deletes a session; whether it may type into one is install.sh's choice.
+[web]
+mutations_enabled = false

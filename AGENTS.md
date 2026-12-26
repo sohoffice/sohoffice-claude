@@ -73,8 +73,8 @@ Run the tests of what you changed; none needs network access or touches the inst
 | pr-review's `run-review.sh`, Codex hook | `scripts/test-run-review.sh`, `python3 scripts/test-codex-hook.py` |
 | runme | `python3 scripts/test-runme.py` |
 | installed-versions, or anything a `just install-...` command installs | `python3 scripts/test-installed-versions.py` |
-| run-deck-up, run-cmux-up | `python3 scripts/test-deck-up.py`, `python3 scripts/test-cmux-up.py` |
-| Sessions on another machine | `scripts/test-remote-sessions.sh`, `scripts/test-remote-status.sh` |
+| run-deck-up, run-cmux-up | `python3 scripts/test-deck-up.py`, `python3 -B scripts/test-mirror.py`, `python3 scripts/test-cmux-up.py` |
+| Sessions on another machine | `scripts/test-remote-sessions.sh`, `scripts/test-remote-status.sh`, `python3 -B scripts/test-mirror.py` |
 | outbox-pull | `scripts/test-outbox-pull.sh` |
 | slides, md-preview | `python3 slides/test-slides.py` |
 | background-status | `python3 -B background-status/test-background-status.py` |

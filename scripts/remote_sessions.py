@@ -1,17 +1,25 @@
 #!/usr/bin/env python3
-"""Reaching a project's sessions on another machine over SSH, for run-cmux-up.
+"""Reaching a project's sessions on another machine over SSH, for run-cmux-up and run-deck-up.
 
 The destination is always "<account>@<machine>": the account is $SOHOFFICE_REMOTE_USER, else "agent", never the
 default user of the ssh config, which may map the machine to another account. Before connecting, the effective
 ssh config (ssh -G) must have IdentitiesOnly yes and an identity file that is not the Claude key, so a session
 never logs in with the key meant for the read-only claude account.
 
+stand_up starts the sessions placed on another machine there, with that machine's run-deck-up, and finds them.
+
+Run as `remote_sessions.py mirror <account>@<machine> <agent-deck session id> <own agent-deck session id>`, it is what
+a mirror runs: a session of this machine's agent-deck that attaches to one on another machine, so agent-deck web here
+shows both (#151). It is given its own ID since agent-deck does not put it in the program's environment when it
+restarts a session. Nobody may be looking at it, so it never ends or prompts: whatever ends the attach, a dropped
+connection, a detach or a session that is not running there, it attaches again after a while. While it runs, it
+copies the session's `status` and `headline` annotations, which the web's Fleet shows, to its own session every 10
+seconds. A value someone else set on the mirror is left alone; a machine that cannot be reached changes nothing.
+
 Run as `remote_sessions.py attach <account>@<machine> <agent-deck session id>`, it is what a cmux tab runs: it
 attaches to the session and ends when the user detaches; when the connection drops, it says so and reconnects,
-checking the key again, when Enter is pressed.
-
-While it runs, it also shows the session's agent-deck status at the end of its own tab's title, as
-"<title> · <status>", for the agents-tree sidebar: cmux's hooks cannot see a session on another machine. While the
+checking the key again, when Enter is pressed. While it runs, it also shows the session's agent-deck status at the end
+of its own tab's title, as "<title> · <status>", for the agents-tree sidebar: cmux's hooks cannot see a session on another machine. While the
 session's turn is over, it follows that with the requests its last reply leaves for the Owner, " · owner <n>"
 (#90), and shows the background work it left going (#92) as the local tab's hook does, both read on the machine
 by background-status/remote_status.py over the same connection, from the transcript of the conversation the
@@ -26,14 +34,18 @@ import re
 import shlex
 import subprocess
 import sys
+import termios
 import threading
 import time
 from pathlib import Path
 
-from sessions_manifest import record_file
+from sessions_manifest import by_machine, parse_manifest, record_file
 
 # No ssh-agent forwarding and no port forwarding, whatever the ssh config says.
 SSH_OPTIONS = ["-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes"]
+# A mirror's connection never prompts, and ends within a minute when the network is gone.
+MIRROR_OPTIONS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15",
+                  "-o", "ServerAliveCountMax=3"]
 CLAUDE_KEY = "sohoffice-claude_ed25519"
 SESSION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 # A machine is a host name and an account a user name; neither may look like an ssh option.
@@ -86,6 +98,109 @@ def login_shell(command):
 
 def attach_command(session_id):
     return login_shell(shlex.join(["agent-deck", "session", "attach", session_id]))
+
+
+def stand_up(machine, mspecs, project, folder, dry_run, width, running_here, skip=()):
+    """Start the sessions placed on another machine there with its run-deck-up, and find them in its agent-deck.
+    Returns (ok, project there, destination, {role: session id}); ok is False when something failed, which is printed.
+
+    running_here gives where a role's claude runs on this machine, or None: it would show twice under one Remote
+    Control name, so it is not started there. The roles in skip are left alone."""
+    def fail(message):
+        print(f"{machine}: {message}", file=sys.stderr)
+        return False
+
+    dest = destination(machine)
+    failed = (False, project, dest, {})
+    if not dest:
+        fail(f"'{machine}' or the account '{os.environ.get('SOHOFFICE_REMOTE_USER')}' is not a plain name; "
+             "not connecting")
+        return failed
+    try:
+        rel = folder.relative_to(Path.home())
+    except ValueError:
+        fail(f"{folder} is not under your home folder, so its folder on {machine} is unknown")
+        return failed
+    problem = key_problem(dest)
+    if problem:
+        fail(f"not connecting to {dest}:\n{problem}")
+        return failed
+    problem = connect_problem(dest)
+    if problem:
+        fail(f"cannot reach {dest}; its sessions are left as they are:\n{problem}")
+        return failed
+
+    cd = 'cd "$HOME"/' + shlex.quote(str(rel))
+
+    def remote(command):
+        """Run a read-only command in the project folder there; its output, or None with the error printed."""
+        out = subprocess.run(["ssh", *SSH_OPTIONS, "-o", "BatchMode=yes", dest, login_shell(f"{cd} && {command}")],
+                             capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        if out.returncode != 0:
+            fail(f"reading the project on {dest} failed:\n{out.stderr.strip()}")
+            return None
+        return out.stdout
+
+    # The other machine's sessions.json decides what its run-deck-up starts; a difference, as before a pull
+    # there, is listed.
+    out = remote("printf '%s\\0' \"$PWD\" && cat .claude/sessions.json")
+    if out is None:
+        return failed
+    try:
+        remote_dir, manifest = out.split("\0")
+        rproject, rspecs = parse_manifest(manifest, Path(remote_dir).name)
+    except ValueError:
+        fail(f"cannot read .claude/sessions.json on {dest}")
+        return failed
+    there = [s["role"] for s in by_machine(rspecs, machine)[0]]
+    here = [s["role"] for s in mspecs]
+    if set(there) != set(here) or rproject != project:
+        print(f"{machine}: its sessions.json differs from this one (here: {project}: {', '.join(here) or 'none'}; "
+              f"there: {rproject}: {', '.join(there) or 'none'}); following {machine}'s", file=sys.stderr)
+
+    ok = True
+    left = [r for r in there if r in skip]
+    for role in there:
+        where = None if role in skip else running_here(role)
+        if where:
+            print(f"{role}:".ljust(width) + f" runs in a local {where}; not started on {machine}", file=sys.stderr)
+            left.append(role)
+            ok = False
+    there = [r for r in there if r not in left]
+
+    deck = ["run-deck-up", *(["-n"] if dry_run else []), *[a for r in left for a in ("--skip", r)]]
+    up = ["ssh", *SSH_OPTIONS, dest, login_shell(f"{cd} && {shlex.join(deck)}")]
+    print(f"{machine}: {shlex.join(up)}")
+    if subprocess.run(up, stdin=subprocess.DEVNULL).returncode != 0:
+        ok = fail(f"run-deck-up on {dest} failed")
+
+    listing = remote("agent-deck list --json")
+    if listing is None:
+        return failed
+    try:
+        sessions = [s for s in json.loads(listing) if s.get("path") == remote_dir and not s.get("archived")]
+    except ValueError:
+        fail(f"cannot read agent-deck's sessions on {dest}")
+        return failed
+    # The group run-deck-up used, chosen as it chooses without -g: the one group of this folder's sessions,
+    # else the project.
+    groups = {s.get("group") for s in sessions}
+    group = groups.pop() if len(groups) == 1 else rproject
+    found = {}
+    for role in there:
+        matches = [s for s in sessions if s.get("group") == group and s.get("title") == role]
+        if not matches and dry_run:
+            print(f"{role}:".ljust(width) + f" gets attached once run-deck-up on {machine} has launched it")
+        elif not matches:
+            ok = fail(f"{role} has no agent-deck session in group {group} of {remote_dir}; not attached")
+        elif len(matches) > 1 or matches[0].get("tool") != "claude":
+            ok = fail(f"{role}: {len(matches)} agent-deck sessions titled {role} in group {group}, or not claude; "
+                      "not attached")
+        elif not SESSION_ID.match(matches[0]["id"]):
+            ok = fail(f"{role}: unexpected agent-deck session id {matches[0]['id']!r}; not attached")
+        else:
+            found[role] = matches[0]["id"]
+    return ok, rproject, dest, found
 
 
 # The statuses a tab title can end with: agent-deck's own, "not running" when agent-deck does not list the
@@ -160,6 +275,27 @@ def read_options(control):
     return [*SSH_OPTIONS, "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", *control]
 
 
+def shared_read(dest, command):
+    """The result of a read-only command on dest over the shared connection, or None when it did not answer. Never
+    prompts, and gives up on an unreachable machine in about 5 seconds."""
+    if key_problem(dest):
+        return None
+    control = control_options()
+    options = read_options(control)
+    quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    try:
+        # A shared connection is started on its own, with no pipes: one started by a command whose output is
+        # captured keeps the pipe open after the command ends. When it cannot start, the read below logs in on
+        # its own (ControlMaster=no falls back to a direct connection).
+        if control and subprocess.run(["ssh", *options, "-O", "check", dest], timeout=15, **quiet).returncode != 0:
+            subprocess.run(["ssh", *options, "-o", "ControlMaster=yes", "-o", "ControlPersist=60", "-f", "-N", dest],
+                           timeout=15, **quiet)
+        return subprocess.run(["ssh", *options, "-o", "ControlMaster=no", dest, login_shell(command)],
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
 def deck_status(dest, session_id):
     """The session's status on dest, one of STATES. Never prompts, and gives up on an unreachable machine in about
     5 seconds."""
@@ -171,23 +307,8 @@ def deck_read(dest, session_id):
     the path agent-deck lists for its transcript on that machine, or None, the names the session may run under
     there, its title alone and after its group, as run-deck-up names it, and the tmux session agent-deck runs it
     in, or None."""
-    if key_problem(dest):
-        return "offline", None, [], None
-    control = control_options()
-    options = read_options(control)
-    quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
-    try:
-        # A shared connection is started on its own, with no pipes: one started by a command whose output is
-        # captured keeps the pipe open after the command ends. When it cannot start, the read below logs in on
-        # its own (ControlMaster=no falls back to a direct connection).
-        if control and subprocess.run(["ssh", *options, "-O", "check", dest], timeout=15, **quiet).returncode != 0:
-            subprocess.run(["ssh", *options, "-o", "ControlMaster=yes", "-o", "ControlPersist=60", "-f", "-N", dest],
-                           timeout=15, **quiet)
-        out = subprocess.run(["ssh", *options, "-o", "ControlMaster=no", dest, login_shell("agent-deck list --json")],
-                             capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30)
-    except (OSError, subprocess.TimeoutExpired):
-        return "offline", None, [], None
-    if out.returncode != 0:
+    out = shared_read(dest, "agent-deck list --json")
+    if out is None or out.returncode != 0:
         return "offline", None, [], None
     try:
         sessions = [s for s in json.loads(out.stdout) if isinstance(s, dict)]
@@ -354,11 +475,120 @@ def report_status(dest, session_id, stop):
         stop.wait(OFFLINE_POLL_SECONDS if state == "offline" else POLL_SECONDS)
 
 
+# The annotations a mirror copies: the column of the web's Fleet the session is in, and what its card shows.
+MIRRORED = ("status", "headline")
+# Seconds a mirror waits before it attaches again: doubled each time up to the last, and back to the first after an
+# attach that lasted longer than that.
+RETRY_SECONDS, RETRY_MAX_SECONDS = 5, 60
+
+
+def annotate(own_id, *args):
+    """Run `agent-deck session annotate` on the mirror's own session; returns its hints after the edit."""
+    out = subprocess.run(["agent-deck", "session", "annotate", own_id, *args, "--json"], check=True,
+                         capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=10).stdout
+    return json.loads(out).get("hints") or {}
+
+
+def remote_hints(dest, session_id):
+    """The annotations of the session on dest, {} when agent-deck there has no such session, or None when they
+    cannot be read."""
+    out = shared_read(dest, shlex.join(["agent-deck", "session", "annotate", session_id, "--json"]))
+    try:
+        answer = json.loads(out.stdout) if out else None
+    except ValueError:
+        return None
+    if not isinstance(answer, dict):
+        return None
+    if answer.get("success"):
+        return answer.get("hints") or {}
+    return {} if answer.get("code") == "NOT_FOUND" else None
+
+
+def mirror_record(own_id):
+    """Where a mirror keeps the values it set: {annotation: [value, ...]}. They outlast the program, which may
+    start again on the same agent-deck session."""
+    return (Path.home() / ".local" / "state" / "sohoffice-claude" / "mirrors" / own_id)
+
+
+def copy_hints(own_id, hints):
+    """Give the mirror's session the MIRRORED annotations of the one it attaches to, but leave alone a value that
+    this program did not set."""
+    now, path = annotate(own_id), mirror_record(own_id)
+    try:
+        record = json.loads(path.read_text())
+    except (OSError, ValueError):
+        record = {}
+    edits, kept = [], {}
+    for key in MIRRORED:
+        value, current = hints.get(key), now.get(key)
+        if current is not None and current not in record.get(key, []):
+            continue
+        kept[key] = sorted({current, value} - {None})
+        if value != current:
+            edits += ["--unset", key] if value is None else ["--hint", f"{key}={value}"]
+    if kept != record:
+        # Written before the edit, with the value it replaces, so the one shown is known whether the edit works or not.
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}")
+        tmp.write_text(json.dumps(kept))
+        tmp.replace(path)
+    if edits:
+        annotate(own_id, *edits)
+
+
+def report_hints(dest, session_id, own_id, stop):
+    """Copy the session's annotations to the mirror every 10 seconds, every 60 while they cannot be read, until stop
+    is set."""
+    while not stop.is_set():
+        hints = remote_hints(dest, session_id)
+        try:
+            if hints is not None and not stop.is_set():
+                copy_hints(own_id, hints)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass  # agent-deck did not answer here; the next round tries again.
+        stop.wait(OFFLINE_POLL_SECONDS if hints is None else POLL_SECONDS)
+
+
+def mirror_loop(dest, session_id):
+    """Attach to the session again and again, whatever ends the attach, until interrupted."""
+    # The session's own tmux on the other machine already shows a status line.
+    subprocess.run(["tmux", "set-option", "status", "off"], capture_output=True)
+    wait = RETRY_SECONDS
+    while True:
+        problem = key_problem(dest)
+        if problem:
+            message = f"Not connecting to {dest}:\n{problem}"
+        else:
+            if sys.stdin.isatty():
+                # What was typed while it was disconnected must not reach the session.
+                termios.tcflush(sys.stdin, termios.TCIFLUSH)
+            began = time.monotonic()
+            status = subprocess.run(["ssh", "-t", *SSH_OPTIONS, *MIRROR_OPTIONS, dest,
+                                     attach_command(session_id)]).returncode
+            if time.monotonic() - began > RETRY_MAX_SECONDS:
+                wait = RETRY_SECONDS
+            message = (f"Disconnected from {dest}." if status == 255 else
+                       f"agent-deck session attach {session_id} on {dest} ended with status {status}.")
+            print("\033c", end="")  # A dropped connection leaves the remote screen and its mouse mode behind.
+        print(f"{message}\nTrying again in {wait} seconds.", flush=True)
+        time.sleep(wait)
+        wait = min(wait * 2, RETRY_MAX_SECONDS)
+
+
+def mirror(dest, session_id, own_id):
+    """Run as a mirror of the session: attach to it and copy its annotations, until interrupted."""
+    stop = threading.Event()
+    threading.Thread(target=report_hints, args=(dest, session_id, own_id, stop), daemon=True).start()
+    try:
+        mirror_loop(dest, session_id)
+    except KeyboardInterrupt:
+        return 1
+    finally:
+        stop.set()
+
+
 def attach(dest, session_id):
     """Attach to the session until the user detaches; on a dropped connection, reconnect when Enter is pressed."""
-    user, _, machine = dest.partition("@")
-    if not (SESSION_ID.match(session_id) and MACHINE.match(machine) and ACCOUNT.match(user)):
-        sys.exit(f"invalid destination or session id: {dest} {session_id}")
     stop = threading.Event()
     reporter = threading.Thread(target=report_status, args=(dest, session_id, stop), daemon=True)
     if os.environ.get("CMUX_SURFACE_ID"):
@@ -391,6 +621,16 @@ def attach_loop(dest, session_id):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 4 or sys.argv[1] != "attach":
-        sys.exit("usage: remote_sessions.py attach <account>@<machine> <agent-deck session id>")
-    sys.exit(attach(sys.argv[2], sys.argv[3]))
+    if sys.argv[1:2] == ["attach"] and len(sys.argv) == 4:
+        run = attach
+    elif sys.argv[1:2] == ["mirror"] and len(sys.argv) == 5:
+        run = mirror
+    else:
+        sys.exit("usage: remote_sessions.py attach <account>@<machine> <agent-deck session id>\n"
+                 "       remote_sessions.py mirror <account>@<machine> <agent-deck session id> "
+                 "<own agent-deck session id>")
+    dest, *ids = sys.argv[2:]
+    user, _, machine = dest.partition("@")
+    if not (all(map(SESSION_ID.match, ids)) and MACHINE.match(machine) and ACCOUNT.match(user)):
+        sys.exit(f"invalid destination or session id: {' '.join(sys.argv[2:])}")
+    sys.exit(run(dest, *ids))
