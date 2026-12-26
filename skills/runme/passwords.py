@@ -25,6 +25,8 @@ from pathlib import Path
 SUDO_FILE = Path(os.environ.get("RUN_ALL_SUDO_VARS") or Path.home() / ".config/runme/sudo-passwords.yml")
 SOCKET = "RUN_ALL_PASSWORDS"
 ENTRY = re.compile(r'^  "(.+?)": !unsafe (".*")$', re.M)
+# What `ansible-vault view` shows in place of the vault password.
+MASK = "$REDACTED$"
 TRIES = 3
 
 
@@ -50,8 +52,15 @@ def ansible_vault(password, *args, text=""):
 
 def read_sudo(password):
     """The stored sudo passwords by machine, or None when the password does not open the file."""
-    text = ansible_vault(password, "view", str(SUDO_FILE))
+    # Not `view`: it masks the vault password wherever it shows, also inside a sudo password.
+    text = ansible_vault(password, "decrypt", "--output", "-", str(SUDO_FILE))
     return None if text is None else {name: json.loads(value) for name, value in ENTRY.findall(text)}
+
+
+def damaged(sudo):
+    """The machines whose stored password is lost: an earlier version read with `view`, so its `set` could store the
+    mask over another machine's password."""
+    return sorted(name for name, value in sudo.items() if MASK in value)
 
 
 def ask_vault(prompt, opens):
@@ -77,6 +86,10 @@ def serve(path, run):
     if not SUDO_FILE.exists():
         fail(f"{SUDO_FILE} does not exist; make it with: {Path(__file__).resolve()} set <machine>...")
     password, sudo = ask_vault("Vault password, to run it (typing is not shown; Ctrl-C stops): ", read_sudo)
+    # Before anything runs: a playbook reads the file itself, so it would use the damaged password.
+    if lost := damaged(sudo):
+        fail(f"the stored sudo password is damaged for {', '.join(lost)}; "
+             f"store it again with: {Path(__file__).resolve()} set {' '.join(lost)}")
     os.umask(0o077)
     listener = socket.socket(socket.AF_UNIX)
     listener.bind(path)
@@ -148,6 +161,10 @@ def store(args):
         sudo = {}
     else:
         password, sudo = ask_twice("New vault password: "), {}
+    for name in damaged(sudo):
+        del sudo[name]
+        print(f"The stored sudo password was damaged and is removed: {name}. Unless you store it now, store it again.",
+              file=sys.stderr)
     for group in names:
         sudo.update(dict.fromkeys(group, ask_twice(f"sudo password on {group[0]}: ")))
     lines = [f"  {json.dumps(name)}: !unsafe {json.dumps(value, ensure_ascii=False)}" for name, value in sorted(sudo.items())]

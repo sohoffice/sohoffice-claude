@@ -80,7 +80,7 @@ cp "$1" "$STUB/prompt.md"; [ -z "${EDIT:-}" ] || echo "more" >> "$EDIT"
 echo "reviewer: stub m high"; cp "$STUB/answer.md" "$2"
 """)
     env = {**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}", "STUB": str(tmp), "HOME": str(tmp), "TMPDIR": str(tmp),
-           "RUNME_RUN_REVIEW": str(tmp / "review"), "LC_ALL": "C.UTF-8" if sys.platform == "linux" else "en_US.UTF-8"}
+           "RUNME_RUN_REVIEW": str(tmp / "review"), "PAGER": "cat", "LC_ALL": "C.UTF-8" if sys.platform == "linux" else "en_US.UTF-8"}
     for name in ("RUN_ALL_PASSWORDS", "RUN_ALL_SUDO_VARS", "ANSIBLE_VAULT_PASSWORD_FILE", "NOPASSWD"):
         env.pop(name, None)
 
@@ -200,6 +200,36 @@ ansible box.example -i box.example, -c local -e @"$RUN_ALL_SUDO_VARS" -m debug -
               and "reached" not in shown, shown)
         code, shown = run(*[("Vault password", "wrong")] * 3)
         check("three wrong passwords run nothing", code == 4 and "reached" not in shown, shown)
+
+        # ansible-vault view masks the vault password in what it shows, so a sudo password must not be read with it.
+        def store(name, password):
+            return terminal([SKILL / "passwords.py", "set", name],
+                            [("Vault password", VAULT), (f"sudo password on {name}", password), ("Again", password)], env)
+
+        def reaches(name, password):
+            (tmp / "sudo.password").write_text(password)
+            write(f"""{on} me@{name} 'echo "as root: $((1 + 1))"'
+ansible {name} -i {name}, -c local -e @"$RUN_ALL_SUDO_VARS" -m debug -a 'msg=length-{{{{ ansible_become_password | length }}}}-'""", password=True)
+            review()
+            code, shown = run(("Vault password", VAULT))
+            return code == 0 and "as root: 2" in shown and f"length-{len(password)}-" in shown, shown
+
+        store("same", VAULT)
+        store("within", f"a{VAULT}b")
+        store("last", "another")
+        check("a sudo password equal to the vault password is kept", *reaches("same", VAULT))
+        check("a sudo password containing the vault password is kept", *reaches("within", f"a{VAULT}b"))
+        store("damaged", "x$REDACTED$")
+        write("echo reached", password=True)
+        review()
+        code, shown = run(("Vault password", VAULT))
+        check("a masked password stops the run before the first step", code == 4 and "damaged for damaged;" in shown
+              and "reached" not in shown, shown)
+        code, shown = store("last", "another")
+        check("a masked password is reported and not written back", code == 0 and "is removed: damaged." in shown
+              and "damaged" not in shown[shown.find("stored in"):], shown)
+        code, shown = store("last", "another")
+        check("the other passwords stay", code == 0 and "is removed" not in shown and "same, within" in shown, shown)
 finally:
     shutil.rmtree(tmp)
 sys.exit(1 if failed else 0)
