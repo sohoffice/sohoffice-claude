@@ -3,6 +3,7 @@
 
 Run: python3 -B fleet-status/test-fleet-status.py
 """
+import fcntl
 import json
 import os
 import shlex
@@ -43,6 +44,8 @@ home, args = os.environ["HOME"], sys.argv[1:]
 with open(home + "/calls", "a") as f:
     f.write(" ".join(args) + "\\n")
 if os.path.exists(home + "/broken"):
+    sys.exit(1)
+if len(args) > 4 and os.path.exists(home + "/read-only"):
     sys.exit(1)
 assert args[:3] == ["session", "annotate", "--self"], args
 hints = json.load(open(home + "/hints.json"))
@@ -119,7 +122,7 @@ class HookTest(unittest.TestCase):
         path = self.home / ".local/state/sohoffice-claude/fleet-status/abc-123"
         if run:
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps({"run": run, "headline": None}))
+            path.write_text(json.dumps({"run": run, "headlines": []}))
         return json.loads(path.read_text())
 
     def transcript(self, *entries):
@@ -243,10 +246,39 @@ class HookTest(unittest.TestCase):
         self.stop(REQUEST)
         self.assertEqual(self.calls(), [])
 
+    def test_a_later_check_leaves_what_a_turn_sets_meanwhile(self):
+        run = ["s1", os.getpid(), 0]
+        self.record(run)
+        self.set(status="In flight")
+        transcript = self.transcript(*monitor("m1", -1))
+        with open(self.home / ".local/state/sohoffice-claude/fleet-status/abc-123.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)  # as the Stop of a new turn holds it
+            check = subprocess.Popen([sys.executable, str(self.hook), "--again", "0",
+                                      json.dumps({"transcript_path": transcript}), json.dumps(run)], env=self.env)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                check.wait(timeout=1)
+            self.assertFalse((self.home / "calls").exists())  # it reads nothing until it has the lock
+            self.set(**ASKED)
+        self.assertEqual(check.wait(timeout=20), 0)
+        self.assertEqual(self.hints(), ASKED)
+
+    def test_a_headline_is_still_known_after_a_failed_edit(self):
+        second = {"hook_event_name": "Stop", "last_assistant_message": REQUEST.replace("Merge", "Close")}
+        for event in (second, {"hook_event_name": "UserPromptSubmit"}):
+            with self.subTest(event["hook_event_name"]):
+                self.stop(REQUEST)
+                (self.home / "read-only").touch()
+                for _ in range(2):
+                    self.assertIn("fleet-status:", self.run_hook(event))
+                self.assertEqual(self.hints()["headline"], "Merge the PR")
+                (self.home / "read-only").unlink()
+                self.run_hook({"hook_event_name": "UserPromptSubmit"})
+                self.assertEqual(self.hints(), {"purpose": "stand up"})
+
     def test_the_record_names_the_conversation_and_the_claude(self):
         self.stop(REQUEST)
         record = self.record()
-        self.assertEqual((record["run"][0], record["headline"]), ("s1", "Merge the PR"))
+        self.assertEqual((record["run"][0], record["headlines"]), ("s1", ["Merge the PR"]))
         self.assertLess(abs(record["run"][2] - time.time()), 30)
 
     def test_errors_do_not_fail_the_turn(self):

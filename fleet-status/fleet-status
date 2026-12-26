@@ -17,12 +17,15 @@ set time, such as a Monitor's expiry, leaves a process that checks again then; i
 A status or headline someone else set is never changed. The hook knows its own status by the value: WAITING and
 WORKING are spellings agent-deck takes for needs-input and in-progress, written as nobody else would write them. It
 knows its own headline by the record it keeps for each agent-deck session, which also names the conversation and the
-claude process, so a check left for later stops when either has changed.
+claude process, so a check left for later stops when either has changed. One hook or check at a time reads and edits
+a session's annotations, so a check never takes off what a new turn has just set.
 
 It does nothing outside agent-deck (no AGENTDECK_INSTANCE_ID), in a subagent (its input has `agent_id`), and in a
 claude that another claude started, such as `claude -p` run from a tool, which inherits the session's
 AGENTDECK_INSTANCE_ID. It never fails a turn: errors go to stderr and it exits 0.
 """
+import contextlib
+import fcntl
 import json
 import os
 import subprocess
@@ -69,7 +72,8 @@ def record_path():
 
 
 def read_record():
-    """What the hook left for this agent-deck session: {"run": [conversation, claude pid, its start], "headline"}."""
+    """What the hook left for this agent-deck session: {"run": [conversation, claude pid, its start], "headlines": its
+    own headlines that the session may show}."""
     try:
         with open(record_path()) as f:
             record = json.load(f)
@@ -80,11 +84,19 @@ def read_record():
 
 def write_record(record):
     path = record_path()
-    os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = f"{path}.{os.getpid()}"
     with open(tmp, "w") as f:
         json.dump(record, f)
     os.replace(tmp, path)
+
+
+@contextlib.contextmanager
+def alone():
+    """Hold this agent-deck session's lock, waiting for another hook or check to let it go."""
+    os.makedirs(os.path.dirname(record_path()), exist_ok=True)
+    with open(f"{record_path()}.lock", "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
 
 
 def requests(event):
@@ -157,7 +169,7 @@ def check(event, claude):
     now = {"status": hints.get("status"), "headline": hints.get("headline")}
     if now["status"] not in (None, WAITING, WORKING):
         status = now["status"]
-    ours = now["headline"] in (None, record.get("headline"))
+    ours = now["headline"] is None or now["headline"] in record.get("headlines", [])
     if not ours:
         title = now["headline"]
     edits = []
@@ -165,9 +177,10 @@ def check(event, claude):
         if value != now[key]:
             edits += ["--hint", f"{key}={value}"] if value else ["--unset", key]
     run = [event.get("session_id"), *(claude or (None, None))]
-    kept = {"run": run, "headline": title if ours else None}
+    # Written before the edit, with the headline it replaces, so the one shown is known whether the edit works or not.
+    kept = {"run": run, "headlines": sorted({now["headline"], title} - {None}) if ours else []}
     if kept != record:
-        write_record(kept)  # first, so a headline is never set without a record of it
+        write_record(kept)
     if edits:
         annotate(*edits)
     if status == WORKING and until is not None:
@@ -179,14 +192,16 @@ def main(argv):
         return
     if len(argv) == 4 and argv[0] == "--again":
         time.sleep(float(argv[1]))
-        check_again(json.loads(argv[2]), json.loads(argv[3]))
+        with alone():
+            check_again(json.loads(argv[2]), json.loads(argv[3]))
         return
     event = json.loads(sys.stdin.read() or "{}")
     if event.get("agent_id") or event.get("source") == "compact":
         return
     claudes = claudes_above()
     if len(claudes) < 2:
-        check(event, claudes[0] if claudes else None)
+        with alone():
+            check(event, claudes[0] if claudes else None)
 
 
 if __name__ == "__main__":

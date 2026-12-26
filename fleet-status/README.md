@@ -41,7 +41,8 @@ just install-fleet-status
 - **怎麼數請求：** 用 `owner_requests.py`，和 cmux 側邊欄的請求數相同，見 [background-status 的說明](../background-status/README.md#等-owner-處理的請求)。
 - **請求內容：** `headline` 是第一個請求的第一行，去掉粗體、行內程式碼和連結網址，最多 200 字；超過一個請求時前面加 `(1/<總件數>)`。
 - **怎麼判斷背景工作：** 用 `background_work.py`，和 cmux 分頁標題相同，見 [background-status 的說明](../background-status/README.md#行為)；同時有請求時以等 Owner 為優先。長駐 shell 滿 3 分鐘、Monitor 到期時不會有新的回合，所以 hook 留一個程序到時候再判斷一次；它只會清掉進行中，不會設定別的，對話或 claude 程序換過就不動。
-- **不動別人設的值：** `status`、`headline` 已經有別人設的值時，不覆蓋也不清除，兩者分開判斷。hook 寫的 `status` 是 `Waiting on you` 和 `In flight`，agent-deck 分別當成 `needs-input` 和 `in-progress` 的別名，畫面上顯示後者；只有這兩個寫法才是 hook 自己設的。`headline` 每次不同，所以 hook 把自己寫的記在 `~/.local/state/sohoffice-claude/fleet-status/<agent-deck session id>`，和對話、claude 程序一起。
+- **不動別人設的值：** `status`、`headline` 已經有別人設的值時，不覆蓋也不清除，兩者分開判斷。hook 寫的 `status` 是 `Waiting on you` 和 `In flight`，agent-deck 分別當成 `needs-input` 和 `in-progress` 的別名，畫面上顯示後者；只有這兩個寫法才是 hook 自己設的。`headline` 每次不同，所以 hook 把自己寫的記在 `~/.local/state/sohoffice-claude/fleet-status/<agent-deck session id>`，和對話、claude 程序一起；更新前先記下新舊兩個，更新失敗時下一個回合還認得。
+- **一次只有一個在改：** 同一個 session 的 hook 和留到之後的判斷用 `<agent-deck session id>.lock` 輪流執行，所以後者不會清掉新的回合剛設的狀態。
 - **不動的情況：** 不在 agent-deck 的 session 裡（沒有 `AGENTDECK_INSTANCE_ID`）；子代理（輸入帶 `agent_id`）；上層還有另一個 claude 程序，例如 session 用工具執行的 `claude -p`，它會繼承同一個 `AGENTDECK_INSTANCE_ID`。
 - hook 出錯時只寫 stderr，並以 exit 0 結束，不會擋住回合或啟動。
 
@@ -66,4 +67,4 @@ just install-fleet-status
 python3 -B fleet-status/test-fleet-status.py
 ```
 
-用假的 `agent-deck` 和 `claude`、暫時的 HOME 跑，不會碰到真的 agent-deck。涵蓋：有請求時設定狀態和請求內容、重複的回合不變、下一個回合開始時清掉；請求轉成純文字、總件數、過長時截斷；沒有請求時清掉；背景工作還在跑時設為進行中、有請求時以請求為優先、`SessionEnd` 時清掉、到期後自動清掉；留到之後的判斷遇到換過對話或程序、別人設的值、進行中的回合時不動；別人設的 `status`（包括 `needs-input`、`in-flight`）和 `headline` 不動；`SessionStart` 照 transcript 重算、`/clear` 後清掉、壓縮不動；上層還有 claude、子代理、不在 agent-deck 裡時完全不呼叫 agent-deck；輸入不是 JSON、agent-deck 出錯或不存在時 exit 0；安裝程式重複執行只註冊一次、保留其他設定和檔案權限。
+用假的 `agent-deck` 和 `claude`、暫時的 HOME 跑，不會碰到真的 agent-deck。涵蓋：有請求時設定狀態和請求內容、重複的回合不變、下一個回合開始時清掉；請求轉成純文字、總件數、過長時截斷；沒有請求時清掉；背景工作還在跑時設為進行中、有請求時以請求為優先、`SessionEnd` 時清掉、到期後自動清掉；留到之後的判斷遇到換過對話或程序、別人設的值、進行中的回合時不動，也不會清掉同時設的等 Owner 狀態；標題更新或清除失敗後，下一個回合仍能清掉；別人設的 `status`（包括 `needs-input`、`in-flight`）和 `headline` 不動；`SessionStart` 照 transcript 重算、`/clear` 後清掉、壓縮不動；上層還有 claude、子代理、不在 agent-deck 裡時完全不呼叫 agent-deck；輸入不是 JSON、agent-deck 出錯或不存在時 exit 0；安裝程式重複執行只註冊一次、保留其他設定和檔案權限。
