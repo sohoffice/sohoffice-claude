@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Claude Code hook that shows in agent-deck's Fleet which session waits for the Owner (#147).
+
+agent-deck web's Fleet board files a session under "Needs input" by its `status` annotation, not by what its reply
+says. When the turn of a session agent-deck runs ends (Stop), this counts the requests the reply leaves for the Owner
+(owner_requests.py, as background-status does for cmux) and, when there are any, annotates the session. It takes the
+annotation off when a turn starts (UserPromptSubmit) and when a turn's reply leaves no request. SessionStart counts
+again from the transcript, as the session may now be on another conversation; a compaction changes nothing.
+
+A status someone else set is never changed. The hook knows its own by the value: OURS is one of the spellings
+agent-deck takes for needs-input, written as nobody else would write it, so there is no record to keep in step.
+
+It does nothing outside agent-deck (no AGENTDECK_INSTANCE_ID), in a subagent (its input has `agent_id`), and in a
+claude that another claude started, such as `claude -p` run from a tool, which inherits the session's
+AGENTDECK_INSTANCE_ID. It never fails a turn: errors go to stderr and it exits 0.
+"""
+import json
+import os
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import owner_requests  # noqa: E402
+
+OURS = "Waiting on you"  # agent-deck reads it as waiting-on-you, an alias of needs-input
+
+
+def annotate(*args):
+    """Run `agent-deck session annotate` on this session; returns its hints after the edit."""
+    out = subprocess.run(["agent-deck", "session", "annotate", "--self", *args, "--json"], check=True,
+                         capture_output=True, text=True, timeout=10).stdout
+    return json.loads(out).get("hints") or {}
+
+
+def nested():
+    """Whether another claude process runs above the one this hook belongs to."""
+    out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,comm="], check=True, capture_output=True, text=True,
+                         timeout=10).stdout
+    procs = {}
+    for line in out.splitlines():
+        pid, ppid, comm = (line.split(None, 2) + ["", "", ""])[:3]
+        procs[pid] = (ppid, os.path.basename(comm.strip()))
+    pid, found = str(os.getppid()), 0
+    while pid in procs:
+        ppid, name = procs.pop(pid)
+        found += name == "claude"
+        pid = ppid
+    return found > 1
+
+
+def requests(event):
+    """The requests the session leaves for the Owner after this event."""
+    if event.get("hook_event_name") == "UserPromptSubmit":
+        return 0
+    if "last_assistant_message" in event:
+        return owner_requests.count(event["last_assistant_message"])
+    return owner_requests.from_transcript(event.get("transcript_path"))
+
+
+def main():
+    event = json.loads(sys.stdin.read() or "{}")
+    if not os.environ.get("AGENTDECK_INSTANCE_ID") or event.get("agent_id") or event.get("source") == "compact":
+        return
+    if nested():
+        return
+    wanted, status = requests(event) > 0, annotate().get("status")
+    if wanted and not status:
+        annotate("--hint", f"status={OURS}")
+    elif not wanted and status == OURS:
+        annotate("--unset", "status")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as e:  # A broken hook must not stop a turn.
+        print(f"fleet-status: {e}", file=sys.stderr)
+    sys.exit(0)

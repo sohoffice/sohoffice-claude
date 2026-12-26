@@ -70,6 +70,10 @@ install-idle-guard:
 install-background-status:
     @background-status/install.sh
 
+# Copy fleet-status to ~/.claude/fleet-status and register it as a Stop, UserPromptSubmit and SessionStart hook, so agent-deck web's Fleet shows a session that waits for the Owner under "Needs input"
+install-fleet-status:
+    @fleet-status/install.sh
+
 # Copy skills-sync to ~/.claude/skills-sync and (re)load local.skills-sync, which deploys the global skills and rules from this clone's latest main every 10 minutes
 install-skills-sync:
     @skills-sync/install.sh

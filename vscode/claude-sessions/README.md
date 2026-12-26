@@ -23,7 +23,7 @@ Sessions are grouped under a row per project, named after the folder holding its
 Under each session, in dimmed type, a detail line says what it is doing:
 
 - **Busy:** the latest phase line the session wrote in this turn, with the time since, such as `Reading the extension source · 4m`. A phase line is a line of the reply that starts with the phase marker (`▸` by default, setting `claudeSessions.phaseMarker`) and a space, outside code fences; the global `CLAUDE.md` asks sessions to write one when a turn moves to a new phase, so the two must name the same marker. Until the turn has one, the latest tool call is shown instead, smaller and marked `⚙`: its own description (Bash, Agent), else the file or the tool name.
-- **Idle or needs input:** the first sentence of the executive summary the latest reply ended with (a heading `Executive summary` or `執行摘要`), with the number of actions under `Actions required from you` (or `需要你處理的事項`) as a badge. The whole summary, actions included, shows in the tooltip. Nothing is shown when the reply has no summary.
+- **Idle or needs input:** the first sentence of the executive summary the latest reply ended with (a heading `Executive summary` or `執行摘要`), with the number of actions under `Actions required from you` (or `需要你做的事` or `需要你處理的事項`, also with `您`) as a badge. The whole summary, actions included, shows in the tooltip. Nothing is shown when the reply has no summary.
 
 Skill text and other context injected into the transcript does not count as the owner writing, so it does not start a new turn. Everything is read from the session transcript in `~/.claude/projects/`, an internal format that may change between Claude Code versions.
 
@@ -103,4 +103,4 @@ Then run **Developer: Reload Window**.
 
 ## Develop
 
-Open this folder in VS Code and press F5 to start an Extension Development Host; `npm run watch` recompiles on save.
+Open this folder in VS Code and press F5 to start an Extension Development Host; `npm run watch` recompiles on save. `node test-summary.mjs` (Node 22.18 or later) tests how the summary and its actions are read from a reply.

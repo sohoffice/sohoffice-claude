@@ -33,6 +33,9 @@ COPIES = [
     ("background-status", "install-background-status",
      {f"background-status/{name}": f".claude/background-status/{name}"
       for name in ("background-status", "background_work.py", "owner_requests.py")}),
+    ("fleet-status", "install-fleet-status",
+     {"fleet-status/fleet-status": ".claude/fleet-status/fleet-status",
+      "background-status/owner_requests.py": ".claude/fleet-status/owner_requests.py"}),
     ("skills-sync", "install-skills-sync", {"skills-sync/skills-sync": ".claude/skills-sync/skills-sync"}),
     ("session-watchdog", "install-session-watchdog",
      {"session-watchdog/session-watchdog": ".claude/session-watchdog/session-watchdog"}),

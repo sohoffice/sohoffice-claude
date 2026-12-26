@@ -344,6 +344,8 @@ class OwnerRequestsTest(unittest.TestCase):
         self.assertEqual(owner_requests.count("## Actions required from you\n\n1. **Merge**\n"), 1)
         self.assertEqual(owner_requests.count("**需要你做的事：**\n1. a\n2. b\n3. c\n"), 3)
         self.assertEqual(owner_requests.count("### 需要你處理的事項\n1. a\n"), 1)
+        self.assertEqual(owner_requests.count("### 需要您做的事\n1. a\n"), 1)
+        self.assertEqual(owner_requests.count("**需要您處理的事項**\n\n1. a\n2. b\n"), 2)
 
     def test_no_heading_or_no_items_is_zero(self):
         self.assertEqual(owner_requests.count("1. one\n2. two\n"), 0)

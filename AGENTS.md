@@ -79,6 +79,8 @@ Run the tests of what you changed; none needs network access or touches the inst
 | slides, md-preview | `python3 slides/test-slides.py` |
 | background-status | `python3 -B background-status/test-background-status.py` |
 | compact-language | `python3 -B compact-language/test-compact-language.py` |
+| fleet-status | `python3 -B fleet-status/test-fleet-status.py` |
+| claude-sessions's reply summary | `node vscode/claude-sessions/test-summary.mjs` |
 | idle-guard | `python3 -B idle-guard/test-idle-guard.py` |
 | session-watchdog | `python3 -B session-watchdog/test-session-watchdog.py` |
 | role-context | `python3 role-context/test-role-context.py` |

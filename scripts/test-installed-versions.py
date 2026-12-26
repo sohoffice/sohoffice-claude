@@ -231,7 +231,7 @@ class ComponentsTest(unittest.TestCase):
             text = script.read_text()
             dest = re.search(r"^dest=\$HOME/(\S+)$", text, re.M).group(1)
             for source, target in re.findall(r'^install -m \d+ "\$here/(\S+)" "\$dest/(\S+)"$', text, re.M):
-                copied.add((f"{script.parent.name}/{source}", f"{dest}/{target}"))
+                copied.add((os.path.normpath(f"{script.parent.name}/{source}"), f"{dest}/{target}"))
         listed = {pair for _, recipe, paths in versions.COPIES if recipe != "deploy-skills" for pair in paths.items()}
         self.assertEqual(copied, listed)
 
