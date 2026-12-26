@@ -73,6 +73,19 @@ shift 5
 [ -n "${NOPASSWD:-}" ] || { IFS= read -r got; [ "$got" = "$(cat "$STUB/sudo.password")" ] || { echo "Sorry, try again." >&2; exit 1; }; }
 exec "$@"
 """)
+    # Asks as sudo does for a playbook's become, with the prompt Ansible gives it and waits for.
+    script(stubs / "become", """#!/usr/bin/env bash
+while :; do case "$1" in -p) prompt=$2; shift 2 ;; -u) shift 2 ;; -*) shift ;; *) break ;; esac; done
+printf '%s' "$prompt" >&2; IFS= read -r got
+[ "$got" = "$(cat "$STUB/sudo.password")" ] || { echo "Sorry, try again." >&2; exit 1; }
+exec "$@"
+""")
+    (tmp / "play.yml").write_text("""- hosts: all
+  gather_facts: false
+  become: true
+  tasks:
+    - raw: echo "the playbook as root $((1 + 1))"
+""")
     (tmp / "sudo.password").write_text(SUDO)
     script(tmp / "review", """#!/usr/bin/env bash
 cp "$1" "$STUB/prompt.md"; [ -z "${EDIT:-}" ] || echo "more" >> "$EDIT"
@@ -202,23 +215,30 @@ ansible box.example -i box.example, -c local -e @"$RUN_ALL_SUDO_VARS" -m debug -
         check("three wrong passwords run nothing", code == 4 and "reached" not in shown, shown)
 
         # ansible-vault view masks the vault password in what it shows, so a sudo password must not be read with it.
-        def store(name, password):
+        def store(name, password, typed=VAULT):
             return terminal([SKILL / "passwords.py", "set", name],
-                            [("Vault password", VAULT), (f"sudo password on {name}", password), ("Again", password)], env)
+                            [("Vault password", typed), (f"sudo password on {name}", password), ("Again", password)], env)
 
-        def reaches(name, password):
+        def reaches(name, password, typed=VAULT):
             (tmp / "sudo.password").write_text(password)
             write(f"""{on} me@{name} 'echo "as root: $((1 + 1))"'
-ansible {name} -i {name}, -c local -e @"$RUN_ALL_SUDO_VARS" -m debug -a 'msg=length-{{{{ ansible_become_password | length }}}}-'""", password=True)
+ansible-playbook -v -i {name}, -c local -e @"$RUN_ALL_SUDO_VARS" -e ansible_become_exe={stubs}/become {tmp}/play.yml""", password=True)
             review()
-            code, shown = run(("Vault password", VAULT))
-            return code == 0 and "as root: 2" in shown and f"length-{len(password)}-" in shown, shown
+            code, shown = run(("Vault password", typed))
+            return code == 0 and "as root: 2" in shown and "the playbook as root 2" in shown, shown
 
         store("same", VAULT)
         store("within", f"a{VAULT}b")
         store("last", "another")
         check("a sudo password equal to the vault password is kept", *reaches("same", VAULT))
         check("a sudo password containing the vault password is kept", *reaches("within", f"a{VAULT}b"))
+        spaced = f" \t{VAULT}\t "
+        code, shown = store("outer", " \t in  side \t ", typed=spaced)
+        check("spaces around the vault password do not matter to set", code == 0 and "stored in" in shown, shown)
+        check("nor to a run; those in and around a sudo password are kept", *reaches("outer", " \t in  side \t ", typed=spaced))
+        (tmp / "sudo.password").write_text("in  side")
+        code, shown = run(("Vault password", VAULT))
+        check("a sudo password without its spaces is refused", code != 0 and "as root: 2" not in shown, shown)
         store("damaged", "x$REDACTED$")
         write("echo reached", password=True)
         review()
