@@ -1,28 +1,44 @@
 #!/usr/bin/env python3
-"""Claude Code hook that shows in agent-deck's Fleet which session waits for the Owner (#147).
+"""Claude Code hook that shows in agent-deck's Fleet which session waits for the Owner, and for what (#147, #149).
 
-agent-deck web's Fleet board files a session under "Needs input" by its `status` annotation, not by what its reply
-says. When the turn of a session agent-deck runs ends (Stop), this counts the requests the reply leaves for the Owner
-(owner_requests.py, as background-status does for cmux) and, when there are any, annotates the session. It takes the
-annotation off when a turn starts (UserPromptSubmit) and when a turn's reply leaves no request. SessionStart counts
-again from the transcript, as the session may now be on another conversation; a compaction changes nothing.
+agent-deck web's Fleet board files a session by its `status` annotation, not by what its reply says or what it runs,
+and shows its `headline`, else the purpose it was created with. When the turn of a session agent-deck runs ends
+(Stop), this annotates the session with:
 
-A status someone else set is never changed. The hook knows its own by the value: OURS is one of the spellings
-agent-deck takes for needs-input, written as nobody else would write it, so there is no record to keep in step.
+    status WAITING, headline    the reply leaves requests for the Owner (owner_requests.py, as background-status does
+                                for cmux); the headline is the first of them, after "(1/<n>)" when there are more
+    status WORKING              it leaves none, and background work it started goes on (background_work.py)
+
+It takes both off when a turn starts (UserPromptSubmit) and when a turn ends with neither. SessionStart looks again at
+the transcript, as the session may now be on another conversation; a compaction changes nothing. SessionEnd takes
+WORKING off, as the work ends with the process; what the Owner was asked still stands. Work that stops counting at a
+set time, such as a Monitor's expiry, leaves a process that checks again then; it only ever takes WORKING off.
+
+A status or headline someone else set is never changed. The hook knows its own status by the value: WAITING and
+WORKING are spellings agent-deck takes for needs-input and in-progress, written as nobody else would write them. It
+knows its own headline by the record it keeps for each agent-deck session, which also names the conversation and the
+claude process, so a check left for later stops when either has changed. One hook or check at a time reads and edits
+a session's annotations, so a check never takes off what a new turn has just set.
 
 It does nothing outside agent-deck (no AGENTDECK_INSTANCE_ID), in a subagent (its input has `agent_id`), and in a
 claude that another claude started, such as `claude -p` run from a tool, which inherits the session's
 AGENTDECK_INSTANCE_ID. It never fails a turn: errors go to stderr and it exits 0.
 """
+import contextlib
+import fcntl
 import json
 import os
 import subprocess
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import owner_requests  # noqa: E402
+from background_work import background_work  # noqa: E402
 
-OURS = "Waiting on you"  # agent-deck reads it as waiting-on-you, an alias of needs-input
+WAITING = "Waiting on you"  # agent-deck reads it as waiting-on-you, an alias of needs-input
+WORKING = "In flight"  # in-flight, an alias of in-progress
+HEADLINE_MAX = 200  # characters of the request
 
 
 def annotate(*args):
@@ -32,47 +48,165 @@ def annotate(*args):
     return json.loads(out).get("hints") or {}
 
 
-def nested():
-    """Whether another claude process runs above the one this hook belongs to."""
-    out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,comm="], check=True, capture_output=True, text=True,
-                         timeout=10).stdout
+def claudes_above():
+    """(pid, start) of each claude process above this hook, the nearest first; start is an epoch, to the second."""
+    out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,lstart=,comm="], check=True, capture_output=True, text=True,
+                         timeout=10, env={**os.environ, "LC_ALL": "C"}).stdout
     procs = {}
     for line in out.splitlines():
-        pid, ppid, comm = (line.split(None, 2) + ["", "", ""])[:3]
-        procs[pid] = (ppid, os.path.basename(comm.strip()))
-    pid, found = str(os.getppid()), 0
+        fields = line.split(None, 7)
+        if len(fields) == 8:
+            procs[fields[0]] = (fields[1], " ".join(fields[2:7]), os.path.basename(fields[7].strip()))
+    pid, found = str(os.getppid()), []
     while pid in procs:
-        ppid, name = procs.pop(pid)
-        found += name == "claude"
+        ppid, start, name = procs.pop(pid)
+        if name == "claude":
+            found.append((int(pid), time.mktime(time.strptime(start, "%a %b %d %H:%M:%S %Y"))))
         pid = ppid
-    return found > 1
+    return found
+
+
+def record_path():
+    return os.path.join(os.path.expanduser("~/.local/state/sohoffice-claude/fleet-status"),
+                        os.path.basename(os.environ["AGENTDECK_INSTANCE_ID"]))
+
+
+def read_record():
+    """What the hook left for this agent-deck session: {"run": [conversation, claude pid, its start], "headlines": its
+    own headlines that the session may show}."""
+    try:
+        with open(record_path()) as f:
+            record = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
+def write_record(record):
+    path = record_path()
+    tmp = f"{path}.{os.getpid()}"
+    with open(tmp, "w") as f:
+        json.dump(record, f)
+    os.replace(tmp, path)
+
+
+@contextlib.contextmanager
+def alone():
+    """Hold this agent-deck session's lock, waiting for another hook or check to let it go."""
+    os.makedirs(os.path.dirname(record_path()), exist_ok=True)
+    with open(f"{record_path()}.lock", "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
 
 
 def requests(event):
     """The requests the session leaves for the Owner after this event."""
-    if event.get("hook_event_name") == "UserPromptSubmit":
-        return 0
     if "last_assistant_message" in event:
-        return owner_requests.count(event["last_assistant_message"])
-    return owner_requests.from_transcript(event.get("transcript_path"))
+        return owner_requests.requests(event["last_assistant_message"])
+    return owner_requests.requests(owner_requests.reply_in(event.get("transcript_path"))[0])
 
 
-def main():
-    event = json.loads(sys.stdin.read() or "{}")
-    if not os.environ.get("AGENTDECK_INSTANCE_ID") or event.get("agent_id") or event.get("source") == "compact":
+def headline(asked):
+    """The first request, on one line, after "(1/<n>)" when there are more; None when there is none to show."""
+    if not asked or not asked[0]:
+        return None
+    text = asked[0] if len(asked[0]) <= HEADLINE_MAX else asked[0][:HEADLINE_MAX - 1].rstrip() + "…"
+    return f"(1/{len(asked)}) {text}" if len(asked) > 1 else text
+
+
+def work_left(event, since):
+    """Whether background work this claude process started goes on, and when to check again (an epoch), or None."""
+    try:
+        with open(event.get("transcript_path"), errors="replace") as f:
+            kind, until = background_work(f, since, time.time())
+    except (OSError, TypeError):
+        return False, None
+    return kind is not None, until
+
+
+def later(event, run, at):
+    """Leave a process that checks again at `at`, detached so the hook returns now."""
+    delay = max(0, at - time.time()) + 1
+    event = {"transcript_path": event.get("transcript_path")}
+    subprocess.Popen([sys.executable, os.path.abspath(__file__), "--again", str(delay), json.dumps(event),
+                      json.dumps(run)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
+def check_again(event, run):
+    """Take WORKING off when the work it stood for has stopped counting."""
+    if read_record().get("run") != run or annotate().get("status") != WORKING:
         return
-    if nested():
-        return
-    wanted, status = requests(event) > 0, annotate().get("status")
-    if wanted and not status:
-        annotate("--hint", f"status={OURS}")
-    elif not wanted and status == OURS:
+    working, until = work_left(event, run[2]) if alive(run[1]) else (False, None)
+    if not working:
         annotate("--unset", "status")
+    elif until is not None:
+        later(event, run, until)
+
+
+def check(event, claude):
+    name, hints, record = event.get("hook_event_name"), annotate(), read_record()
+    if name == "SessionEnd":
+        if hints.get("status") == WORKING:
+            annotate("--unset", "status")
+        return
+    asked, working, until = [], False, None
+    if name != "UserPromptSubmit":
+        asked = requests(event)
+        if not asked and claude:
+            working, until = work_left(event, claude[1])
+    status, title = WAITING if asked else WORKING if working else None, headline(asked)
+    now = {"status": hints.get("status"), "headline": hints.get("headline")}
+    if now["status"] not in (None, WAITING, WORKING):
+        status = now["status"]
+    ours = now["headline"] is None or now["headline"] in record.get("headlines", [])
+    if not ours:
+        title = now["headline"]
+    edits = []
+    for key, value in (("status", status), ("headline", title)):
+        if value != now[key]:
+            edits += ["--hint", f"{key}={value}"] if value else ["--unset", key]
+    run = [event.get("session_id"), *(claude or (None, None))]
+    # Written before the edit, with the headline it replaces, so the one shown is known whether the edit works or not.
+    kept = {"run": run, "headlines": sorted({now["headline"], title} - {None}) if ours else []}
+    if kept != record:
+        write_record(kept)
+    if edits:
+        annotate(*edits)
+    if status == WORKING and until is not None:
+        later(event, run, until)
+
+
+def main(argv):
+    if not os.environ.get("AGENTDECK_INSTANCE_ID"):
+        return
+    if len(argv) == 4 and argv[0] == "--again":
+        time.sleep(float(argv[1]))
+        with alone():
+            check_again(json.loads(argv[2]), json.loads(argv[3]))
+        return
+    event = json.loads(sys.stdin.read() or "{}")
+    if event.get("agent_id") or event.get("source") == "compact":
+        return
+    claudes = claudes_above()
+    if len(claudes) < 2:
+        with alone():
+            check(event, claudes[0] if claudes else None)
 
 
 if __name__ == "__main__":
     try:
-        main()
+        main(sys.argv[1:])
     except Exception as e:  # A broken hook must not stop a turn.
         print(f"fleet-status: {e}", file=sys.stderr)
     sys.exit(0)
