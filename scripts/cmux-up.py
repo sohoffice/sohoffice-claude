@@ -217,14 +217,16 @@ def main():
                      or t["conversation"] in names), None)
 
     started = {}  # The roles whose claude runs in this machine's agent-deck.
-    if specs:
+    if specs or in_deck:  # With every role on another machine, run-deck-up still mirrors them here.
         started = deck_sessions(folder)
         live = live_local_names(history) if in_deck or started else {}
         in_tabs = {s["role"]: ref for s in all_specs if (ref := role_tab(live, project, s["role"]))}
         if in_deck:
-            # A role still running in a tab is not started a second time.
+            # A role that runs, in a tab or in agent-deck, is not started a second time: run-deck-up looks at one group
+            # and one record per title, so it could take a stopped record of the role, or none, for the role.
+            running = [*in_tabs, *(s["role"] for s in specs if s["role"] in started and s["role"] not in in_tabs)]
             up = [str(Path(__file__).resolve().with_name("deck-up.py")), *(["-n"] if opts.dry_run else []),
-                  *[a for role in in_tabs for a in ("--skip", role)], str(folder)]
+                  *[a for role in running for a in ("--skip", role)], str(folder)]
             print(shlex.join(["run-deck-up", *up[1:]]))
             failed |= subprocess.run([sys.executable, *up]).returncode != 0
             started = deck_sessions(folder)

@@ -239,6 +239,22 @@ class AgentDeckTest(unittest.TestCase):
         self.assertEqual((code, self.deck_up), (0, [[str(self.folder)]]))
         self.assertIn("attach - abc-1", self.opened(calls)[0])
 
+    def test_the_launcher_field_leaves_a_running_session_out_of_the_start(self):
+        self.manifest(launcher="agent-deck")
+        for other in ([], [self.session("old", running=False)], [self.session("old", running=False, group="b")]):
+            with self.subTest(other=other):
+                self.deck, self.deck_up = [self.session(), *other], []
+                code, calls, _ = self.up()
+                self.assertEqual((code, self.deck_up), (0, [["--skip", "developer", str(self.folder)]]))
+                self.assertIn("attach - abc-1", self.opened(calls)[0])
+
+    def test_the_launcher_field_mirrors_a_project_with_remote_roles_only(self):
+        self.manifest(launcher="agent-deck", sessions=[{"role": "developer", "machine": "host1"}])
+        with mock.patch.object(cmux_up, "remote_machine", return_value=False) as remote:
+            self.up()
+        self.assertEqual(self.deck_up, [[str(self.folder)]])
+        remote.assert_called_once()
+
     def test_a_workspace_that_closed_meanwhile_is_created_again(self):
         self.manifest(launcher="agent-deck")
         self.surfaces = [self.attached()]
