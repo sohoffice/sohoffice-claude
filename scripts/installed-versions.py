@@ -26,6 +26,8 @@ COPIES = [
     ("rules (Antigravity)", "deploy-skills", {"global/AGENTS.md": ".gemini/config/AGENTS.md"}),
     ("md-preview", "install-md-preview", {"md-preview/md-preview": ".claude/md-preview/md-preview"}),
     ("slides", "install-slides", {"slides/slides": ".claude/slides/slides"}),
+    ("agent-deck-web", "install-agent-deck-web",
+     {"agent-deck-web/config.toml": ".config/agent-deck-web/agent-deck/config.toml"}),
     ("role-context", "install-role-context", {"role-context/role-context": ".claude/role-context/role-context"}),
     ("compact-language", "install-compact-language",
      {"compact-language/compact-language": ".claude/compact-language/compact-language"}),

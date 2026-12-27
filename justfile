@@ -42,6 +42,10 @@ install-md-preview:
 install-slides:
     @slides/install.sh
 
+# Write agent-deck web's own settings and token to ~/.config/agent-deck-web and (re)start its service, local.agent-deck-web, on 127.0.0.1:8420; mode is read-only (default) or input, which lets the page type into sessions
+install-agent-deck-web mode="read-only":
+    @agent-deck-web/install.sh "{{mode}}"
+
 # Keep an SSH tunnel to another machine's md-preview, on 127.0.0.1:<port> here: just install-md-preview-tunnel agent@modern-caffeine 18721
 install-md-preview-tunnel dest port:
     @md-preview/install-tunnel.sh "{{dest}}" "{{port}}"

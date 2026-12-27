@@ -65,8 +65,8 @@ class RemoteTabTitleTest(unittest.TestCase):
         tab = {"ref": "surface:1", "type": "terminal", "title": title, "tty": "ttys001"}
         ws = {"ref": "workspace:1", "title": "myapp", "surfaces": [tab]}
         with mock.patch.dict(cmux_up.os.environ, {"SOHOFFICE_REMOTE_USER": "agent"}), \
-                mock.patch.object(cmux_up, "key_problem", return_value=None), \
-                mock.patch.object(cmux_up, "connect_problem", return_value=None), \
+                mock.patch("remote_sessions.key_problem", return_value=None), \
+                mock.patch("remote_sessions.connect_problem", return_value=None), \
                 mock.patch.object(cmux_up, "live_local_names", return_value={}), \
                 mock.patch.object(cmux_up, "tty_commands",
                                   return_value=["ssh -t agent@host1 bash -lc 'agent-deck session attach abc-1'"]), \
