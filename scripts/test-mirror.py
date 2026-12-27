@@ -13,6 +13,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -88,6 +89,8 @@ class CopyHintsTest(unittest.TestCase):
 class CountTest(unittest.TestCase):
     """The number of requests in front of a name in agent-deck's list, whose sessions are self.titles."""
 
+    read_state = staticmethod(remote.read_state)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -131,19 +134,61 @@ class CountTest(unittest.TestCase):
 
     def test_what_cannot_be_read_leaves_the_name(self):
         self.titles["m1"] = "(3) developer @host1"
-        self.assertEqual(self.mirrored(None, self.read("offline"), self.read("idle", stamp=None)),
-                         ["(3) developer @host1"] * 3)
+        no_transcript = ("idle", 0, None, {})
+        self.assertEqual(self.mirrored(None, self.read("offline"), self.read("idle", stamp=None), no_transcript),
+                         ["(3) developer @host1"] * 4)
+
+    def test_a_transcript_that_cannot_be_read_is_not_one_without_requests(self):
+        """With the real reader, run here."""
+        with tempfile.TemporaryDirectory() as tmp:
+            there, empty, denied = (Path(tmp) / n for n in ("there.jsonl", "empty.jsonl", "denied.jsonl"))
+            there.write_text(json.dumps({"type": "assistant", "uuid": "u1", "message": {"content": [
+                {"type": "text", "text": "### Actions required from you\n\n1. Merge\n"}]}}) + "\n")
+            empty.write_text("")
+            denied.write_text(there.read_text())
+            denied.chmod(0)
+            for path, count in ((there, 1), (empty, 0), (denied, None), (Path(tmp) / "none.jsonl", None), (None, None)):
+                with self.subTest(path=path), mock.patch.object(remote, "read_state", self.read_state), \
+                        mock.patch.object(remote, "deck_read",
+                                          return_value=("idle", path and str(path), ["developer"], None)):
+                    self.assertEqual(remote.request_count(remote.HERE, "abc-1", {})[0], count)
 
     def test_requests_cleared_from_cmux_stay_off_the_mirror_until_a_new_reply(self):
-        remote.clear_count("agent@host1", "abc-1", "r1", "r1")
+        remote.clear_count("agent@host1", "abc-1", "r1")
         self.assertEqual(self.mirrored(self.read("idle", 3, "r1"), self.read("idle", 2, "r2")),
                          ["developer @host1", "(2) developer @host1"])
         self.assertEqual(self.titles["abc-1"], "(2) developer")  # The one on the other machine has its own hook.
 
     def test_requests_cleared_from_cmux_go_off_a_session_here(self):
-        remote.clear_count(remote.HERE, "abc-1", "r1", "r2")
-        self.assertEqual(self.titles["abc-1"], "(2) developer")  # A new reply came since.
-        remote.clear_count(remote.HERE, "abc-1", "r1", "r1")
+        self.reads = [self.read("idle", 2, "r1")]
+        self.assertTrue(remote.clear_count(remote.HERE, "abc-1", "r1"))
+        self.assertEqual(self.titles["abc-1"], "developer")
+
+    def test_clearing_is_tried_again_when_the_session_cannot_be_read(self):
+        self.reads = [self.read("idle", stamp=None)]
+        self.assertFalse(remote.clear_count(remote.HERE, "abc-1", "r1"))
+        self.assertEqual(self.titles["abc-1"], "(2) developer")
+
+    def test_a_reply_that_comes_while_the_last_one_is_cleared_keeps_its_requests(self):
+        """The hook puts the new reply's number on after report_status has read the old one, before it clears."""
+        self.titles["abc-1"], self.reads = "(3) developer", [self.read("idle", 3, "r1")]
+
+        def show_status(state, owner, reply, badge):
+            badge["cleared"] = "r1"
+            self.titles["abc-1"], self.reads = "(2) developer", [self.read("idle", 2, "r2")]
+        rounds = iter((False, False, True))
+        with mock.patch.object(remote, "show_status", show_status):
+            remote.report_status(remote.HERE, "abc-1", mock.Mock(is_set=lambda: next(rounds)))
+        self.assertEqual(self.titles["abc-1"], "(2) developer")
+
+    def test_clearing_waits_for_the_hook(self):
+        self.reads, done = [self.read("idle", 2, "r1")], threading.Event()
+        clearing = threading.Thread(target=lambda: (remote.clear_count(remote.HERE, "abc-1", "r1"), done.set()))
+        with deck_count.alone("abc-1"):
+            clearing.start()
+            self.assertFalse(done.wait(0.2))
+            self.assertEqual(self.titles["abc-1"], "(2) developer")
+        clearing.join(5)
         self.assertEqual(self.titles["abc-1"], "developer")
 
     def test_a_tab_records_what_was_cleared_on_it_and_knows_it_when_reopened(self):

@@ -7,6 +7,8 @@ itself starts with "(<n>) " is taken as one with a number.
 
 It also keeps which reply's requests the Owner cleared from cmux's sidebar (#124), so both show the same.
 """
+import contextlib
+import fcntl
 import json
 import os
 import re
@@ -32,6 +34,16 @@ def show_count(session_id, count):
     want = (f"({count}) " if count else "") + plain(title)
     if want != title:
         agent_deck("set", session_id, "title", want)
+
+
+@contextlib.contextmanager
+def alone(session_id):
+    """Hold the session's lock, which fleet-status takes for each hook too, waiting for whoever has it to let it go."""
+    folder = os.path.expanduser("~/.local/state/sohoffice-claude/fleet-status")
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, f"{os.path.basename(session_id)}.lock"), "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
 
 
 def cleared_path(session_id):

@@ -398,7 +398,7 @@ def remote_read(dest, path, last=None, names=(), tmux=None):
     the requests its last reply leaves for the Owner, 0 when the Owner has written since; the kind of background
     work it left going, "" for none, or None when that cannot be told, as when the transcript or the claude process
     in the tmux session is not found; and when a timed work stops counting (an epoch), or None. (None, 0, None,
-    None) when the machine cannot be read. The transcript is that of the conversation role-context recorded last
+    None) when the machine or the transcript cannot be read. The transcript is that of the conversation role-context recorded last
     for one of the session's names in path's project, else path. last is the result of the previous read: while
     its stamp is unchanged and no timed work has stopped counting, dest does not read the transcript again."""
     known = [last[0]] if last and last[0] and (last[3] is None or last[3] > time.time()) else []
@@ -474,7 +474,9 @@ def read_state(dest, session_id, last):
     transcript, given the one before."""
     state, path, names, tmux = deck_read(dest, session_id)
     owner, reply = 0, None
-    if state in TURN_OVER and path:
+    if state in TURN_OVER and not path:
+        last = {}
+    elif state in TURN_OVER:
         last = {path: remote_read(dest, path, last.get(path), names, tmux)}
         stamp, owner, work, _ = last[path]
         reply = reply_digest(stamp)
@@ -482,6 +484,11 @@ def read_state(dest, session_id, last):
         if work is not None and state != "waiting":
             state = work or "idle"
     return state, owner, reply, last
+
+
+def unread(state, last):
+    """Whether read_state could not tell the session's requests, so the 0 it gave says nothing."""
+    return state == "offline" or (state in TURN_OVER and not (last and all(read[0] for read in last.values())))
 
 
 def report_status(dest, session_id, stop):
@@ -496,19 +503,28 @@ def report_status(dest, session_id, stop):
         show_status(state, owner, reply, badge)
         if badge.get("cleared") != told:
             try:
-                clear_count(dest, session_id, badge["cleared"], reply)
-                told = badge["cleared"]
+                if clear_count(dest, session_id, badge["cleared"]):
+                    told = badge["cleared"]
             except (OSError, subprocess.SubprocessError, ValueError):
                 pass  # The next round tries again.
         stop.wait(OFFLINE_POLL_SECONDS if state == "offline" else POLL_SECONDS)
 
 
-def clear_count(dest, session_id, cleared, reply):
-    """Take the requests cleared from the sidebar off agent-deck's list too (#159). reply is the session's last one:
-    when it is not the one cleared, the number in the list is another's. A mirror reads the record itself."""
-    deck_count.clear(session_id, cleared)
-    if dest == HERE and reply == cleared:
-        deck_count.show_count(session_id, 0)
+def clear_count(dest, session_id, cleared):
+    """Take the requests of the reply cleared from the sidebar off agent-deck's list too (#159); False when the
+    session cannot be read, to be tried again. A mirror reads the record itself. For a session here, its last reply is
+    read again while the fleet-status hook waits: once it is another, the number in the list is that one's."""
+    if dest != HERE:
+        deck_count.clear(session_id, cleared)
+        return True
+    with deck_count.alone(session_id):
+        deck_count.clear(session_id, cleared)
+        state, _, reply, last = read_state(dest, session_id, {})
+        if unread(state, last):
+            return False
+        if reply == cleared:
+            deck_count.show_count(session_id, 0)
+    return True
 
 
 # The annotations a mirror copies: the column of the web's Fleet the session is in, and what its card shows.
@@ -576,7 +592,7 @@ def request_count(dest, session_id, last):
     """(count, last): the requests the session on dest leaves for the Owner, without those cleared from the sidebar,
     or None when they cannot be read, and read_state's last."""
     state, owner, reply, last = read_state(dest, session_id, last)
-    if state == "offline" or (state in TURN_OVER and any(read[0] is None for read in last.values())):
+    if unread(state, last):
         return None, last
     return 0 if reply and reply == deck_count.cleared(session_id) else owner, last
 

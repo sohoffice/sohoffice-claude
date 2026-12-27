@@ -28,8 +28,6 @@ It does nothing outside agent-deck (no AGENTDECK_INSTANCE_ID), in a subagent (it
 claude that another claude started, such as `claude -p` run from a tool, which inherits the session's
 AGENTDECK_INSTANCE_ID. It never fails a turn: errors go to stderr and it exits 0.
 """
-import contextlib
-import fcntl
 import json
 import os
 import subprocess
@@ -93,15 +91,6 @@ def write_record(record):
     with open(tmp, "w") as f:
         json.dump(record, f)
     os.replace(tmp, path)
-
-
-@contextlib.contextmanager
-def alone():
-    """Hold this agent-deck session's lock, waiting for another hook or check to let it go."""
-    os.makedirs(os.path.dirname(record_path()), exist_ok=True)
-    with open(f"{record_path()}.lock", "w") as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
-        yield
 
 
 def last_reply(event):
@@ -201,7 +190,7 @@ def main(argv):
         return
     if len(argv) == 4 and argv[0] == "--again":
         time.sleep(float(argv[1]))
-        with alone():
+        with deck_count.alone(os.environ["AGENTDECK_INSTANCE_ID"]):
             check_again(json.loads(argv[2]), json.loads(argv[3]))
         return
     event = json.loads(sys.stdin.read() or "{}")
@@ -209,7 +198,7 @@ def main(argv):
         return
     claudes = claudes_above()
     if len(claudes) < 2:
-        with alone():
+        with deck_count.alone(os.environ["AGENTDECK_INSTANCE_ID"]):
             check(event, claudes[0] if claudes else None)
 
 
