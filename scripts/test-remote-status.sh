@@ -353,4 +353,17 @@ for result in (Failed, Done):
     r.show_status('idle', 2, 'r1', badge)
 print(badge)")"
 
+# This machine's own agent-deck, "-" in the destination's place, is read without ssh, which would fail here.
+cat > "$tmp/bin/agent-deck" <<'EOF'
+#!/usr/bin/env bash
+[ "$1" = list ] && printf '%s' "$DECK"
+[ "$1 $2" = "session attach" ] && echo "attached $3"
+exit 0
+EOF
+chmod +x "$tmp/bin/agent-deck"
+expect "a session of this machine" running "$(DECK='[{"id":"abc-123","status":"running"}]' UNREACHABLE=1 \
+  run 'from remote_sessions import deck_status; print(deck_status("-", "abc-123"))')"
+expect "attaching to a session of this machine" "attached abc-123" "$(UNREACHABLE=1 \
+  run 'from remote_sessions import attach_loop; attach_loop("-", "abc-123")')"
+
 exit $failed

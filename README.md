@@ -177,7 +177,18 @@ run-cmux-up --restart   # 參數不對的本機分頁也關掉重開，接回原
 - **claude 已結束的分頁：** 關掉後重開，接回同一段對話。
 - **還沒有分頁的角色：** 續用這個資料夾裡名稱是 `<project> <role>` 或 `<role>` 的對話：先用 role-context 記錄的那段，沒有記錄才用最近寫入的一段（見上面的「角色的對話」）。都找不到才建立全新的 session，並送出站立訊息。
 - **等待啟動：** 每個新開的分頁要等 claude 顯示提示列才處理下一個，所以每個角色可能要等幾十秒。90 秒內沒出現就列出來，並以 exit 1 結束。
-- 同一個專案只用一種方式啟動：cmux、agent-deck 或 VS Code 擴充套件擇一，否則每個角色會有兩個 session。
+- 同一個專案只用一種方式啟動 claude：cmux、agent-deck 或 VS Code 擴充套件擇一，否則每個角色會有兩個 session。在 agent-deck 啟動的角色，cmux 仍然可以開分頁接上，見下一節。
+- 測試：`python3 -B scripts/test-cmux-up.py` 以假的 cmux、agent-deck、ps 驗證，不啟動任何東西。
+
+### 在本機 agent-deck 裡跑的角色
+
+想在 Mac 的 cmux 工作，又能從 iPad 的 [agent-deck-web](agent-deck-web/README.md) 操作同一個 session 時，讓角色在這台 Mac 的 agent-deck 裡跑，cmux 只開分頁接上（#154）。兩邊看到的是同一個畫面，都能打字。
+
+- **怎麼判斷：** agent-deck 裡有標題是 `role`、路徑是這個專案資料夾、工具是 `claude`、沒有封存，而且 tmux session 還在的 session，`run-cmux-up` 就替那個角色開接上它的分頁，不另外啟動 claude。沒在跑的記錄不算，角色照舊在 cmux 分頁裡啟動。
+- **`"launcher": "agent-deck"`：** 整個專案固定在 agent-deck 跑時，在 `sessions.json` 最外層加上這個欄位。Mac 重開機後 agent-deck 的 session 都停了，只看有沒有在跑的話，`run-cmux-up` 會改在分頁裡啟動 claude。有這個欄位時，它先執行 `run-deck-up`（包括別台機器角色的分身），再逐一接上；接不上（例如還在排隊）就列出來並以 exit 1 結束，不在分頁裡啟動 claude。VS Code 擴充套件不看這個欄位。
+- **分頁：** 標題 `<project> <role> @agent-deck`，執行 `scripts/remote_sessions.py attach - <id>`，也就是本機的 `agent-deck session attach <id>`，不經過 SSH。辨認分頁、重複執行、`Ctrl+Q`、標題後面的狀態和請求數，都和〈[別台機器上的角色](#別台機器上的角色)〉的分頁相同。關掉分頁，session 照跑；再執行一次就接回來。停掉 session，它的分頁過幾秒會自己關掉。
+- **同一角色有兩個 claude：** cmux 分頁裡也在跑，或 agent-deck 裡有兩個在跑時，列出它們並以 exit 1 結束，不替你選。角色從 cmux 移到 agent-deck 時，先等它閒置，再關掉它的分頁，然後啟動。原本的分頁裡 claude 已經結束的，接上之後由腳本關掉，免得 cmux 重開時又把那個 claude 接回來。
+- **`--restart`** 不作用在這些 session；要重啟用 `agent-deck session restart <id>`。
 
 ### 別台機器上的角色
 
