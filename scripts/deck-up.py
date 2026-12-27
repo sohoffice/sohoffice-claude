@@ -20,6 +20,8 @@ A session with a "machine" field runs only on the machine of that label ($SOHOFF
 the others as skipped. A machine with none, the Mac, starts them on their machine over SSH, with run-deck-up there, and
 gives each a mirror here: an agent-deck session titled "<role> @<machine>" that attaches to it with remote_sessions.py,
 so agent-deck web here shows it too.
+A session or mirror that agent-deck only queues, because the group is at its max_concurrent cap, is reported as such and
+the script exits 1; the cap is the user's setting and is never changed here.
 """
 import argparse
 import hashlib
@@ -69,6 +71,18 @@ def deck(*args):
     return subprocess.run(["agent-deck", *args], check=True, capture_output=True, text=True).stdout
 
 
+def report_start(tag, label, sid, group, result):
+    """Print how a start went, given agent-deck's JSON answer to it. Returns False when the session only queued:
+    agent-deck does that, with exit 0, when the group already runs as many sessions as its cap allows."""
+    if result.get("status") != "queued":
+        print(f"{tag} {label} ({sid})")
+        return True
+    raise_cap = shlex.join(["agent-deck", "group", "update", group, "--max-concurrent"])
+    print(f"{tag} queued, not started ({sid}); group {group} is at its cap of {result.get('max_concurrent', '?')} "
+          f"running sessions: raise it with `{raise_cap} <N>`, then run again", file=sys.stderr)
+    return False
+
+
 def is_mirror(session):
     """Whether the session runs `remote_sessions.py mirror`, from whichever checkout."""
     try:
@@ -80,7 +94,7 @@ def is_mirror(session):
 
 def mirror(tag, title, dest, remote_id, folder, group, existing, dry_run):
     """Stand up the agent-deck session that mirrors the session remote_id on dest. One that already does is left
-    alone. Returns False when another session has the title."""
+    alone. Returns False when another session has the title, or when the mirror only queued."""
     current = existing.get(title)
     if current and not is_mirror(current):
         print(f"{tag} not mirrored; session {current['id']} has the title {title} but is no mirror", file=sys.stderr)
@@ -110,10 +124,8 @@ def mirror(tag, title, dest, remote_id, folder, group, existing, dry_run):
     # agent-deck takes a command whose path contains "claude", as this repository's does, for a claude session, whose
     # flags and resume do not fit it. Only `session set` corrects that, so the session is not made with `launch`.
     run("session", "set", sid, "tool", "shell")
-    run("session", *(["restart", "--force"] if running else ["start"]), sid)
-    if not dry_run:
-        print(f"{tag} mirrored ({sid})")
-    return True
+    answer = run("session", *(["restart", "--force"] if running else ["start"]), sid, "--json")
+    return dry_run or report_start(tag, "mirrored", sid, group, json.loads(answer))
 
 
 def main():
@@ -231,7 +243,7 @@ def main():
             print(f"{tag} already running ({current['id']})")
             continue
         if current:
-            cmd = ["session", "start", current["id"]]
+            cmd = ["session", "start", current["id"], "--json"]
             label = "started"
             # agent-deck resumes the conversation it recorded, which a /clear or /resume in the session does not
             # update (#77): point it at the one role-context recorded last, when that is another.
@@ -283,12 +295,11 @@ def main():
             print(quoted(cmd))
             existing.setdefault(role, {"id": f"<{role}>", "tool": "claude"})
             continue
-        out = deck(*cmd)
+        result = json.loads(deck(*cmd))
         if not current:
-            current = json.loads(out)
-            current = current.get("session", current)
+            current = result.get("session", result)
             existing[role] = current
-        print(f"{tag} {label} ({current.get('id', '?')})")
+        failed = not report_start(tag, label, current.get("id", "?"), group, result) or failed
 
     own = {s["role"] for s in specs}
 

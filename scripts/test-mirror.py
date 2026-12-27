@@ -140,13 +140,13 @@ class MirrorLoopTest(unittest.TestCase):
 class StandUpMirrorTest(unittest.TestCase):
     FOLDER = Path("/work/demo")
 
-    def mirror(self, current=None, alive=False, dry_run=False, remote_id="abc-1"):
+    def mirror(self, current=None, alive=False, dry_run=False, remote_id="abc-1", start=()):
         """(whether mirror succeeded, the agent-deck commands it ran, what it printed)."""
         calls, out = [], io.StringIO()
 
         def deck(*args):
             calls.append(list(args))
-            return json.dumps({"id": "m1"})
+            return json.dumps({"id": "m1", **dict(start if args[:2] == ("session", "start") else ())})
         existing = {"developer @host1": current} if current else {}
         with mock.patch.object(deck_up, "deck", deck), mock.patch.object(deck_up, "alive", return_value=alive), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
@@ -167,20 +167,34 @@ class StandUpMirrorTest(unittest.TestCase):
         self.assertEqual(calls, [
             ["add", "/work/demo", "-t", "developer @host1", "-g", "demo", "--no-parent", "--json"],
             ["session", "set", "m1", "command", self.command()],
-            ["session", "set", "m1", "tool", "shell"], ["session", "start", "m1"]])
+            ["session", "set", "m1", "tool", "shell"], ["session", "start", "m1", "--json"]])
 
     def test_a_running_one_is_left_alone(self):
         self.assertEqual(self.mirror(self.session(), alive=True), (True, [], "developer: already mirrored (m1)\n"))
 
     def test_a_stopped_one_is_started(self):
         _, calls, _ = self.mirror(self.session())
-        self.assertEqual(calls[-1], ["session", "start", "m1"])
+        self.assertEqual(calls[-1], ["session", "start", "m1", "--json"])
         self.assertNotIn("add", [c[0] for c in calls])
+
+    def test_one_queued_at_the_groups_cap_is_no_success(self):
+        queued = {"status": "queued", "max_concurrent": 1}
+        for current in (None, self.session()):
+            ok, calls, out = self.mirror(current, start=queued)
+            self.assertFalse(ok)
+            self.assertEqual(out, "developer: queued, not started (m1); group demo is at its cap of 1 running "
+                             "sessions: raise it with `agent-deck group update demo --max-concurrent <N>`, then run "
+                             "again\n")
+            self.assertNotIn("group", [c[0] for c in calls])
+
+    def test_one_that_starts_is_reported_as_mirrored(self):
+        ok, _, out = self.mirror()
+        self.assertEqual((ok, out), (True, "developer: mirrored (m1)\n"))
 
     def test_one_of_another_remote_session_is_restarted_on_this_one(self):
         _, calls, _ = self.mirror(self.session("old-1"), alive=True)
         self.assertEqual(calls, [["session", "set", "m1", "command", self.command()],
-                                 ["session", "set", "m1", "tool", "shell"], ["session", "restart", "--force", "m1"]])
+                                 ["session", "set", "m1", "tool", "shell"], ["session", "restart", "--force", "m1", "--json"]])
 
     def test_another_session_with_the_title_is_left_alone(self):
         ok, calls, out = self.mirror({"id": "x1", "tool": "claude", "command": "claude"}, alive=True)
@@ -193,7 +207,7 @@ class StandUpMirrorTest(unittest.TestCase):
         self.assertIn("remote_sessions.py' mirror", session["command"])
         ok, calls, _ = self.mirror(session)
         self.assertTrue(ok)
-        self.assertEqual(calls[-1], ["session", "start", "m1"])
+        self.assertEqual(calls[-1], ["session", "start", "m1", "--json"])
 
     def test_dry_run_only_prints(self):
         ok, calls, out = self.mirror(dry_run=True)
