@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install fleet-status: copy it and background-status's owner_requests.py and background_work.py to
+# Install fleet-status: copy it and background-status's owner_requests.py, background_work.py and deck_count.py to
 # ~/.claude/fleet-status/ and register it in ~/.claude/settings.json as a Stop, UserPromptSubmit, SessionStart and
 # SessionEnd hook, keeping everything else in that file.
 # Safe to run again; run it after every change.
@@ -12,6 +12,7 @@ settings=$HOME/.claude/settings.json
 mkdir -p "$dest"
 install -m 644 "$here/../background-status/owner_requests.py" "$dest/owner_requests.py"
 install -m 644 "$here/../background-status/background_work.py" "$dest/background_work.py"
+install -m 644 "$here/../background-status/deck_count.py" "$dest/deck_count.py"
 install -m 755 "$here/fleet-status" "$dest/fleet-status"
 
 # Check that it runs before registering it: a subagent's input must print nothing and change nothing.

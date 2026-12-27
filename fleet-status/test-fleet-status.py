@@ -18,6 +18,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "background-status"))
+import owner_requests  # noqa: E402
+
 REQUEST = "Done.\n\n---\n\n### 需要您處理的事項\n\n1. **Merge** the PR\n"
 ASKED = {"status": "Waiting on you", "headline": "Merge the PR"}
 NO_REQUEST = "Done.\n\n1. one\n"
@@ -37,10 +40,18 @@ def monitor(task, seconds=None):
                 {"type": "tool_result", "tool_use_id": f"use-{task}"}]}}]
 
 
-# Keeps the hints in hints.json and logs each call; `annotate --self` edits them as the real one does.
+# Keeps the hints in hints.json and the title in title, and logs each call but those that read or set the title;
+# `annotate --self` edits the hints as the real one does.
 AGENT_DECK = """#!/usr/bin/env python3
 import json, os, sys
 home, args = os.environ["HOME"], sys.argv[1:]
+if args[:3] == ["session", "show", "abc-123"]:
+    print(json.dumps({"title": open(home + "/title").read()}))
+    sys.exit()
+if args[:4] == ["session", "set", "abc-123", "title"]:
+    open(home + "/title", "w").write(args[4])
+    print("{}")
+    sys.exit()
 with open(home + "/calls", "a") as f:
     f.write(" ".join(args) + "\\n")
 if os.path.exists(home + "/broken"):
@@ -86,6 +97,13 @@ class HookTest(unittest.TestCase):
         self.env = {**os.environ, "HOME": tmp.name, "PATH": f"{bin_}:{os.environ['PATH']}",
                     "AGENTDECK_INSTANCE_ID": "abc-123"}
         self.set(purpose="stand up")
+        self.title("orchestrator")
+
+    def title(self, new=None):
+        """The session's name in agent-deck, after setting it when new is given."""
+        if new is not None:
+            (self.home / "title").write_text(new)
+        return (self.home / "title").read_text()
 
     def set(self, **hints):
         (self.home / "hints.json").write_text(json.dumps(hints))
@@ -179,6 +197,45 @@ class HookTest(unittest.TestCase):
         self.set(status="Waiting on you", headline="set over ours")
         self.run_hook({"hook_event_name": "UserPromptSubmit"})
         self.assertEqual(self.hints(), {"headline": "set over ours"})
+
+    def test_the_name_starts_with_the_number_of_requests(self):
+        three = REQUEST + "2. **Close** it\n3. **Run** it\n"
+        for reply, want in ((three, "(3) orchestrator"), (three, "(3) orchestrator"), (REQUEST, "(1) orchestrator"),
+                            (NO_REQUEST, "orchestrator"), (REQUEST, "(1) orchestrator")):
+            self.stop(reply)
+            self.assertEqual(self.title(), want)
+        self.run_hook({"hook_event_name": "SessionEnd"})
+        self.assertEqual(self.title(), "(1) orchestrator")
+        self.run_hook({"hook_event_name": "UserPromptSubmit"})
+        self.assertEqual(self.title(), "orchestrator")
+
+    def test_a_name_changed_meanwhile_is_kept(self):
+        self.stop(REQUEST)
+        self.title("(1) lead (2)")
+        self.run_hook({"hook_event_name": "UserPromptSubmit"})
+        self.assertEqual(self.title(), "lead (2)")
+        self.stop(REQUEST)
+        self.title("chief")
+        self.run_hook({"hook_event_name": "UserPromptSubmit"})
+        self.assertEqual(self.title(), "chief")
+
+    def test_the_number_is_shown_beside_a_status_someone_else_set(self):
+        self.set(status="blocked", headline="theirs")
+        self.stop(REQUEST)
+        self.assertEqual((self.title(), self.hints()), ("(1) orchestrator", {"status": "blocked", "headline": "theirs"}))
+
+    def test_requests_cleared_from_cmux_are_not_counted_at_the_next_start(self):
+        reply = {"type": "assistant", "uuid": "u1", "message": {"content": [{"type": "text", "text": REQUEST}]}}
+        start = {"hook_event_name": "SessionStart", "source": "resume", "transcript_path": self.transcript(reply)}
+        self.run_hook(start)
+        self.assertEqual(self.title(), "(1) orchestrator")
+        cleared = self.home / ".local/state/sohoffice-claude/cleared-requests/abc-123"
+        cleared.parent.mkdir(parents=True)
+        cleared.write_text(owner_requests.digest(*owner_requests.reply_in(start["transcript_path"])) + "\n")
+        self.run_hook(start)
+        self.assertEqual((self.title(), self.hints()["status"]), ("orchestrator", "Waiting on you"))
+        self.run_hook({**start, "transcript_path": self.transcript({**reply, "uuid": "u2"})})
+        self.assertEqual(self.title(), "(1) orchestrator")
 
     def test_background_work_is_in_progress_unless_the_owner_is_asked(self):
         going = self.transcript(*monitor("m1"))

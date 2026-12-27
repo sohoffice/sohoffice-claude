@@ -6,6 +6,7 @@ counted.
 background-status imports it for a local session, remote_status.py for a session on another machine (#92), and
 fleet-status for a session agent-deck runs (#147), which also shows the first one (#149).
 """
+import hashlib
 import json
 import os
 import re
@@ -83,6 +84,11 @@ def reply_in(path):
     except (OSError, TypeError):
         return None, None
     return last_reply(lines[1:] if size > TAIL else lines)
+
+
+def digest(text, uuid):
+    """What tells a session's reply from its others, or None for no reply."""
+    return hashlib.sha256(f"{uuid} {text}".encode("utf-8", "replace")).hexdigest()[:16] if text else None
 
 
 def from_transcript(path):

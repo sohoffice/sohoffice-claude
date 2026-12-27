@@ -31,6 +31,10 @@ import subprocess
 import sys
 import time
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path += [HERE, os.path.join(HERE, "..", "background-status")]  # beside it when installed, else in the repository
+from deck_count import plain  # noqa: E402
+
 HOME = os.path.expanduser("~")
 CLAUDE_SESSIONS = os.path.join(HOME, ".claude", "sessions")
 CLAUDE_PROJECTS = os.path.join(HOME, ".claude", "projects")
@@ -362,7 +366,7 @@ def main():
     for s in sessions:
         if s.get("tool") != "claude" or s.get("status") in ("stopped", "error"):
             continue
-        if a.session and a.session not in (s.get("id", ""), s.get("title")) \
+        if a.session and a.session != s.get("id", "") and plain(a.session) != plain(s.get("title")) \
                 and not s.get("id", "").startswith(a.session):
             continue
         try:

@@ -170,6 +170,12 @@ class AgentDeckTest(unittest.TestCase):
             cmux_up.main()
         return end.exception.code, [c for c in self.calls if c[0] != "reorder-surface"], out.getvalue()
 
+    def test_a_session_whose_name_starts_with_its_requests_is_the_roles(self):
+        self.deck = [self.session(title="(3) developer")]
+        self.surfaces.append(self.attached(title="myapp developer @agent-deck · idle · owner 3"))
+        code, calls, out = self.up()
+        self.assertEqual((code, calls), (0, []), out)
+
     def opened(self, calls):
         """The command of each tab opened."""
         return [c[c.index("--command") + 1] for c in calls if c[0] == "new-surface"]

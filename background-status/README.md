@@ -64,7 +64,7 @@ just install-background-status
 
 ## 等 Owner 處理的請求
 
-[fleet-status](../fleet-status/README.md) 用同樣的 `owner_requests.py` 和 `background_work.py`，在 agent-deck web 的 Fleet 標出等 Owner 和背景工作還在跑的 session；改了其中一支，兩個元件都要重新安裝。
+[fleet-status](../fleet-status/README.md) 用同樣的 `owner_requests.py` 和 `background_work.py`，在 agent-deck web 的 Fleet 標出等 Owner 和背景工作還在跑的 session；改了其中一支，兩個元件都要重新安裝。同一個資料夾的 `deck_count.py` 負責 agent-deck 清單裡名稱前面的件數（#159），這個 hook 不用它，用它的是 fleet-status、session-watchdog 和 `scripts/` 裡啟動 session 的腳本。
 
 `owner_requests.py` 數回覆裡留給 Owner 的請求，和 Owner 在「需要你做的事」底下看到的編號項目一樣多：
 

@@ -13,6 +13,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -20,6 +21,7 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import remote_sessions as remote  # noqa: E402
+import deck_count  # noqa: E402  (remote_sessions puts its folder on the path)
 
 loader = importlib.machinery.SourceFileLoader("deck_up", str(HERE / "deck-up.py"))
 deck_up = importlib.util.module_from_spec(importlib.util.spec_from_loader("deck_up", loader))
@@ -82,6 +84,127 @@ class CopyHintsTest(unittest.TestCase):
         self.fail = False
         remote.copy_hints("m1", {})
         self.assertEqual(self.now, {})
+
+
+class CountTest(unittest.TestCase):
+    """The number of requests in front of a name in agent-deck's list, whose sessions are self.titles."""
+
+    read_state = staticmethod(remote.read_state)
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.titles, self.reads = {"m1": "developer @host1", "abc-1": "(2) developer"}, []
+        for patch in (mock.patch.dict("os.environ", {"HOME": tmp.name}),
+                      mock.patch.object(deck_count, "agent_deck", self.agent_deck),
+                      mock.patch.object(remote, "remote_hints", side_effect=lambda *_: self.reads[0] and {}),
+                      mock.patch.object(remote, "copy_hints"),
+                      mock.patch.object(remote, "read_state", side_effect=lambda *_: self.reads[0])):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def agent_deck(self, verb, session_id, *args):
+        if verb == "set":
+            self.titles[session_id] = args[1]
+        return {"title": self.titles[session_id]}
+
+    def mirrored(self, *reads):
+        """The mirror's name after each round of report_hints, given what read_state answers in each; None for a
+        machine that cannot be reached."""
+        self.reads, names = list(reads), []
+
+        class Stop:
+            is_set = staticmethod(lambda: not self.reads)
+
+            @staticmethod
+            def wait(_):
+                self.reads.pop(0)
+                names.append(self.titles["m1"])
+        remote.report_hints("agent@host1", "abc-1", "m1", Stop)
+        return names
+
+    def read(self, state, owner=0, reply=None, stamp="s"):
+        return state, owner, reply, {"/t.jsonl": (stamp, owner, "", None)}
+
+    def test_a_mirror_follows_its_session(self):
+        self.assertEqual(
+            self.mirrored(self.read("idle", 3, "r1"), self.read("running"), self.read("waiting", 1, "r2"),
+                          self.read("idle", 0, "r3")),
+            ["(3) developer @host1", "developer @host1", "(1) developer @host1", "developer @host1"])
+
+    def test_what_cannot_be_read_leaves_the_name(self):
+        self.titles["m1"] = "(3) developer @host1"
+        no_transcript = ("idle", 0, None, {})
+        self.assertEqual(self.mirrored(None, self.read("offline"), self.read("idle", stamp=None), no_transcript),
+                         ["(3) developer @host1"] * 4)
+
+    def test_a_transcript_that_cannot_be_read_is_not_one_without_requests(self):
+        """With the real reader, run here."""
+        with tempfile.TemporaryDirectory() as tmp:
+            there, empty, denied = (Path(tmp) / n for n in ("there.jsonl", "empty.jsonl", "denied.jsonl"))
+            there.write_text(json.dumps({"type": "assistant", "uuid": "u1", "message": {"content": [
+                {"type": "text", "text": "### Actions required from you\n\n1. Merge\n"}]}}) + "\n")
+            empty.write_text("")
+            denied.write_text(there.read_text())
+            denied.chmod(0)
+            for path, count in ((there, 1), (empty, 0), (denied, None), (Path(tmp) / "none.jsonl", None), (None, None)):
+                with self.subTest(path=path), mock.patch.object(remote, "read_state", self.read_state), \
+                        mock.patch.object(remote, "deck_read",
+                                          return_value=("idle", path and str(path), ["developer"], None)):
+                    self.assertEqual(remote.request_count(remote.HERE, "abc-1", {})[0], count)
+
+    def test_requests_cleared_from_cmux_stay_off_the_mirror_until_a_new_reply(self):
+        remote.clear_count("agent@host1", "abc-1", "r1")
+        self.assertEqual(self.mirrored(self.read("idle", 3, "r1"), self.read("idle", 2, "r2")),
+                         ["developer @host1", "(2) developer @host1"])
+        self.assertEqual(self.titles["abc-1"], "(2) developer")  # The one on the other machine has its own hook.
+
+    def test_requests_cleared_from_cmux_go_off_a_session_here(self):
+        self.reads = [self.read("idle", 2, "r1")]
+        self.assertTrue(remote.clear_count(remote.HERE, "abc-1", "r1"))
+        self.assertEqual(self.titles["abc-1"], "developer")
+
+    def test_clearing_is_tried_again_when_the_session_cannot_be_read(self):
+        self.reads = [self.read("idle", stamp=None)]
+        self.assertFalse(remote.clear_count(remote.HERE, "abc-1", "r1"))
+        self.assertEqual(self.titles["abc-1"], "(2) developer")
+
+    def test_a_reply_that_comes_while_the_last_one_is_cleared_keeps_its_requests(self):
+        """The hook puts the new reply's number on after report_status has read the old one, before it clears."""
+        self.titles["abc-1"], self.reads = "(3) developer", [self.read("idle", 3, "r1")]
+
+        def show_status(state, owner, reply, badge):
+            badge["cleared"] = "r1"
+            self.titles["abc-1"], self.reads = "(2) developer", [self.read("idle", 2, "r2")]
+        rounds = iter((False, False, True))
+        with mock.patch.object(remote, "show_status", show_status):
+            remote.report_status(remote.HERE, "abc-1", mock.Mock(is_set=lambda: next(rounds)))
+        self.assertEqual(self.titles["abc-1"], "(2) developer")
+
+    def test_clearing_waits_for_the_hook(self):
+        self.reads, done = [self.read("idle", 2, "r1")], threading.Event()
+        clearing = threading.Thread(target=lambda: (remote.clear_count(remote.HERE, "abc-1", "r1"), done.set()))
+        with deck_count.alone("abc-1"):
+            clearing.start()
+            self.assertFalse(done.wait(0.2))
+            self.assertEqual(self.titles["abc-1"], "(2) developer")
+        clearing.join(5)
+        self.assertEqual(self.titles["abc-1"], "developer")
+
+    def test_a_tab_records_what_was_cleared_on_it_and_knows_it_when_reopened(self):
+        self.reads, given = [self.read("idle", 2, "r1")], []
+
+        def show_status(state, owner, reply, badge):
+            given.append(badge.get("cleared"))
+            badge["cleared"] = "r1"
+
+        def once():
+            rounds = iter((False, False, True))
+            return mock.Mock(is_set=lambda: next(rounds))
+        with mock.patch.object(remote, "show_status", show_status):
+            for _ in range(2):
+                remote.report_status(remote.HERE, "abc-1", once())
+        self.assertEqual((given, self.titles["abc-1"]), ([None, "r1"], "developer"))
 
 
 class RemoteHintsTest(unittest.TestCase):
@@ -218,7 +341,8 @@ class StandUpMirrorTest(unittest.TestCase):
 class MainTest(unittest.TestCase):
     """deck-up.py on a project with one role on host1 and one on host2."""
 
-    def run_main(self, label, *args):
+    def run_main(self, label, *args, listed=()):
+        """listed: the titles of the sessions agent-deck has in the folder."""
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp).resolve() / "demo"
             (folder / ".claude").mkdir(parents=True)
@@ -232,12 +356,20 @@ class MainTest(unittest.TestCase):
                 return machine == "host1", project, f"agent@{machine}", {s["role"]: "abc-1" for s in mspecs
                                                                           if s["role"] not in skip}
             def deck(*cmd):
-                return "[]" if cmd[0] == "list" else json.dumps({"id": "t1"})
+                if cmd[0] == "list":
+                    return json.dumps([{"id": t, "title": t, "path": str(folder), "group": "demo"} for t in listed])
+                return json.dumps({"id": "t1"})
+
+            def mirror(tag, title, dest, remote_id, folder, group, existing, dry_run):
+                mirrored.append(title)
+                self.mirror_of[title] = existing.get(title, {}).get("id")
+                return True
+            self.mirror_of = {}
             with mock.patch.object(deck_up, "deck", deck), \
                     mock.patch.dict(deck_up.os.environ, {"XDG_STATE_HOME": tmp, "HOME": tmp}), \
                     mock.patch.object(deck_up, "this_machine", return_value=label), \
                     mock.patch.object(deck_up, "stand_up", stand_up), \
-                    mock.patch.object(deck_up, "mirror", lambda tag, title, *_: mirrored.append(title) or True), \
+                    mock.patch.object(deck_up, "mirror", mirror), \
                     mock.patch.object(sys, "argv", ["deck-up.py", *args, str(folder)]), \
                     mock.patch.object(sys, "stdout", mock.Mock(wraps=out, write=out.write, reconfigure=lambda **_: None)), \
                     self.assertRaises(SystemExit) as end:
@@ -249,6 +381,10 @@ class MainTest(unittest.TestCase):
         self.assertEqual(stood_up, [("host1", ["developer"], []), ("host2", ["designer"], [])])
         self.assertEqual(mirrored, ["developer @host1", "designer @host2"])
         self.assertEqual(code, 1)  # host2 failed.
+
+    def test_a_mirror_named_with_its_requests_is_found(self):
+        self.run_main(None, listed=["(3) developer @host1"])
+        self.assertEqual(self.mirror_of, {"developer @host1": "(3) developer @host1", "designer @host2": None})
 
     def test_a_skipped_role_is_not_mirrored(self):
         stood_up, mirrored, _, _ = self.run_main(None, "--skip", "developer")

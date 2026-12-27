@@ -29,6 +29,8 @@ installation and tests. `just --list` lists the deploy and install commands.
   repository. After the merge, deploy from the main clone, `~/workspaces/sohoffice-claude`.
 - A component that a `just install-...` command installs runs from its installed copy: install it again from the main
   clone after the merge.
+- A change that concerns sessions, such as how they are started, named, watched or shown, covers both ways of running
+  them, agent-deck and cmux, on their own and together. Its issue says what each does, and it is tested in both.
 - The same scripts run on macOS and on Linux (the agent host); what differs is kept in the few places `README.md`'s
   〈在 macOS 和 Linux 上使用〉 names.
 - Code, comments, skills, `AGENTS.md` files and the commits on a branch are in English. READMEs, issues, PRs (whose

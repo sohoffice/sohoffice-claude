@@ -14,7 +14,8 @@ shows both (#151). It is given its own ID since agent-deck does not put it in th
 restarts a session. Nobody may be looking at it, so it never ends or prompts: whatever ends the attach, a dropped
 connection, a detach or a session that is not running there, it attaches again after a while. While it runs, it
 copies the session's `status` and `headline` annotations, which the web's Fleet shows, to its own session every 10
-seconds. A value someone else set on the mirror is left alone; a machine that cannot be reached changes nothing.
+seconds, and puts the number of requests the session leaves for the Owner in front of its own name (#159). A value
+someone else set on the mirror is left alone; a machine that cannot be reached changes nothing.
 
 Run as `remote_sessions.py attach <account>@<machine> <agent-deck session id>`, it is what a cmux tab runs: it
 attaches to the session and ends when the user detaches; when the connection drops, it says so and reconnects,
@@ -42,7 +43,9 @@ import threading
 import time
 from pathlib import Path
 
-from sessions_manifest import by_machine, parse_manifest, record_file
+from sessions_manifest import by_machine, parse_manifest, plain
+
+import deck_count  # in background-status, which sessions_manifest puts on the path
 
 # No ssh-agent forwarding and no port forwarding, whatever the ssh config says.
 SSH_OPTIONS = ["-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes"]
@@ -193,7 +196,7 @@ def stand_up(machine, mspecs, project, folder, dry_run, width, running_here, ski
     group = groups.pop() if len(groups) == 1 else rproject
     found = {}
     for role in there:
-        matches = [s for s in sessions if s.get("group") == group and s.get("title") == role]
+        matches = [s for s in sessions if s.get("group") == group and plain(s.get("title")) == role]
         if not matches and dry_run:
             print(f"{role}:".ljust(width) + f" gets attached once run-deck-up on {machine} has launched it")
         elif not matches:
@@ -226,17 +229,21 @@ OWNER_SUFFIX = re.compile(r" · owner \d+$")
 TURN_OVER = ("idle", "waiting", "subagent", "shell", "monitoring")
 BACKGROUND_STATUS = Path(__file__).resolve().parent.parent / "background-status"
 # The modules remote_status.py imports, sent ahead of it.
-REMOTE_MODULES = ("owner_requests", "background_work")
-# Sent first, run as `python3 - <record name>... -- <transcript> <tmux session> [<stamp>]`: it puts in the
+REMOTE_MODULES = ("owner_requests", "background_work", "deck_count")
+# Sent after them, run as `python3 - <name>... -- <transcript> <tmux session> [<stamp>]`: it puts in the
 # transcript's place that of the conversation role-context recorded last under one of the names in the
 # transcript's project, as sessions_manifest.recorded_conversation picks it, so remote_status.py reads that one.
 CURRENT_TRANSCRIPT = '''
 import os as _os, re as _re, sys as _sys
+from urllib.parse import unquote as _unquote
+from deck_count import plain as _plain
 def _current(path, names):
     folder, found = _os.path.dirname(path), []
     records = _os.path.join(_os.path.expanduser("~/.local/state/sohoffice-claude/conversations"),
                             _os.path.basename(folder))
-    for name in names:
+    for name in _os.listdir(records) if _os.path.isdir(records) else []:
+        if _plain(_unquote(name)) not in names:
+            continue
         record = _os.path.join(records, name)
         try:
             with open(record) as f:
@@ -316,8 +323,8 @@ def deck_status(dest, session_id):
 def deck_read(dest, session_id):
     """(status, transcript path, names, tmux session) of the session on dest: the status as deck_status gives it,
     the path agent-deck lists for its transcript on that machine, or None, the names the session may run under
-    there, its title alone and after its group, as run-deck-up names it, and the tmux session agent-deck runs it
-    in, or None."""
+    there, its title without the number of requests, alone and after its group, as run-deck-up names it, and the tmux
+    session agent-deck runs it in, or None."""
     out = shared_read(dest, "agent-deck list --json")
     if out is None or out.returncode != 0:
         return "offline", None, [], None
@@ -329,6 +336,7 @@ def deck_read(dest, session_id):
     if session is None:
         return "not running", None, [], None
     path, title, group, tmux = (session.get(k) for k in ("transcript_path", "title", "group", "tmux_session"))
+    title = plain(title)
     names = [n for n in (title, f"{group} {title}" if group and title else None) if isinstance(n, str) and n]
     tmux = tmux if isinstance(tmux, str) and SESSION_ID.match(tmux) else None
     return session_status(session), (path if isinstance(path, str) and path else None), names, tmux
@@ -375,14 +383,14 @@ def this_tab():
 
 
 def remote_script():
-    """The program remote_read runs on the machine: the CURRENT_TRANSCRIPT prelude, the modules remote_status.py
-    imports, then remote_status.py."""
+    """The program remote_read runs on the machine: the REMOTE_MODULES, the CURRENT_TRANSCRIPT prelude, then
+    remote_status.py."""
     load = ["import sys as _sys, types as _types"]
     for name in REMOTE_MODULES:
         source = (BACKGROUND_STATUS / f"{name}.py").read_text()
         load.append(f"_module = _types.ModuleType({name!r}); _sys.modules[{name!r}] = _module; "
                     f"exec(compile({source!r}, {name + '.py'!r}, 'exec'), _module.__dict__)")
-    return CURRENT_TRANSCRIPT + "\n".join(load) + "\n" + (BACKGROUND_STATUS / "remote_status.py").read_text()
+    return "\n".join(load) + CURRENT_TRANSCRIPT + (BACKGROUND_STATUS / "remote_status.py").read_text()
 
 
 def remote_read(dest, path, last=None, names=(), tmux=None):
@@ -390,12 +398,11 @@ def remote_read(dest, path, last=None, names=(), tmux=None):
     the requests its last reply leaves for the Owner, 0 when the Owner has written since; the kind of background
     work it left going, "" for none, or None when that cannot be told, as when the transcript or the claude process
     in the tmux session is not found; and when a timed work stops counting (an epoch), or None. (None, 0, None,
-    None) when the machine cannot be read. The transcript is that of the conversation role-context recorded last
+    None) when the machine or the transcript cannot be read. The transcript is that of the conversation role-context recorded last
     for one of the session's names in path's project, else path. last is the result of the previous read: while
     its stamp is unchanged and no timed work has stopped counting, dest does not read the transcript again."""
     known = [last[0]] if last and last[0] and (last[3] is None or last[3] > time.time()) else []
-    records = [record_file(Path(path).parent, name).name for name in names]
-    command = ["python3", "-", *records, "--", path, tmux or "-", *known]
+    command = ["python3", "-", *names, "--", path, tmux or "-", *known]
     if dest != HERE:
         command = ["ssh", *read_options(control_options()), "-o", "ControlMaster=no", dest,
                    login_shell(shlex.join(command))]
@@ -467,7 +474,9 @@ def read_state(dest, session_id, last):
     transcript, given the one before."""
     state, path, names, tmux = deck_read(dest, session_id)
     owner, reply = 0, None
-    if state in TURN_OVER and path:
+    if state in TURN_OVER and not path:
+        last = {}
+    elif state in TURN_OVER:
         last = {path: remote_read(dest, path, last.get(path), names, tmux)}
         stamp, owner, work, _ = last[path]
         reply = reply_digest(stamp)
@@ -477,16 +486,45 @@ def read_state(dest, session_id, last):
     return state, owner, reply, last
 
 
+def unread(state, last):
+    """Whether read_state could not tell the session's requests, so the 0 it gave says nothing."""
+    return state == "offline" or (state in TURN_OVER and not (last and all(read[0] for read in last.values())))
+
+
 def report_status(dest, session_id, stop):
     """Show the session's status on this tab every 10 seconds, every 60 while it is offline, until stop is set."""
     last = {}  # transcript path -> remote_read's result for it
-    badge = {}  # show_status's record of the requests on the title
+    told = deck_count.cleared(session_id)
+    badge = {"cleared": told}  # show_status's record of the requests on the title
     while not stop.is_set():
         state, owner, reply, last = read_state(dest, session_id, last)
         if stop.is_set():
             break
         show_status(state, owner, reply, badge)
+        if badge.get("cleared") != told:
+            try:
+                if clear_count(dest, session_id, badge["cleared"]):
+                    told = badge["cleared"]
+            except (OSError, subprocess.SubprocessError, ValueError):
+                pass  # The next round tries again.
         stop.wait(OFFLINE_POLL_SECONDS if state == "offline" else POLL_SECONDS)
+
+
+def clear_count(dest, session_id, cleared):
+    """Take the requests of the reply cleared from the sidebar off agent-deck's list too (#159); False when the
+    session cannot be read, to be tried again. A mirror reads the record itself. For a session here, its last reply is
+    read again while the fleet-status hook waits: once it is another, the number in the list is that one's."""
+    if dest != HERE:
+        deck_count.clear(session_id, cleared)
+        return True
+    with deck_count.alone(session_id):
+        deck_count.clear(session_id, cleared)
+        state, _, reply, last = read_state(dest, session_id, {})
+        if unread(state, last):
+            return False
+        if reply == cleared:
+            deck_count.show_count(session_id, 0)
+    return True
 
 
 # The annotations a mirror copies: the column of the web's Fleet the session is in, and what its card shows.
@@ -550,9 +588,19 @@ def copy_hints(own_id, hints):
         annotate(own_id, *edits)
 
 
+def request_count(dest, session_id, last):
+    """(count, last): the requests the session on dest leaves for the Owner, without those cleared from the sidebar,
+    or None when they cannot be read, and read_state's last."""
+    state, owner, reply, last = read_state(dest, session_id, last)
+    if unread(state, last):
+        return None, last
+    return 0 if reply and reply == deck_count.cleared(session_id) else owner, last
+
+
 def report_hints(dest, session_id, own_id, stop):
-    """Copy the session's annotations to the mirror every 10 seconds, every 60 while they cannot be read, until stop
-    is set."""
+    """Copy the session's annotations to the mirror, and put the number of requests it leaves for the Owner in front
+    of the mirror's name, every 10 seconds, every 60 while they cannot be read, until stop is set."""
+    last = {}
     while not stop.is_set():
         hints = remote_hints(dest, session_id)
         try:
@@ -560,6 +608,12 @@ def report_hints(dest, session_id, own_id, stop):
                 copy_hints(own_id, hints)
         except (OSError, subprocess.SubprocessError, ValueError):
             pass  # agent-deck did not answer here; the next round tries again.
+        try:
+            count, last = (None, last) if hints is None else request_count(dest, session_id, last)
+            if count is not None and not stop.is_set():
+                deck_count.show_count(own_id, count)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass
         stop.wait(OFFLINE_POLL_SECONDS if hints is None else POLL_SECONDS)
 
 

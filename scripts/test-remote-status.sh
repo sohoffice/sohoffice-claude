@@ -120,6 +120,9 @@ expect "no transcript path" None "$(path_read '[{"id":"abc-123","status":"waitin
 expect "session names" "['harness', 'duck-king harness']" \
   "$(DECK='[{"id":"abc-123","status":"waiting","title":"harness","group":"duck-king"}]' \
      run 'from remote_sessions import deck_read; print(deck_read("agent@modern-caffeine", "abc-123")[2])')"
+expect "session names without the number of requests" "['harness', 'duck-king harness']" \
+  "$(DECK='[{"id":"abc-123","status":"waiting","title":"(3) harness","group":"duck-king"}]' \
+     run 'from remote_sessions import deck_read; print(deck_read("agent@modern-caffeine", "abc-123")[2])')"
 expect "no names without a title" "[]" \
   "$(DECK='[{"id":"abc-123","status":"waiting","group":"duck-king"}]' \
      run 'from remote_sessions import deck_read; print(deck_read("agent@modern-caffeine", "abc-123")[2])')"
@@ -180,6 +183,7 @@ cleared=11111111-2222-3333-4444-555555555555
 one='{"type":"assistant","message":{"content":[{"type":"text","text":"### 需要你做的事\n\n1. **Approve**\n"}]}}'
 expect "the conversation recorded after a /clear" 1 "$(recorded harness $cleared "$one")"
 expect "recorded under the group's name" 1 "$(recorded "duck-king harness" $cleared "$one")"
+expect "recorded with the number of requests in the name" 1 "$(recorded "%283%29 harness" $cleared "$one")"
 expect "a record whose transcript is gone" 2 "$(recorded harness 99999999-2222-3333-4444-555555555555)"
 expect "a record of another session" 2 "$(recorded orchestrator $cleared "$one")"
 # newest <older name> <newer name>: with both names recorded, the newer record wins: the one under <newer name>

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Claude Code hook that shows in agent-deck's Fleet which session waits for the Owner, and for what (#147, #149).
+"""Claude Code hook that shows in agent-deck which session waits for the Owner, and for what (#147, #149, #159).
 
 agent-deck web's Fleet board files a session by its `status` annotation, not by what its reply says or what it runs,
 and shows its `headline`, else the purpose it was created with. When the turn of a session agent-deck runs ends
@@ -14,6 +14,10 @@ the transcript, as the session may now be on another conversation; a compaction 
 WORKING off, as the work ends with the process; what the Owner was asked still stands. Work that stops counting at a
 set time, such as a Monitor's expiry, leaves a process that checks again then; it only ever takes WORKING off.
 
+It also puts the number of requests in front of the session's name, "(3) orchestrator", which agent-deck's own list
+shows, and takes it off when a turn starts or ends without any (deck_count.py). Requests the Owner cleared from cmux's
+sidebar are not counted again when the session starts.
+
 A status or headline someone else set is never changed. The hook knows its own status by the value: WAITING and
 WORKING are spellings agent-deck takes for needs-input and in-progress, written as nobody else would write them. It
 knows its own headline by the record it keeps for each agent-deck session, which also names the conversation and the
@@ -24,8 +28,6 @@ It does nothing outside agent-deck (no AGENTDECK_INSTANCE_ID), in a subagent (it
 claude that another claude started, such as `claude -p` run from a tool, which inherits the session's
 AGENTDECK_INSTANCE_ID. It never fails a turn: errors go to stderr and it exits 0.
 """
-import contextlib
-import fcntl
 import json
 import os
 import subprocess
@@ -33,6 +35,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import deck_count  # noqa: E402
 import owner_requests  # noqa: E402
 from background_work import background_work  # noqa: E402
 
@@ -90,20 +93,11 @@ def write_record(record):
     os.replace(tmp, path)
 
 
-@contextlib.contextmanager
-def alone():
-    """Hold this agent-deck session's lock, waiting for another hook or check to let it go."""
-    os.makedirs(os.path.dirname(record_path()), exist_ok=True)
-    with open(f"{record_path()}.lock", "w") as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
-        yield
-
-
-def requests(event):
-    """The requests the session leaves for the Owner after this event."""
+def last_reply(event):
+    """(text, uuid) of the session's last reply after this event; a new reply comes without its uuid."""
     if "last_assistant_message" in event:
-        return owner_requests.requests(event["last_assistant_message"])
-    return owner_requests.requests(owner_requests.reply_in(event.get("transcript_path"))[0])
+        return event["last_assistant_message"], None
+    return owner_requests.reply_in(event.get("transcript_path"))
 
 
 def headline(asked):
@@ -160,9 +154,12 @@ def check(event, claude):
         if hints.get("status") == WORKING:
             annotate("--unset", "status")
         return
-    asked, working, until = [], False, None
+    asked, count, working, until = [], 0, False, None
     if name != "UserPromptSubmit":
-        asked = requests(event)
+        reply, uuid = last_reply(event)
+        asked = owner_requests.requests(reply)
+        cleared = uuid and owner_requests.digest(reply, uuid) == deck_count.cleared(os.environ["AGENTDECK_INSTANCE_ID"])
+        count = 0 if cleared else len(asked)
         if not asked and claude:
             working, until = work_left(event, claude[1])
     status, title = WAITING if asked else WORKING if working else None, headline(asked)
@@ -185,6 +182,7 @@ def check(event, claude):
         annotate(*edits)
     if status == WORKING and until is not None:
         later(event, run, until)
+    deck_count.show_count(os.environ["AGENTDECK_INSTANCE_ID"], count)
 
 
 def main(argv):
@@ -192,7 +190,7 @@ def main(argv):
         return
     if len(argv) == 4 and argv[0] == "--again":
         time.sleep(float(argv[1]))
-        with alone():
+        with deck_count.alone(os.environ["AGENTDECK_INSTANCE_ID"]):
             check_again(json.loads(argv[2]), json.loads(argv[3]))
         return
     event = json.loads(sys.stdin.read() or "{}")
@@ -200,7 +198,7 @@ def main(argv):
         return
     claudes = claudes_above()
     if len(claudes) < 2:
-        with alone():
+        with deck_count.alone(os.environ["AGENTDECK_INSTANCE_ID"]):
             check(event, claudes[0] if claudes else None)
 
 
