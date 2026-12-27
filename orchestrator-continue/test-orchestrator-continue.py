@@ -29,7 +29,9 @@ SCRIPT = Path(__file__).resolve().parent / "orchestrator-continue"
 # 2.1.355 (#97); `send-fails` makes a send fail, after writing a message to
 # the new conversation if `send-delivers` exists; `hand-clear` makes a refused /clear be followed by one the human
 # sends; `garbled` makes agent-deck's result for a /clear unreadable; `substate` holds what agent-deck sees. As
-# agent-deck, the /clear prints the JSON result of `session command --json`, with a `code` only on a failure. As tmux, it lists $STUB_PANE_PID as the agent-deck session's pane.
+# agent-deck, the /clear prints the JSON result of `session command --json`, with a `code` only on a failure. `mismatch` makes agent-deck type the /clear and
+# not submit it, as under the dark-ansi theme (#157). As tmux, it lists the pids in $STUB_PANE_PID as the agent-deck
+# session's panes, shows the file `screen` (the cursor, then the screen), and an Enter moves the session record.
 STUB = textwrap.dedent("""\
     #!/usr/bin/env python3
     import json, os, sys
@@ -42,7 +44,11 @@ STUB = textwrap.dedent("""\
         sys.exit(0)
     if args[:1] == ["list-panes"]:
         assert args[args.index("-t") + 1] == "=agentdeck_deck-1", args
-        print(os.environ["STUB_PANE_PID"])
+        for i, pid in enumerate(os.environ["STUB_PANE_PID"].split()):
+            print(pid, f"%{i}")
+        sys.exit(0)
+    if args[:1] == ["display-message"]:
+        print((stub / "screen").read_text())
         sys.exit(0)
     stdin = sys.stdin.read() if "-" in args else ""
     with open(stub / "calls.jsonl", "a") as f:
@@ -55,7 +61,10 @@ STUB = textwrap.dedent("""\
         result(ok=False, kind="clear", code=code, steps=list(steps))
         print(why, file=sys.stderr)
         sys.exit(1)
-    if args[:1] == ["send"] and args[-1] == "/clear\\\\n" or deck:
+    if deck and (stub / "mismatch").exists():
+        fail("composer does not hold exactly the typed command", "type_mismatch",
+             ["preflight: composer empty, idle", "typed \\"/clear \\""])
+    if args[:1] == ["send"] and args[-1] == "/clear\\\\n" or deck or args[:1] == ["send-keys"]:
         if (stub / "draft").exists():
             if (stub / "hand-clear").exists():
                 record = Path(os.environ["STUB_RECORD"])
@@ -81,6 +90,34 @@ STUB = textwrap.dedent("""\
                 f.write('{"type":"user","message":{"content":"next"}}\\n')
         fail("message may or may not have been queued")
 """)
+
+
+RULE = "\x1b[37m" + "─" * 40
+
+
+def screen(composer, cursor=(9, 2), mode=0):
+    """What the tmux call prints for a prompt holding `composer`, as Claude Code 2.1.358 draws it under dark-ansi."""
+    return f"{mode} {cursor[0]} {cursor[1]}\n\x1b[39m⏺ Done.\n{RULE}\n\x1b[39m❯\xa0{composer}\n{RULE}\n\x1b[39m  Opus\n"
+
+
+HINT = "\x1b[2m\x1b[37m[name]\x1b[0m"
+# Prompts that hold a person's text, or that are not on the cursor's line.
+DRAFTS = {
+    "text after it": screen("\x1b[94m/clear \x1b[39mfoo", (12, 2)),
+    "the hint's own text, typed": screen("\x1b[94m/clear \x1b[39m[name]", (15, 2)),
+    "the same, with the cursor moved back": screen("\x1b[94m/clear \x1b[39m[name]"),
+    "typed in a colour whose numbers have a 2": screen("\x1b[94m/clear \x1b[38;2;2;2;2m[name]"),
+    "text after the hint": screen(f"\x1b[94m/clear  {HINT} foo"),
+    "more spaces": screen(f"\x1b[94m/clear   {HINT}", (10, 2)),
+    "another command": screen(f"\x1b[94m/clean  {HINT}"),
+    "text before it": screen(f"x /clear  {HINT}", (11, 2)),
+    "a second line": screen("\x1b[94m/clear \x1b[39m\n  x"),
+    "a second line, the cursor on it": screen("\x1b[94m/clear \x1b[39m\n  x", (3, 3)),
+    "a line above": screen(f"x\n❯\xa0/clear  {HINT}", (9, 3)),
+    "nothing": screen("", (2, 2)),
+    "the cursor elsewhere": screen(f"\x1b[94m/clear  {HINT}", (9, 1)),
+    "the cursor on the last line": screen(f"\x1b[94m/clear  {HINT}", (9, 5)),
+}
 
 
 def load_module():
@@ -129,13 +166,13 @@ class Units(unittest.TestCase):
         with unittest.mock.patch.dict(os.environ, env, clear=True):
             self.assertEqual(self.m.where(500), ("cmux", "surface-1"))
             self.assertIsNone(self.m.where(600)[0])
-        self.m.AgentDeck.pane_pids = lambda self: {550}
+        self.m.AgentDeck.panes = lambda self: {550: "%1"}
         self.m.processes = lambda: {600: (550, "claude"), 700: (1, "claude")}
         with unittest.mock.patch.dict(os.environ, {**env, "AGENTDECK_INSTANCE_ID": "deck-1"}, clear=True):
             self.assertEqual(self.m.where(600), ("agent-deck", "deck-1"))  # an agent-deck session started from a tab
             self.assertIn("not in the tmux panes", self.m.where(700)[1])  # a claude that inherited the ID
             self.assertEqual(self.m.where(700, sending=False), ("agent-deck", "deck-1"))
-            self.m.AgentDeck.pane_pids = lambda self: {550, 560}
+            self.m.AgentDeck.panes = lambda self: {550: "%1", 560: "%2"}
             self.m.processes = lambda: {600: (550, "claude"), 610: (560, "/x/bin/claude --resume a")}
             self.assertIn("another claude process (pid 610)", self.m.where(600)[1])  # one in each of two panes
             self.assertIn("another claude process (pid 600)", self.m.where(610)[1])
@@ -151,15 +188,26 @@ class Units(unittest.TestCase):
         self.assertEqual(outcome('{"ok": false, "code": "verify_timeout"}'), self.m.UNSEEN)
         self.assertEqual(outcome('{"ok": false, "code": "dialog_open", "steps": ["typed", "submitted", "a dialog"]}'),
                          self.m.UNSEEN)  # a failure after the /clear was submitted
+        self.assertEqual(outcome('{"ok": false, "code": "type_mismatch", "steps": ["typed"]}'), self.m.TYPED)
         for refused in ('{"ok": false, "code": "composer_draft"}', '{"ok": false}', "[]", "not JSON", "",
                         '{"ok": false, "code": "dialog_open", "steps": ["typed", "a dialog is open"]}',
                         '{"ok": false, "code": "dialog_open", "steps": "submitted"}'):
             self.assertEqual(outcome(refused), self.m.REFUSED, refused)
         self.assertEqual(outcome("", 0), self.m.REFUSED)
 
+    def test_holds_only_clear(self):
+        def holds(shown):
+            where, _, rest = shown.partition("\n")
+            return self.m.holds_only_clear(rest, *map(int, where.split()[1:]))
+        self.assertTrue(holds(screen(f"\x1b[94m/clear  {HINT}")))
+        self.assertTrue(holds(screen(f"\x1b[94m/clear \x1b[39m {HINT}")))  # after a person deleted what they typed
+        self.assertTrue(holds(screen("\x1b[94m/clear \x1b[38;5;2;2m [name]\x1b[0m")))  # dim, after a colour's own 2
+        for what, shown in DRAFTS.items():
+            self.assertFalse(holds(shown), what)
+
     def test_agent_deck_missing(self):
         with unittest.mock.patch.dict(os.environ, {"PATH": "/nowhere"}):
-            self.assertEqual(self.m.AgentDeck("deck-1").pane_pids(), set())
+            self.assertEqual(self.m.AgentDeck("deck-1").panes(), {})
             self.assertIn("agent-deck reports the state ''", self.m.AgentDeck("deck-1").composer())
 
     def test_check_config(self):
@@ -565,6 +613,31 @@ class EndToEnd(unittest.TestCase):
         self.finished()
         self.assertIn("gave up: /clear was not sent", self.log())
         self.assertEqual(len(self.calls()), 1)
+
+    def test_agent_deck_clear_left_typed_with_only_its_hint_is_submitted(self):
+        self.use_agent_deck()
+        (self.stub / "mismatch").touch()
+        (self.stub / "screen").write_text(screen(f"\x1b[94m/clear  {HINT}"))
+        self.start("--next-file", str(self.proposal), "--now")
+        self.finished()
+        self.assertIn("Enter pressed", self.log())
+        self.assertIn("the conversation was cleared", self.log())
+        calls = [c["args"] for c in self.calls()]
+        self.assertEqual([c[:2] for c in calls], [["session", "command"], ["send-keys", "-t"], ["session", "send"]])
+        self.assertEqual(calls[1], ["send-keys", "-t", "%0", "Enter"])
+
+    def test_agent_deck_clear_left_typed_beside_a_draft_is_not_submitted(self):
+        self.use_agent_deck()
+        (self.stub / "mismatch").touch()
+        scrolled = screen(f"\x1b[94m/clear  {HINT}", mode=1)
+        for shown in (DRAFTS["text after it"], DRAFTS["the hint's own text, typed"], scrolled, "no such pane"):
+            (self.stub / "calls.jsonl").unlink(missing_ok=True)
+            (self.stub / "screen").write_text(shown)
+            self.start("--next-file", str(self.proposal), "--now")
+            self.finished()
+            self.assertIn("left as it is", self.log())
+            self.assertNotIn("the conversation was cleared", self.log())
+            self.assertEqual([c["args"][:2] for c in self.calls()], [["session", "command"]], shown)
 
     def test_agent_deck_clear_by_hand_after_a_refused_clear_gets_nothing(self):
         self.use_agent_deck()

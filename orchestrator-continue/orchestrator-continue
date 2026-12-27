@@ -203,8 +203,44 @@ def bash_commands(pid, procs):
 
 
 # What a backend says of the /clear it was given. After REFUSED it was not submitted or did not take, so a conversation
-# that changes then was cleared by someone else; after UNSEEN it was submitted, and not seen to take in time.
-SENT, UNSEEN, REFUSED = "sent", "unseen", "refused"
+# that changes then was cleared by someone else; after UNSEEN it was submitted, and not seen to take in time; after
+# TYPED it is in the composer, not submitted, because the backend took something else there for a person's text.
+SENT, UNSEEN, TYPED, REFUSED = "sent", "unseen", "typed", "refused"
+
+
+def cells(screen):
+    """The lines of a `tmux capture-pane -e` screen, each a list of (character, whether it is dim)."""
+    lines, dim = [[]], False  # the attributes carry over from one line to the next
+    for sgr, char in re.findall(r"\x1b\[([\d;:]*)m|([^\x1b])", screen):
+        if char == "\n":
+            lines.append([])
+        elif char:
+            lines[-1].append((char, dim))
+        else:
+            codes = sgr.split(";")
+            while codes:
+                code = codes.pop(0)
+                if code in ("38", "48", "58") and codes:  # a colour: its own numbers are not attributes
+                    del codes[:4 if codes[0] == "2" else 2]
+                elif code == "2":
+                    dim = True
+                elif code in ("", "0", "22"):
+                    dim = False
+    return lines
+
+
+def holds_only_clear(screen, x, y):
+    """Whether the composer, with the cursor at column x of line y, holds "/clear " and nothing a person typed.
+
+    Claude Code shows an argument hint, `[name]`, dim after it. Text someone typed is not dim, and moves the cursor;
+    a draft of more lines has no rule right above and below the cursor's line.
+    """
+    lines = cells(screen)
+    if not 0 < y < len(lines) - 1 or any(not line or line[0][0] != "─" for line in (lines[y - 1], lines[y + 1])):
+        return False
+    typed, hint = lines[y][:x], [cell for cell in lines[y][x:] if not cell[0].isspace()]
+    return (re.fullmatch(r"❯\s/clear ", "".join(char for char, _ in typed)) is not None
+            and not any(dim for _, dim in typed) and all(dim for _, dim in hint))
 
 
 class Cmux:
@@ -262,38 +298,63 @@ class AgentDeck:
         substate = self.show().get("substate", "")
         return None if substate == "idle-at-empty-prompt" else f"agent-deck reports the state {substate!r}, not idle"
 
-    def pane_pids(self):
-        """The pids of the processes the session's tmux panes run, or an empty set when they cannot be read."""
+    def tmux(self, *args):
+        """What a tmux command prints, or None when it fails. A "=" in `args` stands for the session's tmux session."""
         shown = self.show()
         if not shown.get("tmux_session"):
-            return set()
+            return None
         # Ask the same tmux server, with the same client, that agent-deck runs the session on.
         socket = ["-L", shown["tmux_socket_name"]] if shown.get("tmux_socket_name") else []
-        tmux = shown.get("tmux_binary") or "tmux"
         try:
-            r = subprocess.run([tmux, *socket, "list-panes", "-s", "-t", f"={shown['tmux_session']}",
-                                "-F", "#{pane_pid}"], capture_output=True, text=True)
+            r = subprocess.run([shown.get("tmux_binary") or "tmux", *socket,
+                                *(f"={shown['tmux_session']}" if arg == "=" else arg for arg in args)],
+                               capture_output=True, text=True)
         except OSError:
-            return set()
-        return {int(p) for p in r.stdout.split() if p.isdigit()} if r.returncode == 0 else set()
+            return None
+        return r.stdout if r.returncode == 0 else None
+
+    def panes(self):
+        """The session's tmux panes, as {pid of the process it runs: pane ID}, or {} when they cannot be read."""
+        out = self.tmux("list-panes", "-s", "-t", "=", "-F", "#{pane_pid} #{pane_id}") or ""
+        return {int(pid): pane for pid, pane in re.findall(r"^(\d+) (%\d+)$", out, re.M)}
 
     def clear(self):
         return subprocess.Popen(["agent-deck", "session", "command", self.target, "/clear", "--json"],
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
     def clear_outcome(self, r):
-        """SENT, UNSEEN or REFUSED, from the result `session command --json` prints.
+        """SENT, UNSEEN, TYPED or REFUSED, from the result `session command --json` prints.
 
         `ok` is true when the /clear took. A failure has a `code`, and `steps` lists what was done: one with the step
         `submitted`, such as `verify_timeout` or a `dialog_open` seen after it, may still have taken; one without, such
-        as `composer_draft`, typed nothing or did not submit it. A result that cannot be read counts as refused.
+        as `composer_draft`, typed nothing or did not submit it. `type_mismatch` typed it into an empty composer, and
+        then read more there than it typed. A result that cannot be read counts as refused.
         """
         result = json_object(r.stdout)
         if result.get("ok") is True:
             return SENT
         steps = result.get("steps")
         submitted = isinstance(steps, list) and "submitted" in steps
+        if result.get("code") == "type_mismatch" and not submitted:
+            return TYPED
         return UNSEEN if submitted or result.get("code") == "verify_timeout" else REFUSED
+
+    def submit_typed(self, pid):
+        """Press Enter on a /clear agent-deck typed and left, if nothing else is there; SENT or REFUSED.
+
+        Under Claude Code's `dark-ansi` theme, agent-deck takes the hint after "/clear " for a person's text (#157).
+        """
+        procs = processes()
+        pane = next((pane for shell, pane in self.panes().items() if runs_under(pid, {shell}, procs)), None)
+        if not pane:
+            return REFUSED
+        # One tmux call, so that the cursor and the screen are of the same moment.
+        where, _, screen = (self.tmux("display-message", "-p", "-t", pane, "#{pane_in_mode} #{cursor_x} #{cursor_y}",
+                                      ";", "capture-pane", "-e", "-p", "-t", pane) or "").partition("\n")
+        at = re.fullmatch(r"0 (\d+) (\d+)", where)  # 0: no one is scrolling back in it
+        if not at or not holds_only_clear(screen, int(at[1]), int(at[2])):
+            return REFUSED
+        return REFUSED if self.tmux("send-keys", "-t", pane, "Enter") is None else SENT
 
     def send_file(self, path):
         return subprocess.run(["agent-deck", "session", "send", self.target, "--no-tag", "--require-input-prompt",
@@ -516,7 +577,11 @@ def clear(pid, backend, before):
             r = subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
             log(f"/clear exit {r.returncode}: {(out + err).strip()[:500]}")
             outcome = backend.clear_outcome(r)
-            if outcome == REFUSED:
+            if outcome == TYPED and claude_state(pid).get("sessionId") == before:
+                outcome = backend.submit_typed(pid)
+                log("the prompt holds only the /clear and its hint: Enter pressed" if outcome == SENT
+                    else "the prompt may hold more than the /clear: left as it is")
+            if outcome in (TYPED, REFUSED):
                 log("gave up: /clear was not sent, for example because someone is typing in the prompt; nothing sent")
                 return None
             deadline = time.time() + (CLEAR_WAIT if outcome == SENT else min(CLEAR_WAIT, 10))
@@ -632,7 +697,7 @@ def where(claude, sending=True):
         target = env["AGENTDECK_INSTANCE_ID"]
         if not sending:
             return "agent-deck", target
-        panes, procs = AgentDeck(target).pane_pids(), processes()
+        panes, procs = AgentDeck(target).panes(), processes()
         if claude and runs_under(claude, panes, procs):
             others = sorted(p for p, (_, command) in procs.items()
                             if p != claude and is_claude(command) and runs_under(p, panes, procs))
