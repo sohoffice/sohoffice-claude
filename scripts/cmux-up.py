@@ -34,7 +34,7 @@ import time
 from pathlib import Path
 
 from remote_sessions import HERE, plain_title, stand_up
-from sessions_manifest import (STAND_UP, alive, by_machine, latest_conversation, launcher, read_manifest,
+from sessions_manifest import (STAND_UP, alive, by_machine, latest_conversation, launcher, plain, read_manifest,
                                recorded_conversation, role_prompt, this_machine, title_of, transcripts)
 
 ENV = {**os.environ, "CMUX_QUIET": "1"}  # Silence the legacy-command notices.
@@ -115,7 +115,8 @@ def tty_commands(surface):
 
 
 def deck_sessions(folder):
-    """{role: [session, ...]}: the claude sessions of this folder that run in this machine's agent-deck, by title."""
+    """{role: [session, ...]}: the claude sessions of this folder that run in this machine's agent-deck, by title,
+    without the number of requests in front of it."""
     if not shutil.which("agent-deck"):
         return {}
     out = subprocess.run(["agent-deck", "list", "--json"], capture_output=True, text=True)
@@ -124,7 +125,7 @@ def deck_sessions(folder):
     found = {}
     for s in json.loads(out.stdout):
         if s.get("path") == str(folder) and s.get("tool") == "claude" and not s.get("archived") and alive(s):
-            found.setdefault(s.get("title"), []).append(s)
+            found.setdefault(plain(s.get("title")), []).append(s)
     return found
 
 

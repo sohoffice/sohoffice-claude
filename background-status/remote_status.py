@@ -16,7 +16,6 @@ four words. Only work started since the claude process did counts: an earlier pr
 It needs nothing but Python 3 and tmux there, and runs after remote_sessions.py's CURRENT_TRANSCRIPT prelude, which
 puts the transcript of the conversation role-context recorded for the session in the transcript path's place (#93).
 """
-import hashlib
 import os
 import subprocess
 import sys
@@ -85,7 +84,7 @@ def main(path, tmux_session, known=None):
         except (OSError, TypeError):
             pass
     reply, uuid = owner_requests.reply_in(path)
-    digest = hashlib.sha256(f"{uuid} {reply}".encode("utf-8", "replace")).hexdigest()[:16] if reply else "-"
+    digest = owner_requests.digest(reply, uuid) or "-"
     return f"{stamp}:{digest} {owner_requests.count(reply)} {kind or '-'} {until if until is not None else '-'}"
 
 

@@ -187,13 +187,13 @@ class HalfWrittenRecord(Case):
     def state(self):
         return json.loads((self.dir / "state.json").read_text())
 
-    def run_once(self, record, sleep=lambda _: None):
+    def run_once(self, record, *args, sleep=lambda _: None):
         (self.records / "42.json").write_text(record)
         listed = mock.Mock(returncode=0, stdout=json.dumps([self.session]))
         out = io.StringIO()
         with mock.patch.object(watchdog.subprocess, "run", return_value=listed), \
                 mock.patch.object(watchdog.time, "sleep", side_effect=sleep), \
-                mock.patch("sys.argv", ["session-watchdog"]), contextlib.redirect_stdout(out):
+                mock.patch("sys.argv", ["session-watchdog", *args]), contextlib.redirect_stdout(out):
             watchdog.main()
         return out.getvalue()
 
@@ -209,6 +209,16 @@ class HalfWrittenRecord(Case):
     def test_a_record_that_becomes_whole_is_used(self):
         self.run_once("", sleep=lambda _: (self.records / "42.json").write_text(self.whole))
         self.assertEqual(len(self.sent), 1)
+
+    def test_a_session_is_picked_by_its_name_with_or_without_its_requests(self):
+        for listed, asked, sent in (("(3) orchestrator", "orchestrator", 1), ("orchestrator", "(3) orchestrator", 1),
+                                    ("(3) orchestrator", "s1", 1), ("(3) orchestrator", "developer", 0)):
+            with self.subTest(listed=listed, asked=asked):
+                self.sent.clear()
+                (self.dir / "state.json").unlink(missing_ok=True)
+                self.session["title"] = listed
+                self.run_once(self.whole, "--session", asked)
+                self.assertEqual(len(self.sent), sent)
 
     def test_one_notice_when_a_run_does_not_see_the_session_at_all(self):
         self.run_once(self.whole)

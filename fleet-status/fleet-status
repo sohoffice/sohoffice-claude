@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Claude Code hook that shows in agent-deck's Fleet which session waits for the Owner, and for what (#147, #149).
+"""Claude Code hook that shows in agent-deck which session waits for the Owner, and for what (#147, #149, #159).
 
 agent-deck web's Fleet board files a session by its `status` annotation, not by what its reply says or what it runs,
 and shows its `headline`, else the purpose it was created with. When the turn of a session agent-deck runs ends
@@ -13,6 +13,10 @@ It takes both off when a turn starts (UserPromptSubmit) and when a turn ends wit
 the transcript, as the session may now be on another conversation; a compaction changes nothing. SessionEnd takes
 WORKING off, as the work ends with the process; what the Owner was asked still stands. Work that stops counting at a
 set time, such as a Monitor's expiry, leaves a process that checks again then; it only ever takes WORKING off.
+
+It also puts the number of requests in front of the session's name, "(3) orchestrator", which agent-deck's own list
+shows, and takes it off when a turn starts or ends without any (deck_count.py). Requests the Owner cleared from cmux's
+sidebar are not counted again when the session starts.
 
 A status or headline someone else set is never changed. The hook knows its own status by the value: WAITING and
 WORKING are spellings agent-deck takes for needs-input and in-progress, written as nobody else would write them. It
@@ -33,6 +37,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import deck_count  # noqa: E402
 import owner_requests  # noqa: E402
 from background_work import background_work  # noqa: E402
 
@@ -99,11 +104,11 @@ def alone():
         yield
 
 
-def requests(event):
-    """The requests the session leaves for the Owner after this event."""
+def last_reply(event):
+    """(text, uuid) of the session's last reply after this event; a new reply comes without its uuid."""
     if "last_assistant_message" in event:
-        return owner_requests.requests(event["last_assistant_message"])
-    return owner_requests.requests(owner_requests.reply_in(event.get("transcript_path"))[0])
+        return event["last_assistant_message"], None
+    return owner_requests.reply_in(event.get("transcript_path"))
 
 
 def headline(asked):
@@ -160,9 +165,12 @@ def check(event, claude):
         if hints.get("status") == WORKING:
             annotate("--unset", "status")
         return
-    asked, working, until = [], False, None
+    asked, count, working, until = [], 0, False, None
     if name != "UserPromptSubmit":
-        asked = requests(event)
+        reply, uuid = last_reply(event)
+        asked = owner_requests.requests(reply)
+        cleared = uuid and owner_requests.digest(reply, uuid) == deck_count.cleared(os.environ["AGENTDECK_INSTANCE_ID"])
+        count = 0 if cleared else len(asked)
         if not asked and claude:
             working, until = work_left(event, claude[1])
     status, title = WAITING if asked else WORKING if working else None, headline(asked)
@@ -185,6 +193,7 @@ def check(event, claude):
         annotate(*edits)
     if status == WORKING and until is not None:
         later(event, run, until)
+    deck_count.show_count(os.environ["AGENTDECK_INSTANCE_ID"], count)
 
 
 def main(argv):

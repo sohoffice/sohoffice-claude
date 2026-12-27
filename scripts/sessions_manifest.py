@@ -4,8 +4,12 @@ import json
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, unquote
+
+sys.path.append(str(Path(__file__).resolve().parent.parent / "background-status"))
+from deck_count import plain  # noqa: E402
 
 STAND_UP = ("Stand up: load your role's instructions as your system prompt says, confirm your role in one or two "
             "lines, then wait for instructions. Do not start any work yet.")
@@ -109,9 +113,10 @@ def title_of(transcript: Path):
 
 
 def latest_conversation(folder: Path, names):
-    """The newest Claude conversation in the folder whose latest title is one of the names."""
+    """The newest Claude conversation in the folder whose latest title is one of the names. A claude that
+    agent-deck restarted while its session's name carried a number of requests has it in its title too."""
     for f in transcripts(folder):
-        if title_of(f) in names:
+        if plain(title_of(f)) in names:
             return f.stem
     return None
 
@@ -126,10 +131,12 @@ def record_file(transcripts_dir: Path, name):
 def recorded_conversation(folder: Path, names):
     """The conversation the role-context hook recorded last for a session in the folder named one of the names, at
     its start, /clear, /resume or compact; None if none is recorded or its transcript is gone. Unlike the newest
-    transcript, it is not misled when a session resumes an old conversation by mistake and writes to it (#77)."""
+    transcript, it is not misled when a session resumes an old conversation by mistake and writes to it (#77). A name
+    recorded with a number of requests in front, as above, counts as the name."""
     found = []
-    for name in names:
-        record = record_file(projects_dir(folder), name)
+    for record in record_file(projects_dir(folder), "x").parent.glob("*"):
+        if plain(unquote(record.name)) not in names:
+            continue
         try:
             conversation, at = record.read_text().strip(), record.stat().st_mtime
         except OSError:

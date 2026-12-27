@@ -45,7 +45,7 @@
 | [compact-language](compact-language/README.md) | Claude Code hook | PreCompact 和壓縮後的 SessionStart hook：壓縮時讓摘要用 `language` 設定的語言寫，壓縮後再提醒一次，讓 session 壓縮後不改用英文回覆；子代理不受影響。以 `just install-compact-language` 安裝 |
 | [idle-guard](idle-guard/README.md) | Claude Code hook | UserPromptSubmit hook：對話閒置超過 1 小時、提示快取過期後，先擋下 Owner 送出的第一句話，說明重寫快取要多少詞元和費用，建議改用 `/clear`；10 分鐘內再送一次就放行，Claude Code 自己送的提示一律放行。以 `just install-idle-guard` 安裝 |
 | [background-status](background-status/README.md) | Claude Code hook | Stop、StopFailure、Interrupt、SessionStart、SessionEnd、UserPromptSubmit hook：本機 cmux 分頁裡的 session 回合結束、背景的 subagent、shell 或 Monitor 還在跑時，把狀態接在分頁標題後面，並加上回覆裡等 Owner 處理的請求數，給 cmux 側邊欄顯示；只裝在 Mac，以 `just install-background-status` 安裝 |
-| [fleet-status](fleet-status/README.md) | Claude Code hook | Stop、UserPromptSubmit、SessionStart、SessionEnd hook：agent-deck 的 session 回合結束、回覆裡留著等 Owner 處理的請求時，設定它的 `status` 和 `headline` 註記，讓 `agent-deck web` 的 Fleet 把它放進「Needs input」欄並顯示請求內容，Owner 回覆後清掉；只剩背景工作還在跑時放進「In progress」欄。以 `just install-fleet-status` 安裝 |
+| [fleet-status](fleet-status/README.md) | Claude Code hook | Stop、UserPromptSubmit、SessionStart、SessionEnd hook：agent-deck 的 session 回合結束、回覆裡留著等 Owner 處理的請求時，設定它的 `status` 和 `headline` 註記，讓 `agent-deck web` 的 Fleet 把它放進「Needs input」欄並顯示請求內容，Owner 回覆後清掉；只剩背景工作還在跑時放進「In progress」欄；也在 agent-deck 清單的名稱前面顯示請求數，例如 `(3) orchestrator`。以 `just install-fleet-status` 安裝 |
 | [agent-deck-web](agent-deck-web/README.md) | 服務 | 常駐的 `agent-deck web`，只在 tailnet 內開放：Owner 從 Mac 或 iPad 在一個網頁看所有 agent-deck session，別台機器上的角色以分身顯示。以 `just install-agent-deck-web` 安裝 |
 | [cmux 側邊欄](cmux-sidebar/README.md) | cmux 自訂側邊欄 | 依群組列出 cmux 工作區，每個工作區底下列出它的 agent session 和狀態（Running、Idle 等），本機和別台機器上回合結束、背景工作還在跑的 session 顯示 Waiting for subagent、Waiting for shell 或 Monitoring；點 session 就切到它的分頁。以 `just install-cmux-sidebar` 安裝 |
 | [orchestrator-continue](orchestrator-continue/README.md) | 腳本 | 協調者做完一件事後，等這一輪結束、給人一段緩衝時間插手，再自己清空對話並送出下一件事；cmux 和 agent-deck 都能用，以 `just install-orchestrator-continue` 安裝 |
@@ -67,7 +67,7 @@ role-context/       每次 session 啟動都送回角色提示的 SessionStart h
 compact-language/   讓壓縮的摘要和之後的回覆維持設定語言的 hook，以 just install-compact-language 安裝
 idle-guard/         閒置 1 小時後擋下第一句話、建議 /clear 的 hook，以 just install-idle-guard 安裝
 background-status/  把本機 session 的背景工作和等 Owner 處理的請求數接在 cmux 分頁標題後面的 hook，以 just install-background-status 安裝
-fleet-status/       讓 agent-deck web 的 Fleet 標出等 Owner 決定和背景工作還在跑的 session 的 hook，以 just install-fleet-status 安裝
+fleet-status/       讓 agent-deck web 的 Fleet 標出等 Owner 決定和背景工作還在跑的 session、在 agent-deck 清單顯示請求數的 hook，以 just install-fleet-status 安裝
 agent-deck-web/     常駐的 agent-deck web 網頁，以 just install-agent-deck-web 安裝
 orchestrator-continue/ 協調者自己清空對話並接下一件事的腳本，以 just install-orchestrator-continue 安裝
 skills-sync/        定時把主 clone 更新到最新 main 並部署全域 skills 和全域規則的腳本，以 just install-skills-sync 安裝
@@ -136,6 +136,7 @@ run-deck-up -g DK    # 指定 agent-deck group（巢狀 group 可只給最後一
 
 - 每個角色成為一個 agent-deck Claude session，標題是 `role`。group 沒指定時，沿用這個資料夾現有 session 所在的那個 group；沒有現有 session（或分散在多個 group）時，用 `sessions.json` 的 `project`。
 - 已經在跑的 session 不重啟（以 tmux session 是否存在判斷）；停掉、出錯或從沒啟動過的，用 `agent-deck session start` 啟動，續用 role-context 記錄的對話（見下面的「角色的對話」）。agent-deck 記的對話和記錄不同時，先用 `agent-deck session set <id> claude-session-id <對話>` 改過來再啟動，並列出換成哪一段（`-n` 也列出）；沒有記錄時照 agent-deck 記的接回，不改用最近寫入的。這兩種既有 session 都會補掛上角色提示，保留它原有的其他 instruction 檔；在跑的那個要到下次 restart 才生效。
+- **名稱前面的件數：** 名稱可能帶著等 Owner 處理的請求數，例如 `(3) orchestrator`（#159，見 [fleet-status](fleet-status/README.md#在-agent-deck-清單看)）。找現有的 session、分身和角色的對話時都忽略它，`run-cmux-up` 也一樣，所以重跑不會多開；停掉的 session 會先拿掉件數再啟動，claude 才會用原本的名稱。
 - 同名但不是 Claude 的 session（例如 shell）不會被當成該角色：略過並列出，最後以 exit 1 結束。
 - agent-deck 裡還沒有的 session，以 `agent-deck launch --resume-session` 續用這個角色的對話。都找不到才建立全新的 session，並送出站立訊息。
 - **角色的對話：** [role-context](role-context/README.md) hook 在 session 每次啟動、`/clear`、`/resume` 和 compact 時，記下它現在在哪段對話。有記錄就用記錄的那段。沒有記錄時（例如那台機器還沒裝 role-context）：agent-deck 已有的 session 照它記的接回；還沒有的 session，才用同一個資料夾裡、名稱相同、最近寫入的一段。名稱可以是 `role`（agent-deck 取的），也可以是 `<project> <role>`（VS Code 擴充套件取的）。不只看最近寫入，是因為 agent-deck 自己記的對話在 `/clear` 之後不會更新，接錯一次後，舊對話被寫入就成了最新的（#77）。
@@ -153,6 +154,7 @@ run-deck-up -g DK    # 指定 agent-deck group（巢狀 group 可只給最後一
 - **啟動：** 連線前的檢查、在那台機器啟動 session、查出它的 ID，都和 `run-cmux-up` 相同，見〈[別台機器上的角色](#別台機器上的角色)〉的第 1 到 5 步。本機 agent-deck 已經有同名的 claude 在跑時，那個角色不在遠端啟動。
 - **分身：** 每個角色一個本機的 agent-deck session，標題 `<role> @<machine>`，工具是 `shell`，執行 `scripts/remote_sessions.py mirror`，以 `ssh -t` 接上那台機器的 `agent-deck session attach <id>`。已經接對的不動，停掉的再啟動，接到舊 session 的改接後重啟；重複執行不會多開。同名但不是分身的 session 不動，列出來並以 exit 1 結束。
 - **註記：** 每 10 秒把遠端 session 的 `status`、`headline` 註記帶到分身（讀不到時每 60 秒），所以它等 Owner 時，分身也在「Needs input」欄，Owner 回覆後一起清掉。別人在分身上設的值不動；分身寫過的值記在 `~/.local/state/sohoffice-claude/mirrors/<分身的 ID>`。斷線時保留最後的值。
+- **件數：** 同時從那台機器的 transcript 數出等 Owner 處理的請求，放在分身的名稱前面，例如 `(3) orchestrator @modern-caffeine`（#159）。回合進行中、Owner 回覆後或在 cmux 清掉 badge 後拿掉，讀不到時不變。不改那台機器上的 session。
 - **斷線：** 自己重連，等 5 秒起、每次加倍、最多 60 秒，不用按 Enter，因為分身平常沒有人看著。網路中斷約 45 秒後 ssh 才發現。斷線期間打的字會丟掉，不會送進 session。遠端的 attach 因為別的原因結束時（例如在網頁的終端機裡按了 `Ctrl+Q`），也一樣自己接回去。
 - **不停止遠端的 session：** 停掉或刪掉分身，遠端照跑。
 - **畫面大小：** 沒有人看的分身也算一個接著的終端機，重連時可能暫時改變遠端畫面的大小，之後以最近有動作的一方為準。
@@ -307,7 +309,7 @@ iTerm2、cmux、`osascript`、`open`、Brilliant、Claude in Chrome、computer u
 
 使用者層級的 `~/.claude/settings.json`、status line 腳本不在這個 repo 裡。在新的帳號（例如 agent-host 的 `agent`）上要自己設定：
 
-- `just deploy-skills` 部署全域 skills 和全域規則；`just install-role-context` 註冊角色提示的 SessionStart hook；`just install-compact-language` 註冊讓壓縮摘要維持設定語言的 hook；`just install-idle-guard` 註冊閒置 1 小時後提醒改用 `/clear` 的 hook；`just install-background-status`（只在 Mac）註冊把背景工作和請求數接在 cmux 分頁標題後面的 hook；用 `agent-deck web` 的機器執行 `just install-fleet-status`，註冊在 Fleet 標出等 Owner 決定和背景工作還在跑的 session 的 hook；`just install-run-deck-up` 連結 `run-deck-up`；`just install-md-preview`、`just install-session-watchdog` 安裝服務，有簡報的機器再執行 `just install-slides`，要在網頁看 agent-deck session 的機器執行 `just install-agent-deck-web`，要從手機開的話照〈[從手機開啟服務](#從手機開啟服務)〉設定；Mac 上 `just install-md-preview-tunnel` 裝看 agent-host md-preview 的 tunnel；harness 不在這台機器上時，`just install-skills-sync` 讓全域 skills 和全域規則自動部署。
+- `just deploy-skills` 部署全域 skills 和全域規則；`just install-role-context` 註冊角色提示的 SessionStart hook；`just install-compact-language` 註冊讓壓縮摘要維持設定語言的 hook；`just install-idle-guard` 註冊閒置 1 小時後提醒改用 `/clear` 的 hook；`just install-background-status`（只在 Mac）註冊把背景工作和請求數接在 cmux 分頁標題後面的 hook；用 agent-deck 的機器執行 `just install-fleet-status`，註冊在清單顯示請求數、在 Fleet 標出等 Owner 決定和背景工作還在跑的 session 的 hook；`just install-run-deck-up` 連結 `run-deck-up`；`just install-md-preview`、`just install-session-watchdog` 安裝服務，有簡報的機器再執行 `just install-slides`，要在網頁看 agent-deck session 的機器執行 `just install-agent-deck-web`，要從手機開的話照〈[從手機開啟服務](#從手機開啟服務)〉設定；Mac 上 `just install-md-preview-tunnel` 裝看 agent-host md-preview 的 tunnel；harness 不在這台機器上時，`just install-skills-sync` 讓全域 skills 和全域規則自動部署。
 - `agent-deck` 的 hook 指向該帳號自己的 `agent-deck` 路徑（例如 `~/.local/bin/agent-deck`）。
 - iTerm2 的 hook 只在 macOS 設定，Linux 上不要加。
 - 機器標籤（見下一節）、Slack 秘密、reviewer App 設定目錄，由 Owner 放置。

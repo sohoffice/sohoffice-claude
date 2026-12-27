@@ -32,8 +32,8 @@ import sys
 from pathlib import Path
 
 from remote_sessions import stand_up
-from sessions_manifest import (STAND_UP, alive, by_machine, latest_conversation, read_manifest, recorded_conversation,
-                               role_prompt, this_machine)
+from sessions_manifest import (STAND_UP, alive, by_machine, latest_conversation, plain, read_manifest,
+                               recorded_conversation, role_prompt, this_machine)
 
 
 def resolve_group(selector, groups):
@@ -139,7 +139,9 @@ def main():
     for role in opts.skip:
         print(f"{role}: skipped (--skip)")
     specs = [s for s in specs if s["role"] not in opts.skip]
-    here = [s for s in json.loads(deck("list", "--json")) if s.get("path") == str(folder) and not s.get("archived")]
+    # Titles without the number of requests the session leaves for the Owner (#159).
+    here = [{**s, "title": plain(s["title"])} for s in json.loads(deck("list", "--json"))
+            if s.get("path") == str(folder) and not s.get("archived")]
     if opts.group:
         known, todo = set(), list(json.loads(deck("group", "list", "--json")).get("groups", []))
         while todo:  # Nested groups, empty ones included, are under "children".
@@ -233,6 +235,14 @@ def main():
         if current:
             cmd = ["session", "start", current["id"]]
             label = "started"
+            if shown.get("title") not in (None, role):
+                # agent-deck names the claude it starts after the title: take the number of requests off first. The
+                # fleet-status hook puts it back.
+                set_cmd = ["session", "set", current["id"], "title", role]
+                if opts.dry_run:
+                    print(quoted(set_cmd))
+                else:
+                    deck(*set_cmd)
             # agent-deck resumes the conversation it recorded, which a /clear or /resume in the session does not
             # update (#77): point it at the one role-context recorded last, when that is another.
             stored, recorded = shown.get("claude_session_id"), recorded_conversation(folder, names)

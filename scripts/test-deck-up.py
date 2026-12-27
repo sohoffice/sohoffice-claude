@@ -65,10 +65,10 @@ class DeckUpTest(unittest.TestCase):
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text(conversation + "\n")
 
-    def deck_session(self, stored, running=False):
+    def deck_session(self, stored, running=False, title="orchestrator"):
         """agent-deck's record of the role's session, which resumes `stored` when started."""
         self.state.write_text(json.dumps({"sessions": [{
-            "id": "s1", "title": "orchestrator", "group": "demo", "path": str(self.folder), "tool": "claude",
+            "id": "s1", "title": title, "group": "demo", "path": str(self.folder), "tool": "claude",
             "claude_session_id": stored, "auto_mode": True, "extra_args": [], "tmux_session": "agentdeck_s1",
             "tmux_binary": "true" if running else "false", "instructions_files": []}]}))
 
@@ -79,7 +79,7 @@ class DeckUpTest(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr)
         calls = [json.loads(line) for line in self.log.read_text().splitlines()]
         return out.stdout, [c for c in calls if c[:2] in (["session", "start"], ["launch", str(self.folder)])
-                            or c[:4] == ["session", "set", "s1", "claude-session-id"]]
+                            or c[:4] in (["session", "set", "s1", "claude-session-id"], ["session", "set", "s1", "title"])]
 
     def test_stopped_session_starts_on_the_recorded_conversation(self):
         # After a /clear, agent-deck still names the old conversation, and a wrong resume made the old one newest.
@@ -136,6 +136,26 @@ class DeckUpTest(unittest.TestCase):
         out, calls = self.run_deck_up()
         self.assertEqual(calls, [])
         self.assertIn("already running", out)
+
+    def test_a_running_session_named_with_its_requests_is_left_alone(self):
+        self.deck_session(OLD, running=True, title="(3) orchestrator")
+        out, calls = self.run_deck_up()
+        self.assertEqual(calls, [], out)
+
+    def test_a_stopped_session_named_with_its_requests_starts_under_its_own_name(self):
+        # Its claude, restarted from agent-deck itself, took the number into its own name and record.
+        self.conversation(NEW, "(3) orchestrator", 600)
+        self.record("orchestrator", OLD)
+        self.record("%283%29 orchestrator", NEW)
+        self.deck_session(NEW, title="(3) orchestrator")
+        _, calls = self.run_deck_up()
+        self.assertEqual(calls, [["session", "set", "s1", "title", "orchestrator"], ["session", "start", "s1"]])
+
+    def test_launch_resumes_a_conversation_named_with_its_requests(self):
+        self.conversation(NEW, "(3) orchestrator", 600)
+        self.state.write_text(json.dumps({"sessions": []}))
+        _, calls = self.run_deck_up()
+        self.assertIn(NEW, " ".join(calls[0]))
 
     def test_launch_resumes_the_recorded_conversation_over_the_newest(self):
         self.conversation(OLD, "orchestrator", 10)
