@@ -356,6 +356,11 @@ class OwnerRequestsTest(unittest.TestCase):
         self.assertEqual(owner_requests.count("### 需要你做的事\n1. a\n---\n2. b\n"), 1)
         self.assertEqual(owner_requests.count("### 需要你做的事\n1. a\n## Notes\n2. b\n"), 1)
 
+    def test_a_request_is_its_first_line_as_plain_text(self):
+        text = "### 需要你做的事\n\n1. **核准 `#1`**：見 [PR](https://example.com/1)\n   a. one\n2. b\n"
+        self.assertEqual(owner_requests.requests(text), ["核准 #1：見 PR", "b"])
+        self.assertEqual(owner_requests.requests(None), [])
+
     def test_last_heading_counts(self):
         self.assertEqual(owner_requests.count("### 需要你做的事\n1. a\n2. b\n\n### 需要你做的事\n1. c\n"), 1)
 
