@@ -27,8 +27,10 @@ if args[:2] == ["list", "--json"]:
     print(json.dumps(state["sessions"]))
 elif args[:3] == ["session", "show", "--json"]:
     print(json.dumps(next(s for s in state["sessions"] if s["id"] == args[3])))
-elif args[:1] == ["launch"]:
-    print(json.dumps({"id": "launched-id"}))
+elif args[:1] == ["launch"] or args[:2] == ["session", "start"]:
+    sid = "launched-id" if args[0] == "launch" else args[2]
+    # At its group's cap, agent-deck queues the session, and still exits 0.
+    print(json.dumps({"id": sid, **({"status": "queued", "max_concurrent": state["cap"]} if "cap" in state else {})}))
 '''
 
 
@@ -65,18 +67,22 @@ class DeckUpTest(unittest.TestCase):
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text(conversation + "\n")
 
-    def deck_session(self, stored, running=False, title="orchestrator"):
+    def deck_session(self, stored, running=False, title="orchestrator", group="demo"):
         """agent-deck's record of the role's session, which resumes `stored` when started."""
         self.state.write_text(json.dumps({"sessions": [{
-            "id": "s1", "title": title, "group": "demo", "path": str(self.folder), "tool": "claude",
+            "id": "s1", "title": title, "group": group, "path": str(self.folder), "tool": "claude",
             "claude_session_id": stored, "auto_mode": True, "extra_args": [], "tmux_session": "agentdeck_s1",
             "tmux_binary": "true" if running else "false", "instructions_files": []}]}))
 
-    def run_deck_up(self, *args):
+    def at_cap(self, cap):
+        self.state.write_text(json.dumps({**json.loads(self.state.read_text()), "cap": cap}))
+
+    def run_deck_up(self, *args, code=0):
         self.log.write_text("")
         out = subprocess.run([sys.executable, str(HERE / "deck-up.py"), *args, str(self.folder)], env=self.env,
                              capture_output=True, text=True)
-        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.returncode, code, out.stderr)
+        self.err = out.stderr
         calls = [json.loads(line) for line in self.log.read_text().splitlines()]
         return out.stdout, [c for c in calls if c[:2] in (["session", "start"], ["launch", str(self.folder)])
                             or c[:4] in (["session", "set", "s1", "claude-session-id"], ["session", "set", "s1", "title"])]
@@ -88,7 +94,7 @@ class DeckUpTest(unittest.TestCase):
         self.record("orchestrator", NEW)
         self.deck_session(OLD)
         out, calls = self.run_deck_up()
-        self.assertEqual(calls, [["session", "set", "s1", "claude-session-id", NEW], ["session", "start", "s1"]])
+        self.assertEqual(calls, [["session", "set", "s1", "claude-session-id", NEW], ["session", "start", "s1", "--json"]])
         self.assertIn(f"started on conversation {NEW}, not agent-deck's {OLD}", out)
 
     def test_dry_run_lists_the_switch(self):
@@ -105,19 +111,19 @@ class DeckUpTest(unittest.TestCase):
         self.record("orchestrator", NEW)
         self.deck_session(NEW)
         _, calls = self.run_deck_up()
-        self.assertEqual(calls, [["session", "start", "s1"]])
+        self.assertEqual(calls, [["session", "start", "s1", "--json"]])
 
     def test_no_record_keeps_agent_decks_conversation(self):
         self.conversation(NEWEST, "orchestrator", 10)
         self.deck_session(OLD)
         _, calls = self.run_deck_up()
-        self.assertEqual(calls, [["session", "start", "s1"]])
+        self.assertEqual(calls, [["session", "start", "s1", "--json"]])
 
     def test_record_of_a_deleted_transcript_is_ignored(self):
         self.record("orchestrator", NEW)
         self.deck_session(OLD)
         _, calls = self.run_deck_up()
-        self.assertEqual(calls, [["session", "start", "s1"]])
+        self.assertEqual(calls, [["session", "start", "s1", "--json"]])
 
     def test_latest_record_of_the_roles_names_wins(self):
         # The same role run by the Claude Sessions extension ("demo orchestrator"), and later by agent-deck.
@@ -149,7 +155,7 @@ class DeckUpTest(unittest.TestCase):
         self.record("%283%29 orchestrator", NEW)
         self.deck_session(NEW, title="(3) orchestrator")
         _, calls = self.run_deck_up()
-        self.assertEqual(calls, [["session", "set", "s1", "title", "orchestrator"], ["session", "start", "s1"]])
+        self.assertEqual(calls, [["session", "set", "s1", "title", "orchestrator"], ["session", "start", "s1", "--json"]])
 
     def test_launch_resumes_a_conversation_named_with_its_requests(self):
         self.conversation(NEW, "(3) orchestrator", 600)
@@ -172,6 +178,31 @@ class DeckUpTest(unittest.TestCase):
         self.state.write_text(json.dumps({"sessions": []}))
         _, calls = self.run_deck_up()
         self.assertEqual(calls[0][calls[0].index("--resume-session") + 1], NEW)
+
+    def test_a_session_queued_at_the_groups_cap_is_no_success(self):
+        queued = ("orchestrator: queued, not started ({}); group my team is at its cap of 1 running sessions: raise it "
+                  "with `agent-deck group update 'my team' --max-concurrent <N>`, then run again\n")
+        self.deck_session(OLD, group="my team")
+        self.at_cap(1)
+        out, calls = self.run_deck_up(code=1)
+        self.assertEqual(self.err, queued.format("s1"))
+        self.assertNotIn("started", out)
+        self.assertEqual(calls, [["session", "start", "s1", "--json"]])  # The cap is the user's: never raised here.
+
+    def test_a_launch_queued_at_the_groups_cap_is_no_success(self):
+        self.state.write_text(json.dumps({"sessions": []}))
+        self.at_cap(2)
+        out, _ = self.run_deck_up(code=1)
+        self.assertEqual(out, "")
+        self.assertIn("orchestrator: queued, not started (launched-id); group demo is at its cap of 2 ", self.err)
+
+    def test_a_session_that_starts_is_reported_as_before(self):
+        self.deck_session(OLD)
+        out, _ = self.run_deck_up()
+        self.assertEqual((out.splitlines()[-1], self.err), ("orchestrator: started (s1)", ""))
+        self.state.write_text(json.dumps({"sessions": []}))
+        out, _ = self.run_deck_up()
+        self.assertEqual((out, self.err), ("orchestrator: launched (launched-id)\n", ""))
 
     def launched_prompts(self, *specs):
         """The role prompt each declared session is launched with, by role."""
