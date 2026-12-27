@@ -4,7 +4,7 @@
 counted.
 
 background-status imports it for a local session, remote_status.py for a session on another machine (#92), and
-fleet-status for a session agent-deck runs (#147).
+fleet-status for a session agent-deck runs (#147), which also shows the first one (#149).
 """
 import json
 import os
@@ -14,25 +14,33 @@ HEADING = re.compile(r"^#{0,6}\s*(?:\*\*)?\s*(?:需要[你您](?:做的事|處�
                      r"\s*[:：]?\s*(?:\*\*)?\s*[:：]?\s*$", re.IGNORECASE)
 ITEM = re.compile(r"^\d+[.)]\s")  # not indented: a request, not an option under one
 END = re.compile(r"^(?:#{1,6}\s|(?:-{3,}|\*{3,}|_{3,})\s*$)")
+LINK = re.compile(r"\[([^\]]+)\]\([^)\s]*\)")  # shown as its text
 TAIL = 4 * 1024 * 1024  # bytes of a transcript read from its end; the last reply is in them
 # A user entry that is not the Owner writing: delivered work, another session's message.
 NOT_OWNER = ("<task-notification>", "<cross-session-message")
 
 
-def count(text):
-    """The requests under the last such heading in text, up to the next heading or rule."""
+def requests(text):
+    """The requests under the last such heading in text, up to the next heading or rule: each one's first line, as
+    plain text."""
     if not isinstance(text, str):
-        return 0
+        return []
     lines = text.splitlines()
     starts = [i for i, line in enumerate(lines) if HEADING.match(line.strip())]
     if not starts:
-        return 0
-    n = 0
+        return []
+    found = []
     for line in lines[starts[-1] + 1:]:
         if END.match(line):
             break
-        n += bool(ITEM.match(line))
-    return n
+        if ITEM.match(line):
+            found.append(LINK.sub(r"\1", ITEM.sub("", line)).replace("**", "").replace("`", "").strip())
+    return found
+
+
+def count(text):
+    """How many requests text leaves."""
+    return len(requests(text))
 
 
 def owner_wrote(entry):
