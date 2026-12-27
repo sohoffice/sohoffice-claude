@@ -3,6 +3,7 @@ Claude conversations a role can resume."""
 import json
 import os
 import re
+import subprocess
 from pathlib import Path
 from urllib.parse import quote
 
@@ -25,6 +26,14 @@ def parse_manifest(text, folder_name):
         if s.get("role"):
             sessions.append({**s, "skills": skills})
     return project, sessions
+
+
+def launcher(folder: Path):
+    """The manifest's "launcher": "agent-deck" when this project's sessions here run in agent-deck, else None."""
+    value = json.loads((folder / ".claude" / "sessions.json").read_text()).get("launcher")
+    if value not in (None, "agent-deck"):
+        raise ValueError(f'"launcher" is {value!r}; the only value is "agent-deck"')
+    return value
 
 
 def this_machine():
@@ -50,6 +59,18 @@ def by_machine(specs, machine):
         else:
             elsewhere[spec["role"]] = spec.get("machine") or "a machine with no label"
     return here, elsewhere
+
+
+def alive(session):
+    """Whether the session's tmux session exists. Its status cannot tell: a session added but never started is
+    "idle" too."""
+    name = session.get("tmux_session")
+    if not name:
+        return False
+    # Ask the same tmux server, with the same client, that agent-deck runs the session on.
+    socket = ["-L", session["tmux_socket_name"]] if session.get("tmux_socket_name") else []
+    tmux = session.get("tmux_binary") or "tmux"
+    return subprocess.run([tmux, *socket, "has-session", "-t", f"={name}"], capture_output=True).returncode == 0
 
 
 def role_prompt(project, spec):

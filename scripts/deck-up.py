@@ -32,7 +32,7 @@ import sys
 from pathlib import Path
 
 from remote_sessions import stand_up
-from sessions_manifest import (STAND_UP, by_machine, latest_conversation, read_manifest, recorded_conversation,
+from sessions_manifest import (STAND_UP, alive, by_machine, latest_conversation, read_manifest, recorded_conversation,
                                role_prompt, this_machine)
 
 
@@ -45,18 +45,6 @@ def resolve_group(selector, groups):
     if len(matches) > 1:
         sys.exit(f"group '{selector}' is ambiguous: {', '.join(sorted(matches))}; give its full path")
     return matches[0] if matches else selector
-
-
-def alive(session):
-    """Whether the session's tmux session exists. Its status cannot tell: a session added but never started is
-    "idle" too."""
-    name = session.get("tmux_session")
-    if not name:
-        return False
-    # Ask the same tmux server, with the same client, that agent-deck runs the session on.
-    socket = ["-L", session["tmux_socket_name"]] if session.get("tmux_socket_name") else []
-    tmux = session.get("tmux_binary") or "tmux"
-    return subprocess.run([tmux, *socket, "has-session", "-t", f"={name}"], capture_output=True).returncode == 0
 
 
 def with_auto_mode(args):

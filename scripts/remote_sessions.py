@@ -27,6 +27,9 @@ role-context hook recorded last for the session: agent-deck's own record misses 
 status every 10 seconds over a shared SSH connection, every 60 while the machine cannot be reached. With
 cmux's default socket setting (cmuxOnly), only a program started in a cmux terminal may rename a tab, which is
 why the tab's own program does it rather than a background service.
+
+With "-" in the destination's place, `attach` does the same for a session of this machine's own agent-deck, without
+SSH (#154): cmux's hooks cannot see a claude that runs in agent-deck's tmux either.
 """
 import json
 import os
@@ -46,6 +49,8 @@ SSH_OPTIONS = ["-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes"]
 # A mirror's connection never prompts, and ends within a minute when the network is gone.
 MIRROR_OPTIONS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15",
                   "-o", "ServerAliveCountMax=3"]
+# The destination that stands for this machine, reached without SSH.
+HERE = "-"
 CLAUDE_KEY = "sohoffice-claude_ed25519"
 SESSION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 # A machine is a host name and an account a user name; neither may look like an ssh option.
@@ -278,6 +283,12 @@ def read_options(control):
 def shared_read(dest, command):
     """The result of a read-only command on dest over the shared connection, or None when it did not answer. Never
     prompts, and gives up on an unreachable machine in about 5 seconds."""
+    if dest == HERE:
+        try:
+            return subprocess.run(["sh", "-c", command], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                                  timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
     if key_problem(dest):
         return None
     control = control_options()
@@ -384,9 +395,12 @@ def remote_read(dest, path, last=None, names=(), tmux=None):
     its stamp is unchanged and no timed work has stopped counting, dest does not read the transcript again."""
     known = [last[0]] if last and last[0] and (last[3] is None or last[3] > time.time()) else []
     records = [record_file(Path(path).parent, name).name for name in names]
+    command = ["python3", "-", *records, "--", path, tmux or "-", *known]
+    if dest != HERE:
+        command = ["ssh", *read_options(control_options()), "-o", "ControlMaster=no", dest,
+                   login_shell(shlex.join(command))]
     try:
-        out = subprocess.run(["ssh", *read_options(control_options()), "-o", "ControlMaster=no", dest,
-                              login_shell(shlex.join(["python3", "-", *records, "--", path, tmux or "-", *known]))],
+        out = subprocess.run(command,
                              input=remote_script(), capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
         return None, 0, None, None
@@ -601,6 +615,12 @@ def attach(dest, session_id):
 
 
 def attach_loop(dest, session_id):
+    if dest == HERE:
+        status = subprocess.run(["agent-deck", "session", "attach", session_id]).returncode
+        if status:
+            print(f"\nagent-deck session attach {session_id} ended with status {status}.")
+            input("Press Enter to close this tab. ")
+        return status
     while True:
         problem = key_problem(dest)
         if problem:
@@ -626,11 +646,12 @@ if __name__ == "__main__":
     elif sys.argv[1:2] == ["mirror"] and len(sys.argv) == 5:
         run = mirror
     else:
-        sys.exit("usage: remote_sessions.py attach <account>@<machine> <agent-deck session id>\n"
+        sys.exit("usage: remote_sessions.py attach <account>@<machine>|- <agent-deck session id>\n"
                  "       remote_sessions.py mirror <account>@<machine> <agent-deck session id> "
                  "<own agent-deck session id>")
     dest, *ids = sys.argv[2:]
     user, _, machine = dest.partition("@")
-    if not (all(map(SESSION_ID.match, ids)) and MACHINE.match(machine) and ACCOUNT.match(user)):
+    reachable = (MACHINE.match(machine) and ACCOUNT.match(user)) or (dest == HERE and run is attach)
+    if not (all(map(SESSION_ID.match, ids)) and reachable):
         sys.exit(f"invalid destination or session id: {' '.join(sys.argv[2:])}")
     sys.exit(run(dest, *ids))

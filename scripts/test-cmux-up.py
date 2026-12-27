@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for cmux-up.py's reading of tab titles, and its keeping of a remote tab's title.
+"""Tests for cmux-up.py's reading of tab titles, its keeping of a remote tab's title, and its tabs for roles that run
+in this machine's agent-deck. Nothing is started and no tab is touched.
 
 Run: python3 -B scripts/test-cmux-up.py
 """
@@ -10,8 +11,9 @@ import io
 import json
 import subprocess
 import sys
+import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -86,6 +88,205 @@ class RemoteTabTitleTest(unittest.TestCase):
         for title in ("bash", "myapp developer · idle", None):
             self.assertEqual(self.renames(title), [("rename-tab", "--workspace", "workspace:1", "--surface",
                                                     "surface:1", "myapp developer @host1")])
+
+
+class Output(io.StringIO):
+    def reconfigure(self, **_):
+        pass
+
+
+class AgentDeckTest(unittest.TestCase):
+    """main() on a project with the role "developer", on stubs of cmux, agent-deck, ps and tmux."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name).resolve()
+        (self.folder / ".claude").mkdir()
+        self.manifest()
+        self.deck = []  # What agent-deck lists; a session's "tmux_binary" says whether it is alive.
+        self.ttys = {}  # The command lines on each tab's tty.
+        self.surfaces = [self.tab("surface:1", "zsh", "-zsh")]
+        self.calls, self.deck_up, self.on_deck_up = [], [], lambda: 0
+
+    def manifest(self, **fields):
+        (self.folder / ".claude" / "sessions.json").write_text(json.dumps(
+            {"project": "myapp", "sessions": [{"role": "developer"}], **fields}))
+
+    def session(self, sid="abc-1", running=True, **fields):
+        return {"id": sid, "title": "developer", "path": str(self.folder), "tool": "claude", "tmux_session": sid,
+                "tmux_binary": "true" if running else "false", **fields}
+
+    def tab(self, ref, title, *commands):
+        self.ttys[ref] = list(commands)
+        return {"ref": ref, "type": "terminal", "title": title, "tty": ref}
+
+    def attached(self, ref="surface:2", title="myapp developer @agent-deck · idle"):
+        return self.tab(ref, title, "python3 /x/remote_sessions.py attach - abc-1", "agent-deck session attach abc-1")
+
+    def cmux(self, *args, check=True):
+        if args[:2] == ("--json", "tree"):
+            return json.dumps({"windows": [{"workspaces": [
+                {"ref": "workspace:1", "title": "myapp", "panes": [{"surfaces": self.surfaces}]}]
+                if self.surfaces else []}]})
+        if args[:2] == ("surface", "resume"):
+            return "{}"
+        if args[0] == "read-screen":
+            return "⏵⏵"
+        self.calls.append(args)
+        return "OK surface:9 workspace:1" if args[0] == "new-surface" else ""
+
+    def run_command(self, args, **_):
+        code, out = 0, ""
+        if args[0] == "ps":
+            lines = self.ttys[args[2]]
+            out = "\n".join(lines if args[-1] == "args=" else [line.split()[0] for line in lines])
+        elif args[:2] == ["agent-deck", "list"]:
+            out = json.dumps(self.deck)
+        elif args[0] == sys.executable:
+            self.deck_up.append(args[2:])
+            code = self.on_deck_up()
+        elif "has-session" in args:
+            code = 0 if args[0] == "true" else 1
+        else:
+            self.fail(f"ran {args}")
+        return subprocess.CompletedProcess(args, code, out, "")
+
+    def up(self, *options):
+        """The exit status of a run, the cmux commands that change something but for the order of tabs, and what it
+        printed."""
+        self.calls.clear()
+        out = Output()
+        with mock.patch.object(cmux_up, "cmux", self.cmux), \
+                mock.patch.object(cmux_up.subprocess, "run", self.run_command), \
+                mock.patch.object(cmux_up.shutil, "which", return_value="/bin/x"), \
+                mock.patch.object(cmux_up.time, "sleep"), \
+                mock.patch.object(cmux_up, "this_machine", return_value=None), \
+                mock.patch.object(cmux_up, "transcripts", return_value=[]), \
+                mock.patch.object(cmux_up, "recorded_conversation", return_value=None), \
+                mock.patch.object(cmux_up, "latest_conversation", return_value=None), \
+                mock.patch.object(sys, "argv", ["cmux-up.py", *options, str(self.folder)]), \
+                redirect_stdout(out), redirect_stderr(out), self.assertRaises(SystemExit) as end:
+            cmux_up.main()
+        return end.exception.code, [c for c in self.calls if c[0] != "reorder-surface"], out.getvalue()
+
+    def opened(self, calls):
+        """The command of each tab opened."""
+        return [c[c.index("--command") + 1] for c in calls if c[0] == "new-surface"]
+
+    def test_a_running_session_gets_a_tab_that_attaches(self):
+        self.deck = [self.session()]
+        code, calls, _ = self.up()
+        self.assertEqual(code, 0)
+        [command] = self.opened(calls)
+        self.assertTrue(command.endswith("remote_sessions.py attach - abc-1"), command)
+        self.assertEqual(calls[1:], [("rename-tab", "--workspace", "workspace:1", "--surface", "surface:9",
+                                      "myapp developer @agent-deck")])
+
+    def test_an_attached_tab_is_left_alone(self):
+        self.deck = [self.session()]
+        self.surfaces.append(self.attached())
+        self.assertEqual(self.up()[:2], (0, []))
+
+    def test_a_tab_whose_attach_ended_is_replaced(self):
+        self.deck = [self.session()]
+        self.surfaces = [self.tab("surface:2", "myapp developer @agent-deck · stopped",
+                                  "python3 /x/remote_sessions.py attach - abc-1")]
+        code, calls, _ = self.up()
+        self.assertEqual((code, [c[0] for c in calls]), (0, ["new-surface", "rename-tab", "close-surface"]))
+        self.assertIn("surface:2", calls[-1])
+
+    def test_the_tab_its_claude_ran_in_before_is_closed(self):
+        self.deck = [self.session()]
+        self.surfaces.append(self.tab("surface:3", "myapp developer", "-zsh"))
+        code, calls, _ = self.up()
+        self.assertEqual((code, [c[0] for c in calls]), (0, ["new-surface", "rename-tab", "close-surface"]))
+        self.assertIn("surface:3", calls[-1])
+
+    def test_other_records_start_claude_in_a_tab_as_before(self):
+        for deck in ([], [self.session(running=False, status="error")], [self.session(path="/elsewhere")],
+                     [self.session(tool="shell")], [self.session(archived=True)], [self.session(title="tester")]):
+            with self.subTest(deck=deck):
+                self.deck = deck
+                code, calls, _ = self.up()
+                self.assertEqual(code, 0)
+                self.assertTrue(self.opened(calls)[0].startswith("claude --name 'myapp developer'"))
+        self.assertEqual(self.deck_up, [])
+
+    def test_a_claude_in_both_places_is_reported(self):
+        self.deck = [self.session()]
+        self.surfaces.append(self.tab("surface:3", "myapp developer · shell", "claude --resume x"))
+        code, calls, out = self.up()
+        self.assertEqual((code, calls), (1, []))
+        self.assertIn("surface:3", out)
+        self.assertIn("abc-1", out)
+
+    def test_two_running_sessions_are_reported(self):
+        self.deck = [self.session(), self.session("abc-2")]
+        code, calls, out = self.up()
+        self.assertEqual((code, calls), (1, []))
+        self.assertIn("abc-1, abc-2", out)
+
+    def test_the_launcher_field_starts_the_session_first(self):
+        self.manifest(launcher="agent-deck")
+        self.deck = [self.session(running=False)]
+
+        def start():
+            self.deck = [self.session()]
+            return 0
+        self.on_deck_up = start
+        code, calls, _ = self.up()
+        self.assertEqual((code, self.deck_up), (0, [[str(self.folder)]]))
+        self.assertIn("attach - abc-1", self.opened(calls)[0])
+
+    def test_the_launcher_field_leaves_a_running_session_out_of_the_start(self):
+        self.manifest(launcher="agent-deck")
+        for other in ([], [self.session("old", running=False)], [self.session("old", running=False, group="b")]):
+            with self.subTest(other=other):
+                self.deck, self.deck_up = [self.session(), *other], []
+                code, calls, _ = self.up()
+                self.assertEqual((code, self.deck_up), (0, [["--skip", "developer", str(self.folder)]]))
+                self.assertIn("attach - abc-1", self.opened(calls)[0])
+
+    def test_the_launcher_field_mirrors_a_project_with_remote_roles_only(self):
+        self.manifest(launcher="agent-deck", sessions=[{"role": "developer", "machine": "host1"}])
+        with mock.patch.object(cmux_up, "remote_machine", return_value=False) as remote:
+            self.up()
+        self.assertEqual(self.deck_up, [[str(self.folder)]])
+        remote.assert_called_once()
+
+    def test_a_workspace_that_closed_meanwhile_is_created_again(self):
+        self.manifest(launcher="agent-deck")
+        self.surfaces = [self.attached()]
+
+        def start():
+            self.deck, self.surfaces = [self.session()], []
+            return 0
+        self.on_deck_up = start
+        code, calls, _ = self.up()
+        self.assertEqual((code, calls[0][:2]), (0, ("workspace", "create")))
+
+    def test_the_launcher_field_never_starts_claude_in_a_tab(self):
+        self.manifest(launcher="agent-deck")
+        self.deck = [self.session(running=False, status="queued")]
+        self.assertEqual(self.up()[:2], (1, []))
+
+    def test_the_launcher_field_leaves_a_claude_in_a_tab_running(self):
+        self.manifest(launcher="agent-deck")
+        self.surfaces.append(self.tab("surface:3", "myapp developer", "claude --resume x"))
+        self.assertEqual(self.up()[:2], (1, []))
+        self.assertEqual(self.deck_up, [["--skip", "developer", str(self.folder)]])
+
+    def test_a_dry_run_starts_nothing(self):
+        self.manifest(launcher="agent-deck")
+        self.assertEqual(self.up("-n")[:2], (0, []))
+        self.assertEqual(self.deck_up, [["-n", str(self.folder)]])
+
+    def test_an_unknown_launcher_is_refused(self):
+        self.manifest(launcher="cmux")
+        code, calls, _ = self.up()
+        self.assertIn('"launcher" is \'cmux\'', code)
+        self.assertEqual(calls, [])
 
 
 if __name__ == "__main__":

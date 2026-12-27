@@ -26,7 +26,7 @@ just install-cmux-sidebar
 
 以 cmux 內建的 workspaces 範本為基礎，保留它的群組、拖曳排序、右鍵選單和重新命名，另外在每個工作區底下列出 session。範本工作區標題上紅色的 unread 數字，和右鍵選單的 Mark as Read／Mark as Unread 拿掉了，見〈[等 Owner 處理的請求](#等-owner-處理的請求)〉：
 
-- **哪些分頁算 session：** 有 cmux agent 紀錄（Claude Code、Codex 等，cmux 的 hook 回報的）的終端機分頁，以及 `run-cmux-up` 替別台機器上的角色開的分頁（標題 `<project> <role> @<machine>`）。同一個分頁有好幾筆紀錄時只取最新的一筆；已結束的不列。
+- **哪些分頁算 session：** 有 cmux agent 紀錄（Claude Code、Codex 等，cmux 的 hook 回報的）的終端機分頁，以及 `run-cmux-up` 替別台機器上的角色、和在本機 agent-deck 裡跑的角色開的分頁（標題 `<project> <role> @<machine>`、`<project> <role> @agent-deck`）。同一個分頁有好幾筆紀錄時只取最新的一筆；已結束的不列。
 - **群組：** 群組標題就是它的錨點工作區（建立群組時選的第一個），所以那個工作區的 session 列在群組標題底下；群組收合時不列。
 - **名稱：** 分頁的標題，也就是 session 的名稱，例如 `sohoffice-lab harness`；標題後面的狀態（`· shell`、`· idle` 等）和請求數（`· owner 2`）不列在名稱裡。
 - **請求數：** 名稱右邊的琥珀色數字 badge，永遠完整顯示，名稱太長時由名稱截斷讓出空間；見〈[等 Owner 處理的請求](#等-owner-處理的請求)〉。
@@ -52,7 +52,7 @@ cmux 對本機 session 只回報 `working`、`idle`、`needs_input`：回合結�
 
 ## 別台機器上的 session
 
-cmux 的 hook 看不到別台機器上的 session。`run-cmux-up` 替它開的分頁裡，`scripts/remote_sessions.py` 會把 agent-deck 的狀態接在分頁標題後面（`… @modern-caffeine · idle`），側邊欄再從標題讀出來，顯示時拿掉這一段。做法見根目錄 README 的〈[別台機器上的角色](../README.md#別台機器上的角色)〉。
+cmux 的 hook 看不到別台機器上的 session。`run-cmux-up` 替它開的分頁裡，`scripts/remote_sessions.py` 會把 agent-deck 的狀態接在分頁標題後面（`… @modern-caffeine · idle`），側邊欄再從標題讀出來，顯示時拿掉這一段。做法見根目錄 README 的〈[別台機器上的角色](../README.md#別台機器上的角色)〉。在本機 agent-deck 裡跑的 session（`… @agent-deck`），cmux 的 hook 一樣看不到，所以做法和狀態都相同，只是不經過 SSH（#154）。
 
 - `stopped`、`error`：agent-deck 回報的狀態。
 - `waiting`：agent-deck 回報 `waiting`，而且 substate 是要有人處理的：`interactive-menu`（開著問題或權限提示）、`usage-limit`、`model-limit`、`account-blocked`（用量上限、model 不能用、帳號被擋）。agent-deck 其他的 `waiting`（做完一輪、停在空提示列）顯示成 Idle。
