@@ -345,7 +345,7 @@ class EndToEnd(unittest.TestCase):
                     "CMUX_SURFACE_ID": "surface-1", "CMUX_CLAUDE_PID": str(self.claude.pid),
                     "STUB_PANE_PID": str(self.claude.pid),
                     "ORCHESTRATOR_CONTINUE_POLL": "0.2", "ORCHESTRATOR_CONTINUE_SEND_RETRY": "1",
-                    "ORCHESTRATOR_CONTINUE_CLEAR_WAIT": "1"}
+                    "ORCHESTRATOR_CONTINUE_CLEAR_WAIT": "1", "ORCHESTRATOR_CONTINUE_COMPACT_WAIT": "2"}
         self.env.pop("AGENTDECK_INSTANCE_ID", None)
         self.key = "surface-1"
         self.state = self.repo / ".git" / "claude-continue"
@@ -415,11 +415,72 @@ class EndToEnd(unittest.TestCase):
         self.finished()
         self.assertEqual(self.calls(), [])
 
-    def test_a_busy_session_cancels(self):
+    def test_a_session_that_stays_busy_cancels(self):
+        self.start("--next-file", str(self.proposal), "--grace", "1")
+        self.wait_for("grace period starts")
+        self.set_record(status="busy")
+        time.sleep(1.5)  # past the grace period: nothing is sent while the session is busy
+        self.assertNotIn("cancelled", self.log())
+        self.assertEqual(self.calls(), [])
+        self.wait_for("cancelled: Claude Code reports the session 'busy'")
+        self.assertEqual(self.calls(), [])
+
+    def test_a_background_command_cancels_at_once(self):
+        self.env["ORCHESTRATOR_CONTINUE_COMPACT_WAIT"] = "60"
+        self.start("--next-file", str(self.proposal), "--grace", "30")
+        self.wait_for("grace period starts")
+        self.set_record(status="shell")
+        self.wait_for("cancelled: Claude Code reports the session 'shell'")
+        self.assertEqual(self.calls(), [])
+
+    def test_a_message_to_a_busy_session_cancels_at_once(self):
+        self.env["ORCHESTRATOR_CONTINUE_COMPACT_WAIT"] = "60"
         self.start("--next-file", str(self.proposal), "--grace", "30")
         self.wait_for("grace period starts")
         self.set_record(status="busy")
-        self.wait_for("cancelled: Claude Code reports the session 'busy'")
+        self.wait_for("it may be compacting itself")
+        with open(self.transcript, "a") as f:
+            f.write('{"type":"user","message":{"content":"wait, do X first"}}\n')
+        self.wait_for("cancelled: the conversation or a subagent's transcript was written")
+        self.finished()
+        self.assertEqual(self.calls(), [])
+
+    def compact(self, *entries):
+        """What an idle compaction does: the session is busy with nothing written, then its entries come at once."""
+        self.set_record(status="busy")
+        self.wait_for("it may be compacting itself")
+        with open(self.transcript, "a") as f:
+            f.write('{"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"auto"}}\n')
+            f.write("".join(json.dumps(e) + "\n" for e in (SUMMARY, *entries, {"type": "attachment"})))
+        self.set_record(status="idle")
+
+    def test_an_idle_compaction_in_the_grace_period_does_not_cancel(self):
+        self.start("--next-file", str(self.proposal), "--grace", "2")
+        self.wait_for("grace period starts")
+        self.compact()
+        self.finished()
+        self.assertNotIn("cancelled", self.log())
+        self.assertIn("Start issue #7: add the widget.", self.calls()[1]["stdin"])
+
+    def test_an_idle_compaction_in_the_quiet_hours_does_not_cancel(self):
+        now = datetime.datetime.now()
+        hours = [f"{(now - datetime.timedelta(hours=1)):%H:%M}", f"{(now + datetime.timedelta(hours=1)):%H:%M}"]
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude" / "orchestrator-continue.json").write_text(json.dumps({"quietHours": hours, "grace": 0}))
+        self.start("--next-file", str(self.proposal))
+        self.wait_for("grace period starts")
+        self.compact()
+        time.sleep(3)  # longer than a session may stay busy
+        self.assertNotIn("cancelled", self.log())
+        self.assertIn("pending run:", self.start("--status").stdout)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_compact_by_hand_in_the_grace_period_cancels(self):
+        self.start("--next-file", str(self.proposal), "--grace", "30")
+        self.wait_for("grace period starts")
+        self.compact(COMPACT)
+        self.wait_for("cancelled: the conversation or a subagent's transcript was written")
+        self.finished()
         self.assertEqual(self.calls(), [])
 
     def test_now_skips_the_grace_period_and_quiet_hours(self):
@@ -638,6 +699,19 @@ class EndToEnd(unittest.TestCase):
         (self.stub / "substate").write_text("busy")
         self.wait_for("cancelled: agent-deck reports the state 'busy'")
         self.assertEqual(self.calls(), [])
+
+    def test_agent_deck_idle_compaction_in_the_grace_period_does_not_cancel(self):
+        self.use_agent_deck()
+        self.start("--next-file", str(self.proposal), "--grace", "2")
+        self.wait_for("grace period starts")
+        (self.stub / "substate").write_text("busy")
+        self.compact()
+        time.sleep(0.6)  # agent-deck may see the prompt later than Claude Code's record says idle
+        self.assertNotIn("cancelled", self.log())
+        (self.stub / "substate").unlink()
+        self.finished()
+        self.assertNotIn("cancelled", self.log())
+        self.assertEqual([c["args"][1] for c in self.calls()], ["command", "send"])
 
     def test_agent_deck_refused_clear_sends_nothing(self):
         self.use_agent_deck()
