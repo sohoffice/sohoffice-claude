@@ -398,10 +398,14 @@ def content(entry):
 
 
 def is_message(entry):
-    """A message to the session while its turn runs: anything but the turn's own tool results and replies."""
+    """A message to the session while its turn runs: anything but the turn's own tool results and replies.
+
+    A compaction's summary is a user entry that Claude Code writes itself. A /compact typed by the human
+    also leaves its command as an entry, which counts.
+    """
     if entry.get("type") == "queue-operation":
         return True
-    if entry.get("type") != "user":
+    if entry.get("type") != "user" or entry.get("isCompactSummary"):
         return False
     blocks = content(entry)
     return not (isinstance(blocks, list) and blocks
