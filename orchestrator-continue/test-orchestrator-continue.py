@@ -95,6 +95,11 @@ STUB = textwrap.dedent("""\
 RULE = "\x1b[37m" + "─" * 40
 
 
+# What a compaction writes in the transcript: its summary, and the command when the human typed it.
+SUMMARY = {"type": "user", "isCompactSummary": True, "message": {"content": "This session is being continued"}}
+COMPACT = {"type": "user", "message": {"content": "<command-name>/compact</command-name>"}}
+
+
 def screen(composer, cursor=(9, 2), mode=0):
     """What the tmux call prints for a prompt holding `composer`, as Claude Code 2.1.358 draws it under dark-ansi."""
     return f"{mode} {cursor[0]} {cursor[1]}\n\x1b[39m⏺ Done.\n{RULE}\n\x1b[39m❯\xa0{composer}\n{RULE}\n\x1b[39m  Opus\n"
@@ -224,6 +229,8 @@ class Units(unittest.TestCase):
         self.assertFalse(self.m.is_message({"type": "assistant"}))
         self.assertTrue(self.m.is_message({"type": "user", "message": {"content": "wait, do X first"}}))
         self.assertTrue(self.m.is_message({"type": "queue-operation", "operation": "enqueue"}))
+        self.assertFalse(self.m.is_message(SUMMARY))
+        self.assertTrue(self.m.is_message(COMPACT))
         clear = {"type": "user", "message": {"content": "<command-name>/clear</command-name>"}}
         self.assertFalse(self.m.is_used(clear))
         self.assertFalse(self.m.is_used({"type": "user", "isMeta": True, "message": {"content": "caveat"}}))
@@ -489,6 +496,32 @@ class EndToEnd(unittest.TestCase):
         self.assertNotIn("cancelled", self.log())
         with open(self.transcript, "a") as f:
             f.write('{"type":"user","message":{"content":"wait, do X first"}}\n')
+        self.set_record(status="idle")
+        self.wait_for("cancelled: the session received a message")
+        self.finished()
+        self.assertEqual(self.calls(), [])
+
+    def test_an_automatic_compaction_while_the_turn_ends_does_not_cancel(self):
+        self.set_record(status="busy")
+        self.start("--next-file", str(self.proposal), "--now")
+        with open(self.transcript, "a") as f:
+            f.write('{"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"auto"}}\n')
+            f.write(json.dumps(SUMMARY) + "\n")
+            f.write('{"type":"assistant"}\n')
+        time.sleep(0.6)
+        self.assertNotIn("cancelled", self.log())
+        self.set_record(status="idle")
+        self.finished()
+        calls = self.calls()
+        self.assertEqual(calls[0]["args"], ["send", "--surface", "surface-1", "/clear\\n"])
+        self.assertIn("Start issue #7: add the widget.", calls[1]["stdin"])
+
+    def test_a_compact_by_hand_while_the_turn_ends_cancels(self):
+        self.set_record(status="busy")
+        self.start("--next-file", str(self.proposal), "--now")
+        with open(self.transcript, "a") as f:
+            f.write('{"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"manual"}}\n')
+            f.write(json.dumps(SUMMARY) + "\n" + json.dumps(COMPACT) + "\n")
         self.set_record(status="idle")
         self.wait_for("cancelled: the session received a message")
         self.finished()
