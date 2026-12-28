@@ -16,13 +16,17 @@ It detaches at once and then, in the background:
    session (a user entry that is not a tool result, or a queue entry) or a
    new conversation since the start cancels the run.
 2. Gives the human the grace period (default 600 seconds) to step in. Any
-   change cancels the run: Claude Code reporting the session busy, a user,
-   assistant or queue entry written to the conversation or a subagent's
-   transcript, a transcript appearing, disappearing or shrinking, a Bash
-   command running, or, under agent-deck, a substate other than an idle
-   prompt. Entries Claude Code writes on its own between turns, such as the
-   idle recap, do not. A draft in the prompt does not cancel it: cmux and
-   agent-deck refuse the /clear over a draft, which ends the run.
+   change cancels the run: a user, assistant or queue entry written to the
+   conversation or a subagent's transcript, a transcript appearing,
+   disappearing or shrinking, a Bash command running, or a state other than
+   idle. Entries Claude Code writes on its own between turns, such as the
+   idle recap or the summary of an idle compaction, do not. While it
+   compacts, the session is busy with nothing written, so busy alone, or,
+   under agent-deck, a substate other than an idle prompt, cancels the run
+   only once it has lasted COMPACT_WAIT seconds; the run never goes on
+   before the session is idle again. A draft in the prompt does not cancel
+   it: cmux and agent-deck refuse the /clear over a draft, which ends the
+   run.
 3. Waits out the project's quiet hours, with the same checks.
 4. Runs /clear in the session, checks that the conversation changed, and
    sends the next piece of work with a preamble saying where it comes from.
@@ -62,6 +66,8 @@ from zoneinfo import ZoneInfo
 POLL = float(os.environ.get("ORCHESTRATOR_CONTINUE_POLL", "15"))
 SEND_RETRY = float(os.environ.get("ORCHESTRATOR_CONTINUE_SEND_RETRY", "120"))
 CLEAR_WAIT = float(os.environ.get("ORCHESTRATOR_CONTINUE_CLEAR_WAIT", "60"))
+# How long the session may be busy with nothing written, as in an idle compaction: the longest seen took 122 seconds.
+COMPACT_WAIT = float(os.environ.get("ORCHESTRATOR_CONTINUE_COMPACT_WAIT", "300"))
 UNREAD_POLLS = 4  # polls in a row that cannot read the session record before the run is cancelled
 CLAUDE_DIR = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
 SESSIONS_DIR = CLAUDE_DIR / "sessions"
@@ -385,11 +391,12 @@ def snapshot(pid, backend, project):
 
 # Transcript entries that mean someone acted; Claude Code writes others, such as the idle
 # recap (system/away_summary), a title or a file-history snapshot, on its own between turns.
+# So is the summary of a compaction, a user entry; a /compact typed by the human also leaves its command.
 ACTIVITY = {"user", "assistant", "queue-operation"}
 
 
 def is_activity(entry):
-    return entry.get("type") in ACTIVITY
+    return entry.get("type") in ACTIVITY and not entry.get("isCompactSummary")
 
 
 def content(entry):
@@ -470,13 +477,16 @@ def why_not_send(pid, sid, project):
     return None
 
 
-def why_not_quiet(snap, base=None):
+def why_not_idle(snap):
     if snap["status"] != "idle":
         return f"Claude Code reports the session {snap['status']!r}"
+    return snap["composer"]
+
+
+def who_acted(snap, base=None):
+    """What shows that someone or something acted since `base`, whatever state the session is in, or None."""
     if snap["bash"]:
         return f"Bash commands still running (pids {', '.join(map(str, snap['bash']))})"
-    if snap["composer"]:
-        return snap["composer"]
     if base is not None:
         if snap["sessionId"] != base["sessionId"]:
             return "the session's conversation changed"
@@ -487,6 +497,10 @@ def why_not_quiet(snap, base=None):
             if size < old or (size > old and acted_since(path, old, size)):
                 return "the conversation or a subagent's transcript was written"
     return None
+
+
+def why_not_quiet(snap, base=None):
+    return why_not_idle(snap) or who_acted(snap, base)
 
 
 def run(args):
@@ -535,11 +549,12 @@ def run(args):
 
     # 2. The grace period, then 3. the quiet hours. The grace period runs on the monotonic clock, which stops
     #    while the machine sleeps, so the human gets all of it after a lid is opened. It never ends on a poll
-    #    that could not read the session record.
+    #    that could not read the session record, nor while the session is busy.
     if not args.now:
         grace_end = time.monotonic() + args.grace
         unread = 0
-        while time.monotonic() < grace_end or in_quiet_hours(window) or unread:
+        busy_since = None  # when the session became busy with nothing written, as while it compacts itself
+        while time.monotonic() < grace_end or in_quiet_hours(window) or unread or busy_since is not None:
             time.sleep(POLL)
             if not alive(pid):
                 log("cancelled: the claude process ended")
@@ -551,10 +566,18 @@ def run(args):
                 return 0
             if unread:
                 continue
-            reason = why_not_quiet(snap, base)
-            if reason:
-                log(f"cancelled: {reason}")
+            reason = who_acted(snap, base)
+            busy = why_not_idle(snap)
+            if not reason and busy and snap["status"] in ("idle", "busy"):
+                if busy_since is None:
+                    busy_since = time.monotonic()
+                    log(f"{busy}, with nothing written: waiting, as it may be compacting itself")
+                if time.monotonic() - busy_since < COMPACT_WAIT:
+                    continue
+            if reason or busy:
+                log(f"cancelled: {reason or busy}")
                 return 0
+            busy_since = None
 
     # 4. Clear and check the conversation changed.
     cleared = clear(pid, backend, base["sessionId"])
