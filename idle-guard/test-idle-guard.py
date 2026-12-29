@@ -46,6 +46,11 @@ def compacted(ago):
             "compactMetadata": meta}
 
 
+def queued(ago):
+    """The rows Claude Code writes when a prompt goes through its queue, as one sent over Remote Control does."""
+    return [{"type": "queue-operation", "operation": op, "timestamp": stamp(ago)} for op in ("enqueue", "dequeue")]
+
+
 class Home:
     """A throwaway HOME holding one conversation's transcript."""
 
@@ -63,15 +68,17 @@ class Home:
     def state(self):
         return self.path / ".local" / "state" / "sohoffice-claude" / "idle-guard" / "s1"
 
-    def env(self):
-        return {**os.environ, "HOME": str(self.path)}
+    def env(self, bridge=False):
+        env = {**os.environ, "HOME": str(self.path)}
+        env.pop("CLAUDE_CODE_BRIDGE_SESSION_ID", None)  # set when the tests run in a session with Remote Control
+        return {**env, "CLAUDE_CODE_BRIDGE_SESSION_ID": "session_1"} if bridge else env
 
-    def run(self, prompt="go on", raw=None, **extra):
+    def run(self, prompt="go on", raw=None, bridge=False, **extra):
         event = {"session_id": "s1", "transcript_path": str(self.transcript), "cwd": str(self.path),
                  "hook_event_name": "UserPromptSubmit", "prompt": prompt, **extra}
         stdin = raw if raw is not None else json.dumps(event)
         return subprocess.run(["/usr/bin/python3", str(HOOK)], input=stdin, capture_output=True, text=True,
-                              env=self.env(), check=False)
+                              env=self.env(bridge), check=False)
 
 
 class HookTest(unittest.TestCase):
@@ -136,6 +143,18 @@ class HookTest(unittest.TestCase):
                        "Re [session-watchdog]: why?", "[agent-deck from:] hi"):
             home = self.home([reply(2 * HOUR)])
             self.assertIsNotNone(self.blocked(home.run(prompt)), prompt)
+
+    def test_a_prompt_sent_over_remote_control_goes_through(self):
+        home = self.home([reply(2 * HOUR), *queued(0.4)])
+        self.assertIsNone(self.blocked(home.run(bridge=True)))
+        self.assertFalse(home.state.exists())
+
+    def test_a_prompt_typed_here_is_still_blocked_while_remote_control_is_connected(self):
+        for rows in ([reply(2 * HOUR)], [*queued(2 * HOUR + 60), reply(2 * HOUR)], [reply(2 * HOUR), *queued(60)]):
+            self.assertIsNotNone(self.blocked(self.home(rows).run(bridge=True)), rows)
+
+    def test_a_queued_prompt_is_still_blocked_without_remote_control(self):
+        self.assertIsNotNone(self.blocked(self.home([reply(2 * HOUR), *queued(0.4)]).run()))
 
     def test_slash_and_shell_commands_go_through(self):
         home = self.home([reply(2 * HOUR)])

@@ -28,6 +28,7 @@ just install-idle-guard
 | 被擋下後 10 分鐘內，同一個 session 再送一次（內容不限） | 放行 |
 | 被擋下超過 10 分鐘才再送 | 還是閒置的話，再擋一次 |
 | 主對話最後一次壓縮之後還沒有新的回覆，不論閒置多久 | 放行 |
+| 從遠端（Remote Control：claude.ai/code 或手機）送出的提示 | 放行 |
 | slash command（例如 `/clear`、`/compact`）、`!` 開頭的 shell 指令 | 放行 |
 | Claude Code 自己送的提示：背景工作通知、排程、其他 session 的訊息 | 放行 |
 | 腳本打進 session 的訊息：開頭是 `[小寫-名稱]` 或 `[agent-deck from:…]` | 放行 |
@@ -36,6 +37,8 @@ just install-idle-guard
 擋下時，Claude Code 顯示 hook 的說明，後面接著 `Original prompt:` 和剛才送出的文字，可以從那裡複製再送。閒置時間從 transcript 裡主對話最後一則回覆算起。子代理的回覆不算；Claude Code 自己寫的 assistant 列（`model` 為 `<synthetic>`，例如 API 錯誤、用量上限或 `No response requested.`）也不算，因為它們沒有更新快取。被擋下的時間記在 `~/.local/state/sohoffice-claude/idle-guard/<session id>`，放行時刪掉。hook 出錯時只寫到 stderr，並以 exit 0 結束，不會擋下提示。
 
 壓縮之後還沒有新回覆時放行，是因為對話已經縮小，而且摘要就是為了接著做（#130）。手動的 `/compact`、自動壓縮和 Claude Code 的 [idle compaction](https://code.claude.com/docs/en/settings-reference#idlecompaction) 都一樣。idle compaction 在閒置約 54 分鐘、快取過期前先壓縮對話；它預設要 200,000 詞元才觸發，`autoCompactWindow` 設成 200,000 時到不了，要在 `~/.claude/settings.json` 的 `env` 用 `CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS` 調低。大小不到門檻的對話，仍由這個 hook 提醒。
+
+遠端送來的提示放行，是因為遠端不會顯示擋下的說明，Owner 只會覺得那句話沒有反應，也不知道要再送一次（#165）。代價是在遠端接著用閒置過久的對話時，不會先看到重寫快取的費用。
 
 ## 怎麼分辨 Owner 輸入的提示
 
@@ -49,6 +52,8 @@ hook 收到的輸入沒有欄位說明提示從哪裡來，transcript 的那一�
 
 腳本用 `agent-deck session send` 打進 session 的訊息，在 hook 看來和 Owner 打的字一樣，所以也看開頭（#117）。以方括號括住的小寫名稱開頭、名稱裡至少有一個 `-` 的訊息會放行，例如這個 repo 的 session-watchdog 送的 `[session-watchdog]`、orchestrator-continue 的 `[orchestrator-continue]`，以及專案自己的腳本，例如 `[orchestrator-checkin]`。別的 agent-deck session 送來的 `[agent-deck from:<id>]` 也放行。這裡用的是格式而不是名稱清單，所以專案的腳本只要照這個格式開頭，不必把名稱加進這個 repo。`[x]`、`[todo]`、`[WIP]` 這類沒有 `-` 或有大寫字母的開頭仍然會擋。
 
+提示是不是從遠端送來的，也沒有欄位可看，所以要兩個條件都成立：hook 的環境有 `CLAUDE_CODE_BRIDGE_SESSION_ID`（[官方文件](https://code.claude.com/docs/en/env-vars)：Remote Control 連線中才有），而且 transcript 最後 10 秒內有 `queue-operation` 列。遠端的提示會先進佇列再跑 hook，在閒置的 session 終端機打的字不會。後一個條件文件沒有寫，是 2026-12-29 從本機 transcript 量到的：hook 擋下的紀錄比佇列的列晚不到 0.5 秒。Claude Code 改掉這個行為的話，遠端的提示會恢復成被擋下。cmux 和 agent-deck 的 session 都適用。
+
 orchestrator-continue 在 `/clear` 之後送出的下一件工作進的是新對話，本來就不會被擋。Owner 自己打的話若剛好以 `<` 或上面的格式開頭，也會放行。
 
 ## 費用怎麼算
@@ -61,4 +66,4 @@ orchestrator-continue 在 `/clear` 之後送出的下一件工作進的是新對
 python3 -B idle-guard/test-idle-guard.py
 ```
 
-涵蓋：閒置超過 1 小時擋下並列出詞元數和費用；1 小時內放行；擋下後 10 分鐘內放行一次，超過 10 分鐘再擋；Claude Code 自己送的提示、腳本打進 session 的訊息、slash command、`!` 指令、子代理和新對話放行，Owner 打的 `[x]`、`[todo]` 這類開頭仍會擋；子代理的回覆和 Claude Code 自己寫的 assistant 列不算；壓縮後還沒有新回覆時放行，有了新回覆就從那則回覆算起；5 分鐘快取和不認得的模型的算法；輸入或 transcript 壞掉時不擋；輸出在 10,000 字元的上限內；安裝程式只註冊一次、保留其他 hook 和設定檔權限，註冊的指令能執行。
+涵蓋：閒置超過 1 小時擋下並列出詞元數和費用；1 小時內放行；擋下後 10 分鐘內放行一次，超過 10 分鐘再擋；Claude Code 自己送的提示、腳本打進 session 的訊息、slash command、`!` 指令、子代理和新對話放行，遠端送來的提示放行、Remote Control 連線中在本機打的照舊擋下，Owner 打的 `[x]`、`[todo]` 這類開頭仍會擋；子代理的回覆和 Claude Code 自己寫的 assistant 列不算；壓縮後還沒有新回覆時放行，有了新回覆就從那則回覆算起；5 分鐘快取和不認得的模型的算法；輸入或 transcript 壞掉時不擋；輸出在 10,000 字元的上限內；安裝程式只註冊一次、保留其他 hook 和設定檔權限，註冊的指令能執行。

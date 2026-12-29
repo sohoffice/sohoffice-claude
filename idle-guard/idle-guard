@@ -5,7 +5,8 @@ After an hour without a reply the main conversation's prompt cache has expired, 
 conversation to the cache again. The hook blocks that prompt before it reaches the model, says how many tokens that
 write would take and what it would cost, and suggests /clear. The same session's next prompt within 10 minutes, of
 any content, goes through. So does any prompt while the conversation has had no reply since a compaction (#130): it
-is small by then, and its summary was made to go on from.
+is small by then, and its summary was made to go on from. And so does a prompt sent over Remote Control (#165): the
+remote client does not show why a prompt was blocked, so the Owner would only see it vanish.
 
 It blocks only prompts the Owner typed. Slash commands, subagents, prompts Claude Code makes itself (background task
 notifications, scheduled tasks, other sessions' messages) and messages scripts type into the session always go
@@ -22,6 +23,7 @@ from datetime import datetime
 IDLE = 3600  # seconds: Claude Code's main-conversation cache TTL on a Claude subscription
 GRACE = 600  # seconds after a block in which the next prompt goes through
 TAIL = 4 << 20  # bytes read from the end of the transcript to find the last reply
+QUEUED = 10  # seconds: how recent a queue row is this prompt's own (under 0.5 s in the transcripts measured)
 STATE = os.path.join(os.path.expanduser("~"), ".local", "state", "sohoffice-claude", "idle-guard")
 
 # Prompts sent without the Owner typing them, as they start: task notifications and scheduled tasks are tags, the
@@ -52,23 +54,49 @@ def context(row):
                                               "cache_read_input_tokens"))
 
 
+def rows(path):
+    """The transcript's rows that have a time, newest first, from its last TAIL bytes."""
+    with open(path, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        f.seek(max(0, f.tell() - TAIL))
+        lines = f.read().splitlines()
+    for line in reversed(lines):
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("timestamp"):
+            yield row
+
+
+def seconds(row):
+    return datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00")).timestamp()
+
+
+def remote(path, now):
+    """Whether this prompt came over Remote Control, which the hook's input does not say.
+
+    Claude Code sets the variable while Remote Control is connected. A prompt from there goes through the queue, which
+    writes its rows before the hook runs; one typed in the terminal of an idle session does not."""
+    if not os.environ.get("CLAUDE_CODE_BRIDGE_SESSION_ID"):
+        return False
+    for row in rows(path):
+        if now - seconds(row) > QUEUED:
+            return False
+        if row.get("type") == "queue-operation":
+            return True
+    return False
+
+
 def last_reply(path):
     """The row of the main conversation's last reply, or None when a compaction came after it or there is none.
 
     Claude Code's own assistant rows, such as an API error or "No response requested.", have the model "<synthetic>"
     and are not replies. The two are compared by time: Claude Code sometimes writes a reply it kept from before the
     compaction after the compaction's row."""
-    with open(path, "rb") as f:
-        f.seek(0, os.SEEK_END)
-        f.seek(max(0, f.tell() - TAIL))
-        lines = f.read().splitlines()
     reply = None
-    for line in reversed(lines):
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(row, dict) or row.get("isSidechain") or not row.get("timestamp"):
+    for row in rows(path):
+        if row.get("isSidechain"):
             continue
         if row.get("type") == "system" and row.get("subtype") == "compact_boundary":
             return reply if reply and reply["timestamp"] > row["timestamp"] else None
@@ -126,8 +154,8 @@ def main():
     row = last_reply(path)
     if row is None:
         return
-    idle = now - datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00")).timestamp()
-    if idle < IDLE:
+    idle = now - seconds(row)
+    if idle < IDLE or remote(path, now):
         return
     os.makedirs(STATE, exist_ok=True)
     with open(state, "w") as f:
