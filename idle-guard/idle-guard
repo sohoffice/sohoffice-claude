@@ -23,6 +23,7 @@ from datetime import datetime
 IDLE = 3600  # seconds: Claude Code's main-conversation cache TTL on a Claude subscription
 GRACE = 600  # seconds after a block in which the next prompt goes through
 TAIL = 4 << 20  # bytes read from the end of the transcript to find the last reply
+FLUSH = 1  # seconds to wait for that row to reach the transcript (about 0.1 s after the prompt is queued)
 QUEUED = 10  # seconds: how recent a queue row is this prompt's own (under 0.5 s in the transcripts measured)
 STATE = os.path.join(os.path.expanduser("~"), ".local", "state", "sohoffice-claude", "idle-guard")
 
@@ -77,9 +78,21 @@ def remote(path, now):
     """Whether this prompt came over Remote Control, which the hook's input does not say.
 
     Claude Code sets the variable while Remote Control is connected. A prompt from there goes through the queue, which
-    writes its rows before the hook runs; one typed in the terminal of an idle session does not."""
+    adds its rows to the transcript; one typed in the terminal of an idle session does not. Claude Code writes the
+    transcript in batches, so the rows may reach the file only after the hook has started: wait for them."""
     if not os.environ.get("CLAUDE_CODE_BRIDGE_SESSION_ID"):
         return False
+    deadline = time.monotonic() + FLUSH
+    while True:
+        if queued(path, now):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+
+
+def queued(path, now):
+    """Whether the transcript has a queue row as recent as this prompt."""
     for row in rows(path):
         if now - seconds(row) > QUEUED:
             return False

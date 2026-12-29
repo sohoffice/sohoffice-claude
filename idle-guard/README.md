@@ -52,7 +52,7 @@ hook 收到的輸入沒有欄位說明提示從哪裡來，transcript 的那一�
 
 腳本用 `agent-deck session send` 打進 session 的訊息，在 hook 看來和 Owner 打的字一樣，所以也看開頭（#117）。以方括號括住的小寫名稱開頭、名稱裡至少有一個 `-` 的訊息會放行，例如這個 repo 的 session-watchdog 送的 `[session-watchdog]`、orchestrator-continue 的 `[orchestrator-continue]`，以及專案自己的腳本，例如 `[orchestrator-checkin]`。別的 agent-deck session 送來的 `[agent-deck from:<id>]` 也放行。這裡用的是格式而不是名稱清單，所以專案的腳本只要照這個格式開頭，不必把名稱加進這個 repo。`[x]`、`[todo]`、`[WIP]` 這類沒有 `-` 或有大寫字母的開頭仍然會擋。
 
-提示是不是從遠端送來的，也沒有欄位可看，所以要兩個條件都成立：hook 的環境有 `CLAUDE_CODE_BRIDGE_SESSION_ID`（[官方文件](https://code.claude.com/docs/en/env-vars)：Remote Control 連線中才有），而且 transcript 最後 10 秒內有 `queue-operation` 列。遠端的提示會先進佇列再跑 hook，在閒置的 session 終端機打的字不會。後一個條件文件沒有寫，是 2026-12-29 從本機 transcript 量到的：hook 擋下的紀錄比佇列的列晚不到 0.5 秒。Claude Code 改掉這個行為的話，遠端的提示會恢復成被擋下。cmux 和 agent-deck 的 session 都適用。
+提示是不是從遠端送來的，也沒有欄位可看，所以要兩個條件都成立：hook 的環境有 `CLAUDE_CODE_BRIDGE_SESSION_ID`（[官方文件](https://code.claude.com/docs/en/env-vars)：Remote Control 連線中才有），而且 transcript 最後 10 秒內有 `queue-operation` 列。遠端的提示會先進佇列再跑 hook，在閒置的 session 終端機打的字不會。後一個條件文件沒有寫，是 2026-12-29 從本機 transcript 量到的：hook 擋下的紀錄比佇列的列晚不到 0.5 秒。這一列約在提示進佇列 0.1 秒後才寫進檔案，hook 可能已經開始跑，所以準備擋下之前最多再等 1 秒；在本機打的提示只有會被擋下時才多等這 1 秒。Claude Code 改掉這個行為的話，遠端的提示會恢復成被擋下。cmux 和 agent-deck 的 session 都適用。
 
 orchestrator-continue 在 `/clear` 之後送出的下一件工作進的是新對話，本來就不會被擋。Owner 自己打的話若剛好以 `<` 或上面的格式開頭，也會放行。
 
@@ -66,4 +66,4 @@ orchestrator-continue 在 `/clear` 之後送出的下一件工作進的是新對
 python3 -B idle-guard/test-idle-guard.py
 ```
 
-涵蓋：閒置超過 1 小時擋下並列出詞元數和費用；1 小時內放行；擋下後 10 分鐘內放行一次，超過 10 分鐘再擋；Claude Code 自己送的提示、腳本打進 session 的訊息、slash command、`!` 指令、子代理和新對話放行，遠端送來的提示放行、Remote Control 連線中在本機打的照舊擋下，Owner 打的 `[x]`、`[todo]` 這類開頭仍會擋；子代理的回覆和 Claude Code 自己寫的 assistant 列不算；壓縮後還沒有新回覆時放行，有了新回覆就從那則回覆算起；5 分鐘快取和不認得的模型的算法；輸入或 transcript 壞掉時不擋；輸出在 10,000 字元的上限內；安裝程式只註冊一次、保留其他 hook 和設定檔權限，註冊的指令能執行。
+涵蓋：閒置超過 1 小時擋下並列出詞元數和費用；1 小時內放行；擋下後 10 分鐘內放行一次，超過 10 分鐘再擋；Claude Code 自己送的提示、腳本打進 session 的訊息、slash command、`!` 指令、子代理和新對話放行，遠端送來的提示放行（包括佇列的列晚寫入檔案時）、Remote Control 連線中在本機打的照舊擋下，Owner 打的 `[x]`、`[todo]` 這類開頭仍會擋；子代理的回覆和 Claude Code 自己寫的 assistant 列不算；壓縮後還沒有新回覆時放行，有了新回覆就從那則回覆算起；5 分鐘快取和不認得的模型的算法；輸入或 transcript 壞掉時不擋；輸出在 10,000 字元的上限內；安裝程式只註冊一次、保留其他 hook 和設定檔權限，註冊的指令能執行。
