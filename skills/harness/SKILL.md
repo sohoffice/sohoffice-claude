@@ -132,8 +132,8 @@ Each message states:
 
 - what changed: the artefact path and whether it was added, changed or removed;
 - the effect on the recipient: the new or changed rule, in a sentence or two;
-- what to do: read the changed file directly with the Read tool (invoking a skill again can serve a cached copy), or restart the session if the change is to settings or hooks;
-- for a global skill and a recipient on another machine (`Remote Control` in `ListAgents`), that the skill reaches that machine through its own deploy, within 10 minutes where it runs `skills-sync` (in `sohoffice-claude`), so it reads the file after that;
+- what to do. For a change that [needs no action](#changes-that-need-no-action): nothing, in so many words. For any other: read the changed file directly with the Read tool (invoking a skill again can serve a cached copy), or restart the session if the change is to settings or hooks that a running session does not pick up;
+- where the recipient is to read a global skill again and is on another machine (`Remote Control` in `ListAgents`), that the skill reaches that machine through its own deploy, within 10 minutes where it runs `skills-sync` (in `sohoffice-claude`), so it reads the file after that;
 - no reply is needed unless the recipient finds a problem.
 
 ## Queued work
