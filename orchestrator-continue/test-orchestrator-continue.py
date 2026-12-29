@@ -29,7 +29,8 @@ SCRIPT = Path(__file__).resolve().parent / "orchestrator-continue"
 # 2.1.355 (#97); `send-fails` makes a send fail, after writing a message to
 # the new conversation if `send-delivers` exists; `hand-clear` makes a refused /clear be followed by one the human
 # sends; `refusals` holds how many sends agent-deck refuses before it types anything, with `send-delivers` after someone
-# else used the new conversation; `ask-fails` makes the next attempt to tell the human fail; `garbled` makes agent-deck's result for a /clear unreadable; `substate` holds what agent-deck sees. As
+# else used the new conversation; `ask-fails` makes the next attempt to tell the human fail, and with
+# `taken-over` someone uses the session's conversation just then; `garbled` makes agent-deck's result for a /clear unreadable; `substate` holds what agent-deck sees. As
 # agent-deck, the /clear prints the JSON result of `session command --json`, with a `code` only on a failure. `mismatch` makes agent-deck type the /clear and
 # not submit it, as under the dark-ansi theme (#157). As tmux, it lists the pids in $STUB_PANE_PID as the agent-deck
 # session's panes, shows the file `screen` (the cursor, then the screen), and an Enter moves the session record.
@@ -88,6 +89,10 @@ STUB = textwrap.dedent("""\
     elif args[0] in ("notify", "--ask"):
         if (stub / "ask-fails").exists():
             (stub / "ask-fails").unlink()
+            if (stub / "taken-over").exists():
+                current = json.loads(Path(os.environ["STUB_RECORD"]).read_text())["sessionId"]
+                with open(Path(os.environ["STUB_PROJECT"]) / f"{current}.jsonl", "a") as f:
+                    f.write('{"type":"user","message":{"content":"hello"}}\\n')
             fail("Socket closed before reply")
     elif (stub / "send-fails").exists() or (stub / "refusals").exists():
         if (stub / "send-delivers").exists():
@@ -321,7 +326,7 @@ class Units(unittest.TestCase):
         self.m.claude_state = lambda pid: {"sessionId": "cleared-by-hand"}
         lines = []
         self.m.log = lines.append
-        self.assertIsNone(self.m.clear(1, backend, "before", "next.md"))
+        self.assertIsNone(self.m.clear(1, backend, "before", Path("/nowhere"), "next.md"))
         self.assertIn("gave up: /clear was not sent", lines[-1])
 
     def test_stop_kills_a_command_that_ignores_terminate(self):
@@ -592,6 +597,29 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual([c["args"][0] for c in self.calls()], ["send", "notify", "notify"])
         self.assertIn("told the human: exit 1: Socket closed before reply", self.log())
         self.assertIn("told the human: exit 0", self.log())
+
+    def assert_not_told_again(self):
+        self.start("--next-file", str(self.proposal), "--now")
+        self.finished()
+        self.assertEqual(self.log().count("told the human: exit 1"), 1)
+        self.assertNotIn("told the human: exit 0", self.log())
+        self.assertIn("the human is not told: someone is using the session", self.log())
+
+    def test_the_human_is_not_told_again_once_someone_uses_the_old_conversation(self):
+        for flag in ("no-clear", "ask-fails", "taken-over"):
+            (self.stub / flag).touch()
+        self.assert_not_told_again()
+
+    def test_the_human_is_not_told_again_once_someone_uses_the_new_conversation(self):
+        for flag in ("send-fails", "ask-fails", "taken-over"):
+            (self.stub / flag).touch()
+        self.assert_not_told_again()
+
+    def test_agent_deck_human_is_not_told_again_once_someone_uses_the_conversation(self):
+        self.use_agent_deck()
+        for flag in ("send-fails", "ask-fails", "taken-over"):
+            (self.stub / flag).touch()
+        self.assert_not_told_again()
 
     def test_the_process_ending_cancels(self):
         self.start("--next-file", str(self.proposal), "--grace", "30")

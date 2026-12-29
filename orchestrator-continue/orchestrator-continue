@@ -611,19 +611,23 @@ def run(args):
             busy_since = None
 
     # 4. Clear and check the conversation changed.
-    cleared = clear(pid, backend, base["sessionId"], args.message)
+    cleared = clear(pid, backend, base["sessionId"], project, args.message)
     if not cleared:
         return 1
     log("the conversation was cleared")
     return send(pid, backend, cleared, project, args.message)
 
 
-def tell_human(backend, message):
-    """Show the human that the session may sit idle, cleared, without its next piece of work (#170)."""
+def tell_human(backend, message, taken):
+    """Show the human that the session may sit idle, cleared, without its next piece of work (#170). `taken()` says
+    whether someone has taken the session over; it is asked before each attempt, as they may between two."""
     text = f"/clear 之後，下一件工作可能沒有送到。如果它沒有在做事，請叫它讀 {message} 並接著做"
     for attempt in range(4):  # cmux often fails with "Socket closed before reply"
         if attempt:
             time.sleep(min(POLL, 5))
+        if taken():
+            log("the human is not told: someone is using the session")
+            return
         try:
             r = backend.ask(text)
         except OSError as e:
@@ -634,7 +638,7 @@ def tell_human(backend, message):
             return
 
 
-def clear(pid, backend, before, message):
+def clear(pid, backend, before, project, message):
     """Run /clear and return the new conversation's ID, or None, having logged why, when it did not change.
 
     The conversation is watched while the backend runs: agent-deck can take minutes to see a /clear that took (#97), so
@@ -642,8 +646,19 @@ def clear(pid, backend, before, message):
     have taken, so look briefly after it ends; after a refused one, never. Its result is read before the conversation,
     and again once the conversation has changed, so a conversation someone else cleared while agent-deck refused
     counts as not ours. One cleared by hand while a /clear that will be refused is still running cannot be told apart.
-    A /clear that was not refused and not seen to take may have left an empty conversation, so the human is told.
+    A /clear that was not refused and not seen to take may have left an empty conversation, so the human is told,
+    unless someone has used that one or the old one since.
     """
+    old = project / f"{before}.jsonl"
+    start = size(old)
+
+    def taken():
+        current = claude_state(pid).get("sessionId")
+        if current and current != before:
+            return why_not_send(pid, current, project) in (CHANGED, USED)
+        end = size(old)
+        return start is not None and end is not None and acted_since(old, start, end, is_used)
+
     proc = backend.clear()
     deadline = None
     while True:
@@ -677,7 +692,7 @@ def clear(pid, backend, before, message):
         time.sleep(min(POLL, 1))
     if proc.poll() is None:
         stop(proc)
-    tell_human(backend, message)
+    tell_human(backend, message, taken)
     return None
 
 
@@ -697,6 +712,9 @@ def send(pid, backend, cleared, project, message):
     """5. Send. The cleared session may take a moment to show its input prompt, so a send that left nothing in it is
     tried again, but only while the new conversation has nothing in it. When it is not sent in the end, tell the human,
     unless someone has taken the session over."""
+    def taken():
+        return why_not_send(pid, cleared, project) in (CHANGED, USED)
+
     deadline = time.time() + SEND_RETRY
     sent = unsure = False
     while True:
@@ -708,12 +726,12 @@ def send(pid, backend, cleared, project, message):
             log(f"gave up: {reason}; {'nothing more' if sent else 'nothing'} sent; the conversation was cleared,"
                 f" and the next piece of work is in {message}")
             if reason not in (CHANGED, USED):
-                tell_human(backend, message)
+                tell_human(backend, message, taken)
             return 1
         if unsure:
             log(f"gave up: {backend.name} may have delivered it anyway, so it is not sent again;"
                 f" the next piece of work is in {message}")
-            tell_human(backend, message)
+            tell_human(backend, message, taken)
             return 1
         if sent and time.time() > deadline:
             break
@@ -732,7 +750,7 @@ def send(pid, backend, cleared, project, message):
         if r.returncode == 0:
             return 0
     log(f"gave up: every send failed; the conversation was cleared, and the next piece of work is in {message}")
-    tell_human(backend, message)
+    tell_human(backend, message, taken)
     return 1
 
 
