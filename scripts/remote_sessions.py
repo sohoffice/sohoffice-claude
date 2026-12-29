@@ -321,25 +321,25 @@ def deck_status(dest, session_id):
 
 
 def deck_read(dest, session_id):
-    """(status, transcript path, names, tmux session) of the session on dest: the status as deck_status gives it,
-    the path agent-deck lists for its transcript on that machine, or None, the names the session may run under
-    there, its title without the number of requests, alone and after its group, as run-deck-up names it, and the tmux
-    session agent-deck runs it in, or None."""
+    """(status, transcript path, names, tmux session, number) of the session on dest: the status as deck_status gives
+    it, the path agent-deck lists for its transcript on that machine, or None, the names the session may run under
+    there, its title without the number of requests, alone and after its group, as run-deck-up names it, the tmux
+    session agent-deck runs it in, or None, and the number of requests in its title."""
     out = shared_read(dest, "agent-deck list --json")
     if out is None or out.returncode != 0:
-        return "offline", None, [], None
+        return "offline", None, [], None, 0
     try:
         sessions = [s for s in json.loads(out.stdout) if isinstance(s, dict)]
     except ValueError:
-        return "offline", None, [], None
+        return "offline", None, [], None, 0
     session = next((s for s in sessions if s.get("id") == session_id and not s.get("archived")), None)
     if session is None:
-        return "not running", None, [], None
+        return "not running", None, [], None, 0
     path, title, group, tmux = (session.get(k) for k in ("transcript_path", "title", "group", "tmux_session"))
-    title = plain(title)
+    number, title = deck_count.number(title), plain(title)
     names = [n for n in (title, f"{group} {title}" if group and title else None) if isinstance(n, str) and n]
     tmux = tmux if isinstance(tmux, str) and SESSION_ID.match(tmux) else None
-    return session_status(session), (path if isinstance(path, str) and path else None), names, tmux
+    return session_status(session), (path if isinstance(path, str) and path else None), names, tmux, number
 
 
 def session_status(session):
@@ -471,8 +471,10 @@ def show_status(state, owner=0, reply=None, badge=None):
 def read_state(dest, session_id, last):
     """(state, requests, reply, last): the state the session's tab shows, one of STATES, the requests its last reply
     leaves for the Owner while its turn is over, the digest of that reply, and last, remote_read's result for its
-    transcript, given the one before."""
-    state, path, names, tmux = deck_read(dest, session_id)
+    transcript, given the one before. A conversation without a reply has the number in the session's name there, which
+    orchestrator-continue sets when it could not send a cleared session its next work (#170), with the transcript's
+    stamp for the digest."""
+    state, path, names, tmux, number = deck_read(dest, session_id)
     owner, reply = 0, None
     if state in TURN_OVER and not path:
         last = {}
@@ -480,6 +482,8 @@ def read_state(dest, session_id, last):
         last = {path: remote_read(dest, path, last.get(path), names, tmux)}
         stamp, owner, work, _ = last[path]
         reply = reply_digest(stamp)
+        if stamp and not reply and number:
+            owner, reply = number, stamp
         # The transcript tells the background work, as on a local tab; a session waiting for someone stays so.
         if work is not None and state != "waiting":
             state = work or "idle"

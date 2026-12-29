@@ -150,8 +150,28 @@ class CountTest(unittest.TestCase):
             for path, count in ((there, 1), (empty, 0), (denied, None), (Path(tmp) / "none.jsonl", None), (None, None)):
                 with self.subTest(path=path), mock.patch.object(remote, "read_state", self.read_state), \
                         mock.patch.object(remote, "deck_read",
-                                          return_value=("idle", path and str(path), ["developer"], None)):
+                                          return_value=("idle", path and str(path), ["developer"], None, 0)):
                     self.assertEqual(remote.request_count(remote.HERE, "abc-1", {})[0], count)
+
+    def test_a_conversation_without_a_reply_has_the_number_in_the_name(self):
+        """As orchestrator-continue leaves a session it cleared and could not send its next work (#170)."""
+        asked = {"type": "assistant", "uuid": "u1", "message": {"content": [
+            {"type": "text", "text": "### Actions required from you\n\n1. Merge\n2. Run\n"}]}}
+        cleared = {"type": "user", "message": {"content": "<command-name>/clear</command-name>"}}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "t.jsonl"
+            for entry, number, want in ((cleared, 1, 1), (cleared, 0, 0), (asked, 1, 2)):
+                path.write_text(json.dumps(entry) + "\n")
+                with self.subTest(want=want), mock.patch.object(
+                        remote, "deck_read", return_value=("idle", str(path), ["developer"], None, number)):
+                    _, owner, reply, _ = self.read_state(remote.HERE, "abc-1", {})
+                    self.assertEqual((owner, bool(reply)), (want, bool(want)))
+            path.write_text(json.dumps(cleared) + "\n")
+            with mock.patch.object(remote, "deck_read", return_value=("idle", str(path), ["developer"], None, 1)), \
+                    mock.patch.object(remote, "read_state", self.read_state):
+                _, _, reply, _ = self.read_state(remote.HERE, "abc-1", {})
+                remote.clear_count("agent@host1", "abc-1", reply)  # cleared from the sidebar
+                self.assertEqual(remote.request_count("-", "abc-1", {})[0], 0)
 
     def test_requests_cleared_from_cmux_stay_off_the_mirror_until_a_new_reply(self):
         remote.clear_count("agent@host1", "abc-1", "r1")

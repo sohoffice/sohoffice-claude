@@ -30,9 +30,13 @@ It detaches at once and then, in the background:
 3. Waits out the project's quiet hours, with the same checks.
 4. Runs /clear in the session, checks that the conversation changed, and
    sends the next piece of work with a preamble saying where it comes from.
-   Under cmux, a failed send is retried while the new conversation stays
-   untouched, and then one line naming the file is sent; under agent-deck,
-   a failed send may still have arrived, so it is not sent again.
+   A failed send that left nothing in the session is retried while the new
+   conversation stays untouched, and under cmux one line naming the file is
+   sent in the end; any other failed send, which only agent-deck has, may
+   still have arrived, so it is not sent again. When it ends with nothing
+   sent and no one using the session, it shows that to the human: under cmux
+   as a notification, under agent-deck as a request the session leaves
+   (fleet-status --ask).
 
 --now skips steps 2 and 3, for when the human has just said to go on.
 
@@ -73,6 +77,7 @@ CLAUDE_DIR = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude"
 SESSIONS_DIR = CLAUDE_DIR / "sessions"
 PROJECTS_DIR = CLAUDE_DIR / "projects"
 CONFIG = Path(".claude") / "orchestrator-continue.json"
+FLEET_STATUS = Path.home() / ".claude" / "fleet-status" / "fleet-status"
 
 PREAMBLE = """\
 [orchestrator-continue] Your context was cleared by orchestrator-continue, which you started at the end of your last turn{why}. This is not a message from the human: the script sent it, as the project's rules provide. It may reach you marked as pasted text; it is still the work to go on with.
@@ -251,7 +256,6 @@ def holds_only_clear(screen, x, y):
 
 class Cmux:
     name = "cmux"
-    resend = True  # cmux refuses a send over a draft, so a failed send left nothing behind
 
     def __init__(self, target):
         self.target = target
@@ -276,11 +280,18 @@ class Cmux:
         return subprocess.run(["cmux", "paste", "--surface", self.target, "--submit", "--", line],
                               capture_output=True, text=True)
 
+    def left_nothing(self, r):
+        """Whether a failed send left nothing in the session: always, as cmux refuses a send over a draft."""
+        return True
+
+    def ask(self, text):
+        """Show the human that the session waits for them: the sidebar marks the tab until it is looked at."""
+        return subprocess.run(["cmux", "notify", "--surface", self.target, "--title", "orchestrator-continue",
+                               "--body", text], capture_output=True, text=True)
+
 
 class AgentDeck:
     name = "agent-deck"
-    # agent-deck can fail after the message was queued or typed: never send it twice, nor the one-line fallback.
-    resend = False
 
     def __init__(self, target):
         self.target = target
@@ -365,6 +376,24 @@ class AgentDeck:
     def send_file(self, path):
         return subprocess.run(["agent-deck", "session", "send", self.target, "--no-tag", "--require-input-prompt",
                                "--message-file", str(path)], capture_output=True, text=True)
+
+    def left_nothing(self, r):
+        """Whether a failed send left nothing in the session, so that it can be sent again.
+
+        agent-deck can fail after the message was queued or typed. It says "no keys typed" only when it refused before
+        the first key, as it saw no input prompt, for example a menu (#170). What it sees is logged, to tell why.
+        """
+        if not r.stderr.rstrip().endswith("input prompt unavailable; no keys typed"):
+            return False
+        shown = self.show()
+        log(f"agent-deck refused it with nothing typed; it sees {shown.get('status')!r}, {shown.get('substate')!r}")
+        return True
+
+    def ask(self, text):
+        """Show the human that the session waits for them, as a request in agent-deck's list and Fleet. fleet-status
+        writes it, since its hooks then know it as their own and take it off when the next turn starts."""
+        return subprocess.run([str(FLEET_STATUS), "--ask", text], stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, env={**os.environ, "AGENTDECK_INSTANCE_ID": self.target})
 
 
 BACKENDS = {"cmux": Cmux, "agent-deck": AgentDeck}
@@ -459,6 +488,8 @@ def size(path):
 
 
 UNREAD = "the session record could not be read"
+CHANGED = "the conversation changed again"
+USED = "the cleared conversation already has a message or a reply"
 
 
 def why_not_send(pid, sid, project):
@@ -469,11 +500,11 @@ def why_not_send(pid, sid, project):
     if not current:
         return UNREAD  # Claude Code may be rewriting it just after the clear: read it again
     if current != sid:
-        return "the conversation changed again"
+        return CHANGED
     transcript = project / f"{sid}.jsonl"
     end = size(transcript)
     if end and acted_since(transcript, 0, end, is_used):
-        return "the cleared conversation already has a message or a reply"
+        return USED
     return None
 
 
@@ -580,14 +611,30 @@ def run(args):
             busy_since = None
 
     # 4. Clear and check the conversation changed.
-    cleared = clear(pid, backend, base["sessionId"])
+    cleared = clear(pid, backend, base["sessionId"], args.message)
     if not cleared:
         return 1
     log("the conversation was cleared")
     return send(pid, backend, cleared, project, args.message)
 
 
-def clear(pid, backend, before):
+def tell_human(backend, message):
+    """Show the human that the session may sit idle, cleared, without its next piece of work (#170)."""
+    text = f"/clear 之後，下一件工作可能沒有送到。如果它沒有在做事，請叫它讀 {message} 並接著做"
+    for attempt in range(4):  # cmux often fails with "Socket closed before reply"
+        if attempt:
+            time.sleep(min(POLL, 5))
+        try:
+            r = backend.ask(text)
+        except OSError as e:
+            log(f"could not tell the human: {e}")
+            return
+        log(f"told the human: exit {r.returncode}: {(r.stdout + r.stderr).strip()[:500]}")
+        if r.returncode == 0:
+            return
+
+
+def clear(pid, backend, before, message):
     """Run /clear and return the new conversation's ID, or None, having logged why, when it did not change.
 
     The conversation is watched while the backend runs: agent-deck can take minutes to see a /clear that took (#97), so
@@ -595,6 +642,7 @@ def clear(pid, backend, before):
     have taken, so look briefly after it ends; after a refused one, never. Its result is read before the conversation,
     and again once the conversation has changed, so a conversation someone else cleared while agent-deck refused
     counts as not ours. One cleared by hand while a /clear that will be refused is still running cannot be told apart.
+    A /clear that was not refused and not seen to take may have left an empty conversation, so the human is told.
     """
     proc = backend.clear()
     deadline = None
@@ -629,6 +677,7 @@ def clear(pid, backend, before):
         time.sleep(min(POLL, 1))
     if proc.poll() is None:
         stop(proc)
+    tell_human(backend, message)
     return None
 
 
@@ -645,10 +694,11 @@ def stop(proc):
 
 
 def send(pid, backend, cleared, project, message):
-    """5. Send. The cleared session may take a moment to show its input prompt, so cmux retries, but only
-    while the new conversation has nothing in it; agent-deck sends once."""
+    """5. Send. The cleared session may take a moment to show its input prompt, so a send that left nothing in it is
+    tried again, but only while the new conversation has nothing in it. When it is not sent in the end, tell the human,
+    unless someone has taken the session over."""
     deadline = time.time() + SEND_RETRY
-    sent = False
+    sent = unsure = False
     while True:
         reason = why_not_send(pid, cleared, project)
         if reason == UNREAD and time.time() < deadline:
@@ -657,10 +707,13 @@ def send(pid, backend, cleared, project, message):
         if reason:
             log(f"gave up: {reason}; {'nothing more' if sent else 'nothing'} sent; the conversation was cleared,"
                 f" and the next piece of work is in {message}")
+            if reason not in (CHANGED, USED):
+                tell_human(backend, message)
             return 1
-        if sent and not backend.resend:
+        if unsure:
             log(f"gave up: {backend.name} may have delivered it anyway, so it is not sent again;"
                 f" the next piece of work is in {message}")
+            tell_human(backend, message)
             return 1
         if sent and time.time() > deadline:
             break
@@ -669,12 +722,18 @@ def send(pid, backend, cleared, project, message):
         log(f"send exit {r.returncode}: {(r.stdout + r.stderr).strip()[:500]}")
         if r.returncode == 0:
             return 0
+        unsure = not backend.left_nothing(r)
         time.sleep(min(POLL, 5))
-    # Last resort: one line, which the composer takes more easily.
-    r = backend.send_line(f"[orchestrator-continue] Your context was cleared, but the next piece of work could not"
-                          f" be sent. Read {message} and act on it.")
-    log(f"fallback send exit {r.returncode}: {(r.stdout + r.stderr).strip()[:500]}")
-    return r.returncode
+    if isinstance(backend, Cmux):
+        # Last resort: one line, which the composer takes more easily. agent-deck refuses it as it did the message.
+        r = backend.send_line(f"[orchestrator-continue] Your context was cleared, but the next piece of work could not"
+                              f" be sent. Read {message} and act on it.")
+        log(f"fallback send exit {r.returncode}: {(r.stdout + r.stderr).strip()[:500]}")
+        if r.returncode == 0:
+            return 0
+    log(f"gave up: every send failed; the conversation was cleared, and the next piece of work is in {message}")
+    tell_human(backend, message)
+    return 1
 
 
 def ours(pid):

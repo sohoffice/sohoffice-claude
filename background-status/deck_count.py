@@ -22,6 +22,12 @@ def plain(title):
     return COUNT.sub("", title) if isinstance(title, str) else title
 
 
+def number(title):
+    """The number in front of a session's name, 0 for none."""
+    found = COUNT.match(title) if isinstance(title, str) else None
+    return int(found[0][1:-2]) if found else 0
+
+
 def agent_deck(*args):
     return json.loads(subprocess.run(["agent-deck", "session", *args, "--json"], check=True, capture_output=True,
                                      text=True, stdin=subprocess.DEVNULL, timeout=10).stdout)
