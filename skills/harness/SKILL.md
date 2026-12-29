@@ -13,6 +13,7 @@ description: Duties of the harness session, which maintains skills, CLAUDE.md fi
 - [Subagent roles](#subagent-roles)
 - [Broadcast on every update](#broadcast-on-every-update)
 - [Choosing the recipients](#choosing-the-recipients)
+  - [Changes that need no action](#changes-that-need-no-action)
 - [Message content](#message-content)
 - [Queued work](#queued-work)
 - [Rules](#rules)
@@ -98,15 +99,32 @@ Sessions load skills and instructions at start, so a change is invisible to a ru
 
 1. Lists the running sessions (`ListAgents`).
 2. Picks the recipients per [Choosing the recipients](#choosing-the-recipients).
-3. Sends each one a message (`SendMessage`, addressed by the name `ListAgents` prints).
+3. If the change [needs no action](#changes-that-need-no-action), leaves out the sessions that have been idle for an hour or more.
+4. Sends each one left a message (`SendMessage`, addressed by the name `ListAgents` prints).
 
 ## Choosing the recipients
 
 - **Project-level change:** every session that works on the changed project, whatever its role. For example, an update to a skill under `myapp/.claude/skills/` goes to every myapp session (`myapp solution architect`, `myapp designer`, `myapp developer`, `myapp-37`, ...).
 - **Global change:** every session in every project.
 - Exclude the harness session itself.
-- `ListAgents` does not show a session's project, so judge it from the name: a project-name prefix, a ticket ID known to belong to the project, or a role from the project's way of working. Exclude only sessions that clearly belong to another project. When unsure, include the session; an unneeded notice costs less than a missed one.
+- `ListAgents` does not show a session's project, so judge it from the name: a project-name prefix, a ticket ID known to belong to the project, or a role from the project's way of working. Exclude only sessions that clearly belong to another project. When unsure which project a session belongs to, include it.
 - List in the final report which sessions were included or excluded on judgment, so the human can correct it.
+
+### Changes that need no action
+
+A message wakes its recipient. After an hour idle, a session's prompt cache has expired, so waking it rewrites its whole conversation to the cache. That is worth it only when the recipient has something to do.
+
+- **Needs action:** the recipient must read a file again, restart, or work differently from now on, such as a new or changed rule in a skill or an instructions file it has loaded. Every recipient gets the message, however long it has been idle.
+- **Needs no action:** the change works without the recipient, or changes nothing it does, such as a hook script replaced in place, or wording that leaves a rule as it was. Only a recipient that is busy, or has been idle for less than an hour, gets the message.
+- When unsure which it is, treat the change as one that needs action.
+
+`ListAgents` says that a session is idle, not for how long. For the sessions on this machine, in cmux and agent-deck alike, this lists the minutes since each one that is not busy last worked:
+
+```bash
+jq -r 'select(.status != "busy") | "\((now - .statusUpdatedAt / 1000) / 60 | floor)\t\(.name)"' ~/.claude/sessions/*.json
+```
+
+Claude Code does not document these files. A session whose idle time cannot be told, such as one on another machine or in the cloud, counts as idle for more than an hour unless `ListAgents` shows it busy.
 
 ## Message content
 
@@ -140,7 +158,7 @@ A project can queue work for its harness session as GitHub issues on its project
 
 ## Rules
 
-- **Broadcast every time.** Even a small wording change gets a message; the recipient decides whether it matters.
+- **Broadcast every time.** Every change that needs action gets a message, however small; one that [needs no action](#changes-that-need-no-action) wakes no session that has been idle for an hour or more.
 - **One message per change.** Batch several edits made together into one message per recipient.
-- **Report the result.** Tell the human which sessions were notified and which could not be reached.
+- **Report the result.** Tell the human which sessions were notified, which were left out because they were idle, and which could not be reached.
 - **Notify, don't instruct beyond the change.** A broadcast carries only the harness change, never business decisions.
