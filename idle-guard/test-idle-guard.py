@@ -9,6 +9,7 @@ import os
 import stat
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from datetime import datetime, timezone
@@ -146,6 +147,20 @@ class HookTest(unittest.TestCase):
 
     def test_a_prompt_sent_over_remote_control_goes_through(self):
         home = self.home([reply(2 * HOUR), *queued(0.4)])
+        self.assertIsNone(self.blocked(home.run(bridge=True)))
+        self.assertFalse(home.state.exists())
+
+    def test_a_prompt_sent_over_remote_control_goes_through_when_its_queue_rows_reach_the_file_late(self):
+        home = self.home([reply(2 * HOUR)])
+        rows = "".join(json.dumps(r) + "\n" for r in queued(0))
+
+        def flush():
+            with home.transcript.open("a") as f:
+                f.write(rows)
+
+        timer = threading.Timer(0.4, flush)  # well after the hook's first read
+        timer.start()
+        self.addCleanup(timer.join)
         self.assertIsNone(self.blocked(home.run(bridge=True)))
         self.assertFalse(home.state.exists())
 
