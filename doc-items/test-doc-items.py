@@ -412,6 +412,11 @@ class DocItems(unittest.TestCase):
                                f"| SYS-DD-01 | {block(9000)} |\n")
         self.assertRegex(self.over(), r"^docs/terms\.md:5  8\.\d KB  T-1\n$")
 
+    def test_check_counts_a_table_row_inside_an_item_by_itself(self):
+        rows = "".join(f"| REQ-{n} | {block(3000)} |\n" for n in range(4))
+        self.write("stories.md", f"# S\n\n## US-1 Play\n\n| ID | Text |\n| :--- | :--- |\n{rows}")
+        self.ok("check")
+
     def test_check_against_a_base_lets_the_old_ones_be(self):
         self.based(big=BIG, a=f"# A\n\n#### X-1 One\n\n{block(5000)}\n")
         self.assertIn("2 that already were", self.ok("check", "--base", "main"))
@@ -431,6 +436,16 @@ class DocItems(unittest.TestCase):
         self.based(big=BIG)
         (self.root / "docs/big.md").rename(self.root / "docs/moved.md")
         self.ok("check", "--base", "main")
+
+    def test_check_finds_another_definition_of_an_old_id(self):
+        one = f"#### X-1 One\n\n{block(10000)}\n"
+        self.based(a=f"# A\n\n{one}")
+        other = one.replace("One", "Two").replace(block(10000), block(9000))
+        self.write("b.md", f"# B\n\n{other}")
+        self.assertRegex(self.over("--base", "main"), r"^docs/b\.md:3  8\.\d KB  X-1  new\n$")
+        (self.root / "docs/b.md").unlink()
+        self.write("a.md", f"# A\n\n{one}\n{other}")
+        self.assertRegex(self.over("--base", "main"), r"^docs/a\.md:7  8\.\d KB  X-1  new\n$")
 
     def test_check_compares_with_where_the_branch_began(self):
         self.based(big=BIG)

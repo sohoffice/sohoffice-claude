@@ -547,17 +547,14 @@ def sizes(docs):
     row counts where nothing else defines its ID."""
     defined = {item.id.lower() for doc in docs for item in doc.items}
     for doc in docs:
-        found, owner = [(item.start, item.id) for item in doc.items], {}
-        for n, item in enumerate(doc.items):  # in order, so that one inside another takes its lines from it
-            owner.update(dict.fromkeys(range(item.start, item.end), n))
-        total = [0] * len(found)
+        found = [(item.start, item.end, item.id) for item in doc.items]
+        found = sorted(found + [(i, i + 1, id) for id, i in doc.rows if id.lower() not in defined])
+        owner, total = {}, [0] * len(found)
+        for n, (start, end, _) in enumerate(found):  # in order, so that one inside another takes its lines from it
+            owner.update(dict.fromkeys(range(start, end), n))
         for i, n in owner.items():
             total[n] += size_of([doc.lines[i]])
-        for id, i in doc.rows:
-            if id.lower() not in defined:
-                found.append((i, id))
-                total.append(size_of([doc.lines[i]]))
-        yield from sorted((doc.name, start, id, size) for (start, id), size in zip(found, total))
+        yield from ((doc.name, start, id, size) for (start, _, id), size in zip(found, total))
 
 
 def documents_at(ref, folder):
@@ -583,26 +580,36 @@ def documents_at(ref, folder):
     return docs
 
 
+def sizes_before(found, before):
+    """The size each work item had before; one that is new is left out. An ID may be defined in several places, so each
+    definition of before stands for one of now: in the same document first, else one that moved to another."""
+    left, was = {}, {}
+    for name, _, id, size in before:
+        left.setdefault(id.lower(), []).append((size, name))
+    largest_first = sorted(found, key=lambda item: -item[3])
+    for moved in (False, True):
+        for item in largest_first:
+            old = left.get(item[2].lower(), [])
+            if item not in was and (same := [one for one in old if moved or one[1] == item[0]]):
+                was[item] = max(same)[0]
+                old.remove(max(same))
+    return was
+
+
 def check(folder, base):
     """List the work items over the limit; with a base, only those that are new or larger than there. Returns the
     failure, if any."""
     found = list(sizes([Doc(path) for path in documents(folder)]))
-    over = [(*item, "") for item in found if item[3] > LIMIT]
-    old = 0
+    over = [item for item in found if item[3] > LIMIT]
+    old, was = 0, {}
     if base:
-        before, anywhere = {}, {}
-        for name, _, id, size in sizes(documents_at(base, folder)):
-            for known, key in ((before, (name, id.lower())), (anywhere, id.lower())):
-                known[key] = max(size, known.get(key, 0))
-        changed = []
-        for name, start, id, size, _ in over:
-            was = before.get((name, id.lower())) or anywhere.get(id.lower())  # one that moved keeps its size
-            if not was:
-                changed.append((name, start, id, size, "  new"))
-            elif size > was:
-                changed.append((name, start, id, size, f"  {size - was} byte{'s' * (size - was > 1)} larger"))
+        was = sizes_before(found, sizes(documents_at(base, folder)))
+        changed = [item for item in over if item[3] > was.get(item, 0)]
         old, over = len(over) - len(changed), changed
-    for name, start, id, size, note in over:
+    for item in over:
+        name, start, id, size = item
+        more = size - was.get(item, 0)
+        note = "" if not base else f"  {more} byte{'s' * (more > 1)} larger" if item in was else "  new"
         print(f"{name}:{start + 1}  {human(size)}  {id}{note}")
     besides = f", besides {old} that already were" if old else ""
     if over:
