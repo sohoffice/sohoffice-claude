@@ -313,6 +313,7 @@ iTerm2、cmux、`osascript`、`open`、Brilliant、Claude in Chrome、computer u
 使用者層級的 `~/.claude/settings.json`、status line 腳本不在這個 repo 裡。在新的帳號（例如 agent-host 的 `agent`）上要自己設定：
 
 - `just deploy-skills` 部署全域 skills 和全域規則；`just install-role-context` 註冊角色提示的 SessionStart hook；`just install-compact-language` 註冊讓壓縮摘要維持設定語言的 hook；`just install-idle-guard` 註冊閒置 1 小時後提醒改用 `/clear` 的 hook；`just install-background-status`（只在 Mac）註冊把背景工作和請求數接在 cmux 分頁標題後面的 hook；用 agent-deck 的機器執行 `just install-fleet-status`，註冊在清單顯示請求數、在 Fleet 標出等 Owner 決定和背景工作還在跑的 session 的 hook；`just install-run-deck-up` 連結 `run-deck-up`；`just install-md-preview`、`just install-session-watchdog` 安裝服務，有簡報的機器再執行 `just install-slides`，要在網頁看 agent-deck session 的機器執行 `just install-agent-deck-web`，要從手機開的話照〈[從手機開啟服務](#從手機開啟服務)〉設定；Mac 上 `just install-md-preview-tunnel` 裝看 agent-host md-preview 的 tunnel；harness 不在這台機器上時，`just install-skills-sync` 讓全域 skills 和全域規則自動部署。
+- 在 `~/.claude/settings.json` 的 `env` 加上 `"CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY": "1"`，關掉 Claude Code 的滿意度調查：agent-deck 會把它當成選單，擋住 `orchestrator-continue` 的續工（見它的〈[滿意度調查要關掉](orchestrator-continue/README.md#滿意度調查要關掉)〉）。執行中的 session 也會生效，不必重新啟動。
 - `agent-deck` 的 hook 指向該帳號自己的 `agent-deck` 路徑（例如 `~/.local/bin/agent-deck`）。
 - iTerm2 的 hook 只在 macOS 設定，Linux 上不要加。
 - 機器標籤（見下一節）、Slack 秘密、reviewer App 設定目錄，由 Owner 放置。
