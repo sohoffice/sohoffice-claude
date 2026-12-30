@@ -263,13 +263,27 @@ class DocItems(unittest.TestCase):
         for text, ends in (("Text.\n***", True), ("Text.\n___", True), ("Text.\n- - -", True), ("Text.\n\n---", True),
                            ("- A\n---", True), ("- A\n  - B\n---", True), ("- A\n  more\n---", True),
                            ("1. A\n2. B\n---", True), ("Text.\n- A\n---", True), ("```\ncode\n```\n---", True),
+                           ("- A\n  <https://example.org>\n---", True), ("- A\n  <me@example.org>\n---", True),
+                           ("- A\n  <user!tag@example.org>\n---", True), (" # B\n123456789. C\n---", True),
+                           ("- A\n  # B\n---", True), ("- A\n # B\n2. C\n---", True),
                            ("Text.\n---", False), ("#123 issue\n---", False), ("  Text.\n---", False),
                            ("Text.\n2. more\n---", False), ("Text.\n    - more\n---", False),
                            ("```\ncode\n```\nText.\n---", False), ("- A\n<!-- end -->\nText.\n---", False),
-                           ("- A\n <!-- end -->\n  Text.\n---", False), ("<div>\n- A\n---", False)):
+                           ("- A\n <!-- end -->\n  Text.\n---", False), ("<div>\n- A\n---", False),
+                           ("<https://example.org>\n---", False), ("- A\n # B\nText.\n---", False),
+                           ("Text.\n    # more\n2. more\n---", False), ("<div>\n # B\n- A\n---", False),
+                           (" # B\n1234567890. C\n---", False), ("- A\n  <!user@example.org>\n---", False)):
             self.write("a.md", f"# A\n\n<a id=\"x-1\"></a>**X-1** One.\n\n{text}\n\nAfter it.\n")
             with self.subTest(text):
                 self.assertEqual("After it" not in self.ok("read", "X-1"), ends)
+
+    def test_a_rule_below_a_list_counts_with_a_heading_right_above_the_item(self):
+        self.write("a.md", "# A\n<a id=\"x-1\"></a>**X-1** One.\n- A\n---\n\n" + "x" * 9000)
+        self.assertNotIn("X-1", self.ok("check"))
+
+    def test_a_rule_in_a_document_without_a_blank_line(self):
+        self.write("a.md", "# A\n<a id=\"x-1\"></a>**X-1** One.\n- A\n---")
+        self.assertIn("- A", self.ok("read", "X-1"))
 
     def test_check_counts_the_text_below_a_heading_made_by_hyphens(self):
         self.write("a.md", "# A\n\n<a id=\"x-1\"></a>**X-1** One.\n\n- A\n<!-- end -->\nDetails\n---\n\n" + "x" * 9000)
