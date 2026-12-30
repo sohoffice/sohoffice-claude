@@ -5,6 +5,7 @@
 - [用法](#用法)
 - [專案設定](#專案設定)
 - [運作方式](#運作方式)
+- [滿意度調查要關掉](#滿意度調查要關掉)
 - [送不出去時怎麼通知](#送不出去時怎麼通知)
 - [什麼會取消它](#什麼會取消它)
 - [測試](#測試)
@@ -112,6 +113,14 @@ Claude 程序的找法：從自己往上找 `ps` 裡第一個 `claude` 程序。
 另外，Claude Code 2.1.355 之後，`/clear` 已經生效，agent-deck（1.16.41 實測，1.16.46 的版本說明也沒有提到修正）仍等滿 2 分鐘才回報 `verify_timeout`。所以 orchestrator-continue 不等它回報，看到 `sessionId` 換了就送出下一件事（#97）。
 
 對話紀錄的位置：啟動時從 Claude Code 的紀錄取得 `sessionId` 和 `cwd`，在 `~/.claude/projects/` 下用 `cwd` 推算的資料夾裡找；找不到就在所有專案資料夾裡找，還是沒有就拒絕執行，因為看不到對話紀錄就無法發現有人說話。session-watchdog 也從同一份紀錄推算路徑，但兩支腳本分開安裝，找不到時的做法也不同（它改用 agent-deck 記下的路徑），所以這十幾行不共用。
+
+## 滿意度調查要關掉
+
+Claude Code 的滿意度調查（`How is Claude doing this session?`）可能在 `/clear` 之後約 2 秒跳出，而且不會在重試的 120 秒內自己消失。agent-deck 把它當成開著的選單，每次都不打字，所以下一件事送不出去（#172）。
+
+因此使用 orchestrator-continue 的機器，都要在 `~/.claude/settings.json` 的 `env` 設 `"CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY": "1"`。執行中的 session 也會生效，不必重新啟動。不要為此改用 `DISABLE_TELEMETRY` 或 `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`，它們關掉的不只調查。
+
+其他選單仍可能擋住送出，由上面的重試和下一節的通知處理。
 
 ## 送不出去時怎麼通知
 
