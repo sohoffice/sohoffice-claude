@@ -9,7 +9,6 @@ Usage:
   doc-items read <file>#<section>                    a section's own text, without the work items in it
   doc-items read <file>:<line>                       the work item, table row or section that begins on that line
   doc-items check                                    fail and list the work items over 8 KB
-  doc-items check --base <ref>                       only those that are new or have grown since the branch left <ref>
 
 The documents are the *.md files under the nearest docs/ folder, here or above; --docs names another folder.
 What is over 8 KB is not printed whole: `read` prints its start and the names and sizes of all its parts, so that none is
@@ -17,11 +16,9 @@ missed, and `index` lists a level higher. --full prints it whole. `check` counts
 """
 
 import argparse
-import io
 import os
 import re
 import signal
-import subprocess
 import sys
 from pathlib import Path
 
@@ -88,10 +85,10 @@ class Doc:
     """One document: its lines, headings (`sections`), the work items it defines, and the table rows that begin with an
     ID. A heading ends at the next one of its level or higher; a bullet ends where Markdown ends it."""
 
-    def __init__(self, path, text=None):
+    def __init__(self, path):
         self.path = path
         self.name = os.path.relpath(path)
-        self.lines = (path.read_text(encoding="utf-8", errors="replace") if text is None else text).split("\n")
+        self.lines = path.read_text(encoding="utf-8", errors="replace").split("\n")
         self.code, self.fences = self._code()
         self.sections, self.items, self.rows = [], [], []
         for i, line in enumerate(self.lines):
@@ -557,65 +554,16 @@ def sizes(docs):
         yield from ((doc.name, start, id, size) for (start, _, id), size in zip(found, total))
 
 
-def documents_at(ref, folder):
-    """The documents as they were at the commit where this branch left `ref`."""
-
-    def git(*args, data=None):
-        done = subprocess.run(["git", *args], cwd=folder, input=data, capture_output=True)
-        if done.returncode:
-            problem = done.stderr.decode(errors="replace").strip() or f"no commit in common with {ref}"
-            raise Failure(f"cannot compare with {ref}: git {args[0]}: {problem}")
-        return done.stdout
-
-    commit = git("merge-base", ref, "HEAD").decode().strip()
-    entries = [entry.split("\t", 1) for entry in os.fsdecode(git("ls-tree", "-r", "-z", commit)).split("\0") if entry]
-    entries = [(about.split()[2], name) for about, name in entries if name.endswith(".md")]
-    blobs = io.BytesIO(git("cat-file", "--batch", data="".join(f"{id}\n" for id, _ in entries).encode()))
-    docs = []
-    for _, name in entries:
-        blob = blobs.read(int(blobs.readline().split()[2]))
-        blobs.readline()
-        text = io.TextIOWrapper(io.BytesIO(blob), encoding="utf-8", errors="replace").read()  # line ends as read_text's
-        docs.append(Doc(folder / name, text))
-    return docs
-
-
-def sizes_before(found, before):
-    """The size each work item had before; one that is new is left out. An ID may be defined in several places, so each
-    definition of before stands for one of now: in the same document first, else one that moved to another."""
-    left, was = {}, {}
-    for name, _, id, size in before:
-        left.setdefault(id.lower(), []).append((size, name))
-    largest_first = sorted(found, key=lambda item: -item[3])
-    for moved in (False, True):
-        for item in largest_first:
-            old = left.get(item[2].lower(), [])
-            if item not in was and (same := [one for one in old if moved or one[1] == item[0]]):
-                was[item] = max(same)[0]
-                old.remove(max(same))
-    return was
-
-
-def check(folder, base):
-    """List the work items over the limit; with a base, only those that are new or larger than there. Returns the
-    failure, if any."""
+def check(folder):
+    """List the work items over the limit. Returns the failure, if any."""
     found = list(sizes([Doc(path) for path in documents(folder)]))
     over = [item for item in found if item[3] > LIMIT]
-    old, was = 0, {}
-    if base:
-        was = sizes_before(found, sizes(documents_at(base, folder)))
-        changed = [item for item in over if item[3] > was.get(item, 0)]
-        old, over = len(over) - len(changed), changed
-    for item in over:
-        name, start, id, size = item
-        more = size - was.get(item, 0)
-        note = "" if not base else f"  {more} byte{'s' * (more > 1)} larger" if item in was else "  new"
-        print(f"{name}:{start + 1}  {human(size)}  {id}{note}")
-    besides = f", besides {old} that already were" if old else ""
+    for name, start, id, size in over:
+        print(f"{name}:{start + 1}  {human(size)}  {id}")
     if over:
-        return [f"{len(over)} of {len(found)} work items {'is' if len(over) == 1 else 'are'} over "
-                f"{LIMIT // 1024} KB{besides}; split each, and keep its ID for the main part"]
-    print(f"none of {len(found)} work items is over {LIMIT // 1024} KB{besides}")
+        return [f"{len(over)} of {len(found)} work items {'is' if len(over) == 1 else 'are'} over {LIMIT // 1024} KB; "
+                "split each, and keep its ID for the main part"]
+    print(f"none of {len(found)} work items is over {LIMIT // 1024} KB")
     return []
 
 
@@ -629,7 +577,6 @@ def main():
     two = commands.add_parser("read", help="print work items, subtopics or sections")
     two.add_argument("args", nargs="+", metavar="ID | ID#subtopic | file#section | file:line")
     three = commands.add_parser("check", help="fail and list the work items over 8 KB")
-    three.add_argument("--base", metavar="REF", help="list only those new or larger since the branch left REF")
     for command in (one, two):
         command.add_argument("--full", action="store_true", help="print what is over 8 KB whole")
     for command in (one, two, three):
@@ -643,7 +590,7 @@ def main():
         if options.command == "read":
             failures = read(options.args, folder, options.full)
         elif options.command == "check":
-            failures = check(folder(), options.base)
+            failures = check(folder())
         else:
             failures = []
             if len(options.args) == 2 and not is_file(options.args[1]):

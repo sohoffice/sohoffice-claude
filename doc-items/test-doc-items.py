@@ -361,25 +361,9 @@ class DocItems(unittest.TestCase):
 
     # check
 
-    def git(self, *args):
-        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
-                        *args], cwd=self.root, check=True, capture_output=True)
-
-    def commit(self, message="docs"):
-        self.git("add", "-A")
-        self.git("commit", "-q", "--allow-empty", "-m", message)
-
-    def based(self, **documents):
-        """A repository whose main holds these documents, on a branch cut from it."""
-        self.git("init", "-q", "-b", "main")
-        for name, text in documents.items():
-            self.write(f"{name}.md", text)
-        self.commit()
-        self.git("checkout", "-q", "-b", "work")
-
-    def over(self, *args):
+    def over(self):
         """What `check` lists, where it fails for the size of work items."""
-        done = self.run_it("check", *args)
+        done = self.run_it("check")
         self.assertEqual(done.returncode, 1)
         self.assertIn("over 8 KB", done.stderr)
         return done.stdout
@@ -416,58 +400,6 @@ class DocItems(unittest.TestCase):
         rows = "".join(f"| REQ-{n} | {block(3000)} |\n" for n in range(4))
         self.write("stories.md", f"# S\n\n## US-1 Play\n\n| ID | Text |\n| :--- | :--- |\n{rows}")
         self.ok("check")
-
-    def test_check_against_a_base_lets_the_old_ones_be(self):
-        self.based(big=BIG, a=f"# A\n\n#### X-1 One\n\n{block(5000)}\n")
-        self.assertIn("2 that already were", self.ok("check", "--base", "main"))
-        self.write("big.md", BIG.replace("It is decided to be large.", "It is large."))  # smaller, still too large
-        self.ok("check", "--base", "main")
-        self.write("big.md", BIG.replace("to be large.", "to be larger."))
-        self.write("a.md", f"# A\n\n#### X-1 One\n\n{block(9000)}\n\n#### X-2 Two\n\n{block(9000)}\n")
-        out = self.over("--base", "main")
-        self.assertRegex(out, r"BIG-DD-01  1 byte larger\n")
-        self.assertRegex(out, r"X-1  4000 bytes larger\n")
-        self.assertRegex(out, r"X-2  new\n")
-        self.assertNotIn("BIG-DD-02", out)
-        self.commit()
-        self.assertEqual(self.over("--base", "main"), out)
-
-    def test_check_follows_an_item_to_another_document(self):
-        self.based(big=BIG)
-        (self.root / "docs/big.md").rename(self.root / "docs/moved.md")
-        self.ok("check", "--base", "main")
-
-    def test_check_finds_another_definition_of_an_old_id(self):
-        one = f"#### X-1 One\n\n{block(10000)}\n"
-        self.based(a=f"# A\n\n{one}")
-        other = one.replace("One", "Two").replace(block(10000), block(9000))
-        self.write("b.md", f"# B\n\n{other}")
-        self.assertRegex(self.over("--base", "main"), r"^docs/b\.md:3  8\.\d KB  X-1  new\n$")
-        (self.root / "docs/b.md").unlink()
-        self.write("a.md", f"# A\n\n{one}\n{other}")
-        self.assertRegex(self.over("--base", "main"), r"^docs/a\.md:7  8\.\d KB  X-1  new\n$")
-
-    def test_check_compares_with_where_the_branch_began(self):
-        self.based(big=BIG)
-        self.git("checkout", "-q", "main")
-        self.write("big.md", "# Big\n\n#### BIG-DD-01 Split\n")
-        self.commit()
-        self.git("checkout", "-q", "work")
-        self.ok("check", "--base", "main")
-
-    def test_check_ignores_how_lines_end(self):
-        self.based(big=BIG.replace("\n", "\r\n"))
-        self.write("big.md", BIG.replace("to be large.", "to be larger."))
-        self.assertIn("1 byte larger", self.over("--base", "main"))
-
-    def test_check_without_the_base(self):
-        self.write("big.md", BIG)
-        self.assertIn("git", self.fails("check", "--base", "main"))  # not a repository
-        self.based()
-        self.assertIn("nowhere", self.fails("check", "--base", "nowhere"))
-        self.git("checkout", "-q", "--orphan", "other")
-        self.commit("a root of its own")
-        self.assertIn("no commit in common with main", self.fails("check", "--base", "main"))
 
     # folders
 

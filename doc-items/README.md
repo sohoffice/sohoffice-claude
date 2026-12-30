@@ -35,7 +35,6 @@ doc-items read <ID>#<小主題>                大項目裡的一個小主題，
 doc-items read <檔案>#<章節>                章節本身的文字，不含其中的項目
 doc-items read <檔案>:<行號>                從那一行開始的項目、表格列或章節
 doc-items check                            列出超過 8 KB 的項目，有的話失敗
-doc-items check --base <ref>               只算這個分支新增的，或變得更大的
 ```
 
 | 選項 | 說明 |
@@ -88,16 +87,15 @@ ORD-DD-03  300  2.0 KB  訂單編號由後端產生
 一個項目最多 8 KB（8,192 位元組，約 2,700 個中文字），和 `read` 一次印出的上限相同。規則和拆分的寫法在 [`requirement-design`](../skills/requirement-design/SKILL.md) skill 的〈Work item size〉。`check` 有項目超過時結束碼是 1，所以可以放進 CI 或提交前的檢查：
 
 ```text
-$ doc-items check --base origin/main
-docs/design.md:231  9.6 KB  ORD-DD-03  412 bytes larger
-docs/design.md:300  8.3 KB  ORD-DD-09  new
-doc-items: 2 of 41 work items are over 8 KB, besides 5 that already were; split each, and keep its ID for the main part
+$ doc-items check
+docs/design.md:231  9.6 KB  ORD-DD-03
+docs/design.md:300  8.3 KB  ORD-DD-09
+doc-items: 2 of 41 work items are over 8 KB; split each, and keep its ID for the main part
 ```
 
 - **裡面的其他項目不算。** 使用者故事底下的需求各自算大小，不算進使用者故事。
 - **表格列**只在 ID 沒有其他定義時才算，大小是那一列。
-- **`--base <ref>`** 和這個分支離開 `<ref>` 時的 commit 比，只擋新增的，以及比當時更大的項目；原本就超過、沒有變大的不擋。項目搬到別的文件不算新增；原處還在、又在別處定義同一個 ID 時，多出來的那個算新增。檢查的是工作目錄裡的內容，包含還沒 commit 的修改。
-- **在 CI 裡**要取得足夠的歷史，才找得到兩邊共同的 commit，例如 `actions/checkout` 設 `fetch-depth: 0`；找不到時失敗，並說明原因。
+- **既有的項目也算**，沒有例外：專案要先拆完超過上限的項目，檢查才會通過。
 
 ## 什麼算項目
 
