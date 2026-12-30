@@ -54,6 +54,10 @@ install-md-preview-tunnel dest port:
 install-gh-tickets:
     @mkdir -p ~/.local/bin && for f in gh-tickets gh-tickets-watch; do ln -sf "{{justfile_directory()}}/gh-tickets/$f" ~/.local/bin/$f && echo "linked ~/.local/bin/$f"; done
 
+# Link doc-items into ~/.local/bin: it indexes the work items in a project's docs/ and reads one of them, not the whole document
+install-doc-items:
+    @mkdir -p ~/.local/bin && ln -sf "{{justfile_directory()}}/doc-items/doc-items" ~/.local/bin/doc-items && echo "linked ~/.local/bin/doc-items"
+
 # Link orchestrator-continue into ~/.local/bin
 install-orchestrator-continue:
     @mkdir -p ~/.local/bin && ln -sf "{{justfile_directory()}}/orchestrator-continue/orchestrator-continue" ~/.local/bin/orchestrator-continue && echo "linked ~/.local/bin/orchestrator-continue"

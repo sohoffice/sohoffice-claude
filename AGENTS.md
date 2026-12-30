@@ -87,4 +87,5 @@ Run the tests of what you changed; none needs network access or touches the inst
 | session-watchdog | `python3 -B session-watchdog/test-session-watchdog.py` |
 | role-context | `python3 role-context/test-role-context.py` |
 | gh-tickets | `python3 gh-tickets/test-gh-tickets.py`, `python3 gh-tickets/test-gh-tickets-watch.py` |
+| doc-items | `python3 doc-items/test-doc-items.py` |
 | orchestrator-continue | `python3 orchestrator-continue/test-orchestrator-continue.py` |
