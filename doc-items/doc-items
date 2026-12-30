@@ -33,6 +33,8 @@ ATTRIBUTE = r"""[\w:-]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+))?"""
 HEADING = re.compile(r"(#{1,6})[ \t]+(.*)")
 HEADING_ID = re.compile(ANCHOR + rf"[`*~\[]*({ID})(.*)")
 BULLET_ID = re.compile(rf"[-*+][ \t]+{ANCHOR}\*\*`?({ID})(.*)")
+# A list item that may begin right below a paragraph: a bullet, or the number 1
+LIST_START = re.compile(r" {0,3}(?:[-*+]|1[.)])[ \t]+\S")
 PARAGRAPH_ID = re.compile(rf"<a(?:\s+{ATTRIBUTE})*?\s+id\s*=[^>]*></a>\*\*`?({ID})(.*)")
 ROW_ID = re.compile(rf"\s*\|\s*{ANCHOR}[`*~]*({ID})[`*~]*\s*\|")
 FENCE = re.compile(r"\s*(?:[-*+][ \t]+|\d+[.)][ \t]+)?(`{3,}|~{3,})(.*)")
@@ -195,10 +197,19 @@ class Doc:
         return self._trim(start, end)
 
     def _is_rule(self, i):
-        """Whether a line is a horizontal rule. Plain hyphens are one only below a blank line: right below text they may
-        make it a heading, and taking them for a rule would leave out what follows."""
+        """Whether a line is a horizontal rule. Plain hyphens right below a paragraph make it a heading instead, and
+        taking them for a rule would leave out what follows: they are one only below a blank line, a code block or a
+        list."""
         line = self.lines[i].rstrip()
-        return bool(RULE.match(line)) and (line.strip("-") != "" or not self.lines[i - 1].strip())
+        if not RULE.match(line):
+            return False
+        if line.strip("-") or not self.lines[i - 1].strip() or self.code[i - 1]:
+            return True
+        while self.lines[i - 1].strip() and not self.code[i - 1]:
+            i -= 1
+            if LIST_START.match(self.lines[i]):
+                return True
+        return bool(MARKER.match(self.lines[i]))
 
     def items_in(self, start, end):
         return [item for item in self.items if start <= item.start < end]
