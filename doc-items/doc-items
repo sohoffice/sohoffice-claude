@@ -12,7 +12,8 @@ Usage:
 
 The documents are the *.md files under the nearest docs/ folder, here or above; --docs names another folder.
 What is over 8 KB is not printed whole: `read` prints its start and the names and sizes of all its parts, so that none is
-missed, and `index` lists a level higher. --full prints it whole. `check` counts a work item without those inside it.
+missed, and `index` lists a level higher. --full prints it whole. `check` counts a work item without those inside it, and
+leaves out worklogs.
 """
 
 import argparse
@@ -31,9 +32,15 @@ ANCHOR = r"(?:<a [^>]*></a>)?"
 HEADING = re.compile(r"(#{1,6})[ \t]+(.*)")
 HEADING_ID = re.compile(ANCHOR + rf"[`*~\[]*({ID})(.*)")
 BULLET_ID = re.compile(rf"[-*+][ \t]+{ANCHOR}\*\*`?({ID})(.*)")
+PARAGRAPH_ID = re.compile(rf"<a [^>]*></a>\*\*`?({ID})(.*)")
 ROW_ID = re.compile(rf"\s*\|\s*{ANCHOR}[`*~]*({ID})[`*~]*\s*\|")
 FENCE = re.compile(r"\s*(?:[-*+][ \t]+|\d+[.)][ \t]+)?(`{3,}|~{3,})(.*)")
 MARKER = re.compile(rf"(?:[-*+]|\d+[.)])[ \t]+{ANCHOR}")
+RULE = re.compile(r"([-*_])[ \t]*(?:\1[ \t]*){2,}$")
+LINKS = re.compile(r"(?:[-*+][ \t]+)?[*_]*Requirement Links?\b", re.IGNORECASE)  # the last attribute of a decision
+TOPIC = re.compile(r"\*\*(?!(?:(?!\*\*).)*(?:[:：]\*\*|\*\*[:：]))")  # bold, but not a label such as **Status:**
+# Where the `task-execution` skill puts a worklog: a worklog folder, <ticket>/worklog.md, task-worklog-phase-N.md
+WORKLOG = re.compile(r"(?:^|/)(?:(?:task-)?worklog/|(?:[^/]*-)?worklog\.md$|task-worklog-phase-[^/]*$)", re.IGNORECASE)
 
 
 class Failure(Exception):
@@ -83,7 +90,8 @@ class Section:
 
 class Doc:
     """One document: its lines, headings (`sections`), the work items it defines, and the table rows that begin with an
-    ID. A heading ends at the next one of its level or higher; a bullet ends where Markdown ends it."""
+    ID. A heading ends at the next one of its level or higher; a bullet ends where Markdown ends it; an anchored
+    paragraph ends where `_paragraph_end` says."""
 
     def __init__(self, path):
         self.path = path
@@ -98,6 +106,8 @@ class Doc:
                 self.sections.append(Section(len(found[1]), re.sub(r"\s+#+\s*$", "", found[2]).strip(), i))
             elif line[0] in "-*+" and (found := BULLET_ID.match(line)):
                 self.items.append(Item(self, found[1], i, self._bullet_end(i), found[2]))
+            elif line[0] == "<" and (found := PARAGRAPH_ID.match(line)):
+                self.items.append(Item(self, found[1], i, self._paragraph_end(i), found[2]))
             elif "|" in line[:8] and (found := ROW_ID.match(line)):
                 self.rows.append((found[1], i))
         open_sections = []
@@ -151,13 +161,33 @@ class Doc:
 
     def _bullet_end(self, start):
         """A top-level bullet ends at the next one, or at a heading, a code block or a paragraph that is not indented."""
+        starts = (HEADING, MARKER, PARAGRAPH_ID)
         end = start + 1
         while end < len(self.lines):
             line = self.lines[end]
             if line.strip() and not line[0].isspace() and (end in self.fences or not self.code[end]):
-                if end in self.fences or HEADING.match(line) or MARKER.match(line) or not self.lines[end - 1].strip():
+                if end in self.fences or not self.lines[end - 1].strip() or any(kind.match(line) for kind in starts):
                     break
             end += 1
+        return self._trim(start, end)
+
+    def _paragraph_end(self, start):
+        """An anchored paragraph's work item goes on over the paragraphs, lists, tables and code blocks after it, up to
+        the next such paragraph, a heading or a horizontal rule. Its requirement links close it: a paragraph after them
+        that opens in bold begins another subject of the section, but a plain one, such as an amendment, is still its
+        own."""
+        closed = False
+        for end in range(start + 1, len(self.lines)):
+            line = self.lines[end]
+            if self.code[end] or not line or line[0].isspace():
+                continue
+            if HEADING.match(line) or PARAGRAPH_ID.match(line):
+                break
+            if not self.lines[end - 1].strip() and (RULE.match(line) or closed and TOPIC.match(line)):
+                break
+            closed = closed or bool(LINKS.match(line))
+        else:
+            end = len(self.lines)
         return self._trim(start, end)
 
     def items_in(self, start, end):
@@ -555,8 +585,9 @@ def sizes(docs):
 
 
 def check(folder):
-    """List the work items over the limit. Returns the failure, if any."""
-    found = list(sizes([Doc(path) for path in documents(folder)]))
+    """List the work items over the limit. Returns the failure, if any. A worklog is a record, which defines none."""
+    paths = [path for path in documents(folder) if not WORKLOG.search(path.relative_to(folder).as_posix())]
+    found = list(sizes([Doc(path) for path in paths]))
     over = [item for item in found if item[3] > LIMIT]
     for name, start, id, size in over:
         print(f"{name}:{start + 1}  {human(size)}  {id}")
