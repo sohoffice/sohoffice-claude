@@ -209,6 +209,31 @@ class HookTest(unittest.TestCase):
         self.run_hook({"hook_event_name": "UserPromptSubmit"})
         self.assertEqual(self.title(), "orchestrator")
 
+    def ask(self, text):
+        return subprocess.run([sys.executable, str(self.hook), "--ask", text], capture_output=True, text=True,
+                              env=self.env)
+
+    def test_a_request_from_a_script_stays_until_the_next_turn(self):
+        self.stop(REQUEST + "2. two\n")
+        self.run_hook({"hook_event_name": "SessionStart", "source": "clear", "session_id": "s2"})
+        run = self.record()["run"]
+        self.assertEqual(self.ask("read next.md").returncode, 0)
+        self.assertEqual(self.hints(), {"purpose": "stand up", "status": "Waiting on you", "headline": "read next.md"})
+        self.assertEqual((self.title(), self.record()["run"]), ("(1) orchestrator", run))
+        self.run_hook({"hook_event_name": "UserPromptSubmit"})
+        self.assertEqual((self.hints(), self.title()), ({"purpose": "stand up"}, "orchestrator"))
+
+    def test_a_request_from_a_script_leaves_what_someone_else_set(self):
+        self.set(status="blocked", headline="theirs")
+        self.assertEqual(self.ask("read next.md").returncode, 0)
+        self.assertEqual((self.hints(), self.title()), ({"status": "blocked", "headline": "theirs"}, "(1) orchestrator"))
+
+    def test_a_request_from_a_script_that_fails_says_so(self):
+        (self.home / "broken").touch()
+        run = self.ask("read next.md")
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("fleet-status: ", run.stderr)
+
     def test_a_name_changed_meanwhile_is_kept(self):
         self.stop(REQUEST)
         self.title("(1) lead (2)")

@@ -21,14 +21,16 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent / "orchestrator-continue"
 
-# Installed as both cmux and agent-deck. Logs each call but `session show` to $STUB_DIR/calls.jsonl, and acts on
+# Installed as cmux, agent-deck and fleet-status. Logs each call but `session show` to $STUB_DIR/calls.jsonl, and acts on
 # flag files in $STUB_DIR: `draft` makes the /clear fail, as both refuse it over a draft; the /clear moves the
 # session record to the conversation "after-clear" unless `no-clear` exists, or deletes the record if `record-gone`
 # exists; `clear-times-out` makes it fail after it took (or, with `no-clear`, without taking), `dialog-open` makes it see a
 # dialog after submitting it, and `slow-check` makes it take a minute to report it took, as agent-deck does with Claude Code
 # 2.1.355 (#97); `send-fails` makes a send fail, after writing a message to
 # the new conversation if `send-delivers` exists; `hand-clear` makes a refused /clear be followed by one the human
-# sends; `garbled` makes agent-deck's result for a /clear unreadable; `substate` holds what agent-deck sees. As
+# sends; `refusals` holds how many sends agent-deck refuses before it types anything, with `send-delivers` after someone
+# else used the new conversation; `ask-fails` makes the next attempt to tell the human fail, and with
+# `taken-over` someone uses the session's conversation just then; `garbled` makes agent-deck's result for a /clear unreadable; `substate` holds what agent-deck sees. As
 # agent-deck, the /clear prints the JSON result of `session command --json`, with a `code` only on a failure. `mismatch` makes agent-deck type the /clear and
 # not submit it, as under the dark-ansi theme (#157). As tmux, it lists the pids in $STUB_PANE_PID as the agent-deck
 # session's panes, shows the file `screen` (the cursor, then the screen), and an Enter moves the session record.
@@ -84,11 +86,24 @@ STUB = textwrap.dedent("""\
         if (stub / "dialog-open").exists():
             fail("a dialog is open and the command echo is not visible", "dialog_open", submitted)
         result(ok=True, kind="clear", after="cleared")
-    elif (stub / "send-fails").exists():
+    elif args[0] in ("notify", "--ask"):
+        if (stub / "ask-fails").exists():
+            (stub / "ask-fails").unlink()
+            if (stub / "taken-over").exists():
+                current = json.loads(Path(os.environ["STUB_RECORD"]).read_text())["sessionId"]
+                with open(Path(os.environ["STUB_PROJECT"]) / f"{current}.jsonl", "a") as f:
+                    f.write('{"type":"user","message":{"content":"hello"}}\\n')
+            fail("Socket closed before reply")
+    elif (stub / "send-fails").exists() or (stub / "refusals").exists():
         if (stub / "send-delivers").exists():
             with open(Path(os.environ["STUB_PROJECT"]) / "after-clear.jsonl", "a") as f:
                 f.write('{"type":"user","message":{"content":"next"}}\\n')
-        fail("message may or may not have been queued")
+        if (stub / "send-fails").exists():
+            fail("message may or may not have been queued")
+        left = int((stub / "refusals").read_text())
+        if left:
+            (stub / "refusals").write_text(str(left - 1))
+            fail("Error: message not submitted to 'x': input prompt unavailable; no keys typed")
 """)
 
 
@@ -249,25 +264,43 @@ class Units(unittest.TestCase):
             record.write_text('{"sessionId": "another"}')
             self.assertIn("changed again", self.m.why_not_send(me, "after-clear", project))
 
-    def fake_send(self, reasons, resend=True):
-        """Run send() with why_not_send answering `reasons` in turn; returns its result and the sends made."""
-        answers, sent = iter(reasons), []
+    def fake_send(self, reasons):
+        """Run send() with why_not_send answering `reasons` in turn; returns its result, the sends made and whether the
+        human was told."""
+        answers, sent, told = iter(reasons), [], []
         class Backend:
             name = "fake"
             def send_file(self, message):
                 sent.append(message)
                 return subprocess.CompletedProcess([], 0, "", "")
-        Backend.resend = resend
+            def ask(self, text):
+                told.append(text)
+                return subprocess.CompletedProcess([], 0, "", "")
         self.m.why_not_send = lambda *a: next(answers, None)
         self.m.POLL, self.m.SEND_RETRY = 0.01, 0.2
         self.m.log = lambda line: None
-        return self.m.send(1, Backend(), "after-clear", Path("/nowhere"), "next.md"), sent
+        return self.m.send(1, Backend(), "after-clear", Path("/nowhere"), "next.md"), sent, len(told)
 
     def test_send_reads_an_unreadable_record_again(self):
-        self.assertEqual(self.fake_send([self.m.UNREAD, self.m.UNREAD, None]), (0, ["next.md"]))
+        self.assertEqual(self.fake_send([self.m.UNREAD, self.m.UNREAD, None]), (0, ["next.md"], 0))
 
     def test_send_gives_up_when_the_record_stays_unreadable(self):
-        self.assertEqual(self.fake_send(iter(lambda: self.m.UNREAD, None)), (1, []))
+        self.assertEqual(self.fake_send(iter(lambda: self.m.UNREAD, None)), (1, [], 1))
+
+    def test_the_human_is_told_unless_someone_took_the_session_over(self):
+        for reason, told in (("the claude process ended", 1), (self.m.CHANGED, 0), (self.m.USED, 0)):
+            self.assertEqual(self.fake_send([reason]), (1, [], told), reason)
+
+    def test_agent_deck_left_nothing_only_when_it_typed_no_key(self):
+        backend, lines = self.m.AgentDeck("deck-1"), []
+        backend.show = lambda: {"status": "idle", "substate": "menu"}
+        self.m.log = lines.append
+        left = lambda err: backend.left_nothing(subprocess.CompletedProcess([], 1, "", err))
+        self.assertTrue(left("Error: message not submitted to 'x': input prompt unavailable; no keys typed\n"))
+        self.assertIn("'menu'", lines[0])
+        for err in ("", "message may or may not have been queued", "Error: message not submitted to 'x': typed, not"
+                    " submitted: pane=\"input prompt unavailable; no keys typed\"\n"):
+            self.assertFalse(left(err), err)
 
     def test_send_names_the_file_when_it_gives_up(self):
         lines = []
@@ -293,7 +326,7 @@ class Units(unittest.TestCase):
         self.m.claude_state = lambda pid: {"sessionId": "cleared-by-hand"}
         lines = []
         self.m.log = lines.append
-        self.assertIsNone(self.m.clear(1, backend, "before"))
+        self.assertIsNone(self.m.clear(1, backend, "before", Path("/nowhere"), "next.md"))
         self.assertIn("gave up: /clear was not sent", lines[-1])
 
     def test_stop_kills_a_command_that_ignores_terminate(self):
@@ -325,6 +358,10 @@ class EndToEnd(unittest.TestCase):
         for tool in ("cmux", "agent-deck", "tmux"):
             (self.stub / "bin" / tool).write_text(STUB)
             (self.stub / "bin" / tool).chmod(0o755)
+        fleet_status = self.tmp / ".claude" / "fleet-status" / "fleet-status"
+        fleet_status.parent.mkdir(parents=True)
+        fleet_status.write_text(STUB)
+        fleet_status.chmod(0o755)
         self.repo = self.tmp / "repo"
         self.repo.mkdir()
         subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
@@ -339,7 +376,7 @@ class EndToEnd(unittest.TestCase):
         self.project.mkdir(parents=True)
         self.transcript = self.project / "before.jsonl"
         self.transcript.write_text('{"type":"user"}\n')
-        self.env = {**os.environ, "PATH": f"{self.stub / 'bin'}:{os.environ['PATH']}", "STUB_DIR": str(self.stub),
+        self.env = {**os.environ, "HOME": str(self.tmp), "PATH": f"{self.stub / 'bin'}:{os.environ['PATH']}", "STUB_DIR": str(self.stub),
                     "STUB_RECORD": str(self.record), "STUB_PROJECT": str(self.project),
                     "CLAUDE_CONFIG_DIR": str(claude_dir), "ORCHESTRATOR_CONTINUE_CLAUDE_PID": str(self.claude.pid),
                     "CMUX_SURFACE_ID": "surface-1", "CMUX_CLAUDE_PID": str(self.claude.pid),
@@ -389,6 +426,16 @@ class EndToEnd(unittest.TestCase):
     def calls(self):
         path = self.stub / "calls.jsonl"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def assert_told(self, call):
+        """The call told the human which file holds the next piece of work."""
+        args = call["args"]
+        if self.key == "deck-1":
+            self.assertEqual((call["tool"], args[:-1]), ("fleet-status", ["--ask"]))
+        else:
+            self.assertEqual(args[:-1], ["notify", "--surface", "surface-1", "--title", "orchestrator-continue",
+                                         "--body"])
+        self.assertIn(str(self.state / f"{self.key}.md"), args[-1])
 
     def test_clears_and_sends_after_the_grace_period(self):
         r = self.start("--next-file", str(self.proposal), "--grace", "1")
@@ -522,7 +569,8 @@ class EndToEnd(unittest.TestCase):
         self.start("--next-file", str(self.proposal), "--now")
         self.finished()
         self.assertIn("nothing sent", self.log())
-        self.assertEqual([c["args"][0] for c in self.calls()], ["send"])
+        self.assertEqual([c["args"][0] for c in self.calls()], ["send", "notify"])
+        self.assert_told(self.calls()[-1])
 
     def test_a_draft_in_the_prompt_stops_the_clear(self):
         (self.stub / "draft").touch()
@@ -536,9 +584,42 @@ class EndToEnd(unittest.TestCase):
         (self.stub / "send-fails").touch()
         self.start("--next-file", str(self.proposal), "--now")
         self.finished()
-        last = self.calls()[-1]["args"]
-        self.assertEqual(last[:5], ["paste", "--surface", "surface-1", "--submit", "--"])
-        self.assertIn(str(self.state / "surface-1.md"), last[5])
+        line = self.calls()[-2]["args"]
+        self.assertEqual(line[:5], ["paste", "--surface", "surface-1", "--submit", "--"])
+        self.assertIn(str(self.state / "surface-1.md"), line[5])
+        self.assert_told(self.calls()[-1])
+
+    def test_telling_the_human_is_tried_again(self):
+        for flag in ("no-clear", "ask-fails"):
+            (self.stub / flag).touch()
+        self.start("--next-file", str(self.proposal), "--now")
+        self.finished()
+        self.assertEqual([c["args"][0] for c in self.calls()], ["send", "notify", "notify"])
+        self.assertIn("told the human: exit 1: Socket closed before reply", self.log())
+        self.assertIn("told the human: exit 0", self.log())
+
+    def assert_not_told_again(self):
+        self.start("--next-file", str(self.proposal), "--now")
+        self.finished()
+        self.assertEqual(self.log().count("told the human: exit 1"), 1)
+        self.assertNotIn("told the human: exit 0", self.log())
+        self.assertIn("the human is not told: someone is using the session", self.log())
+
+    def test_the_human_is_not_told_again_once_someone_uses_the_old_conversation(self):
+        for flag in ("no-clear", "ask-fails", "taken-over"):
+            (self.stub / flag).touch()
+        self.assert_not_told_again()
+
+    def test_the_human_is_not_told_again_once_someone_uses_the_new_conversation(self):
+        for flag in ("send-fails", "ask-fails", "taken-over"):
+            (self.stub / flag).touch()
+        self.assert_not_told_again()
+
+    def test_agent_deck_human_is_not_told_again_once_someone_uses_the_conversation(self):
+        self.use_agent_deck()
+        for flag in ("send-fails", "ask-fails", "taken-over"):
+            (self.stub / flag).touch()
+        self.assert_not_told_again()
 
     def test_the_process_ending_cancels(self):
         self.start("--next-file", str(self.proposal), "--grace", "30")
@@ -601,7 +682,8 @@ class EndToEnd(unittest.TestCase):
         self.finished()
         self.assertNotIn("the conversation was cleared", self.log())
         self.assertIn("nothing sent", self.log())
-        self.assertEqual([c["args"][0] for c in self.calls()], ["send"])
+        self.assertEqual([c["args"][0] for c in self.calls()], ["send", "notify"])
+        self.assert_told(self.calls()[-1])
 
     def test_an_unreadable_record_while_the_turn_ends_is_read_again(self):
         self.set_record(status="busy")
@@ -770,7 +852,8 @@ class EndToEnd(unittest.TestCase):
         self.start("--next-file", str(self.proposal), "--now")
         self.finished()
         self.assertIn("gave up: the conversation did not change after /clear", self.log())
-        self.assertEqual([c["args"][1] for c in self.calls()], ["command"])
+        self.assertEqual([c["args"][1] for c in self.calls()[:-1]], ["command"])
+        self.assert_told(self.calls()[-1])
 
     def test_agent_deck_status_and_cancel_work_without_the_panes(self):
         self.use_agent_deck()
@@ -836,7 +919,48 @@ class EndToEnd(unittest.TestCase):
         self.start("--next-file", str(self.proposal), "--now")
         self.finished()
         self.assertIn("agent-deck may have delivered it anyway", self.log())
+        self.assertEqual([c["args"][1] for c in self.calls()[:-1]], ["command", "send"])
+        self.assert_told(self.calls()[-1])
+
+    def test_agent_deck_refused_send_is_sent_again(self):
+        self.use_agent_deck()
+        (self.stub / "refusals").write_text("2")
+        self.start("--next-file", str(self.proposal), "--now")
+        self.finished()
+        self.assertEqual([c["args"][1] for c in self.calls()], ["command", "send", "send", "send"])
+        self.assertEqual(self.log().count("agent-deck refused it with nothing typed; it sees None,"
+                                          " 'idle-at-empty-prompt'"), 2)
+        self.assertEqual(self.log().count("no keys typed"), 2)
+
+    def test_agent_deck_send_refused_to_the_end_tells_the_human(self):
+        self.use_agent_deck()
+        (self.stub / "refusals").write_text("1000")
+        self.start("--next-file", str(self.proposal), "--now")
+        self.finished()
+        calls = self.calls()
+        self.assertGreater(len(calls), 3)
+        self.assertEqual({c["args"][1] for c in calls[1:-1]}, {"send"})
+        self.assertNotIn("fallback", self.log())
+        self.assertIn("gave up: every send failed; the conversation was cleared, and the next piece of work is in ",
+                      self.log())
+        self.assert_told(calls[-1])
+
+    def test_agent_deck_refused_send_stops_once_someone_uses_the_conversation(self):
+        self.use_agent_deck()
+        (self.stub / "refusals").write_text("1000")
+        (self.stub / "send-delivers").touch()
+        self.start("--next-file", str(self.proposal), "--now")
+        self.finished()
+        self.assertIn("gave up: the cleared conversation already has a message", self.log())
         self.assertEqual([c["args"][1] for c in self.calls()], ["command", "send"])
+
+    def test_agent_deck_without_fleet_status_says_so_in_the_log(self):
+        self.use_agent_deck()
+        (self.stub / "send-fails").touch()
+        (self.tmp / ".claude" / "fleet-status" / "fleet-status").unlink()
+        self.start("--next-file", str(self.proposal), "--now")
+        self.finished()
+        self.assertIn("could not tell the human: ", self.log())
 
     def test_refuses_outside_a_session(self):
         env = {k: v for k, v in self.env.items() if k not in ("CMUX_SURFACE_ID", "CMUX_CLAUDE_PID")}

@@ -18,6 +18,9 @@ It also puts the number of requests in front of the session's name, "(3) orchest
 shows, and takes it off when a turn starts or ends without any (deck_count.py). Requests the Owner cleared from cmux's
 sidebar are not counted again when the session starts.
 
+Run as `fleet-status --ask <text>`, by orchestrator-continue when it cleared the session and could not send it its next
+piece of work (#170), it marks the session as if its reply had left that one request, until the next turn starts.
+
 A status or headline someone else set is never changed. The hook knows its own status by the value: WAITING and
 WORKING are spellings agent-deck takes for needs-input and in-progress, written as nobody else would write them. It
 knows its own headline by the record it keeps for each agent-deck session, which also names the conversation and the
@@ -148,6 +151,34 @@ def check_again(event, run):
         later(event, run, until)
 
 
+def mark(hints, record, status, title, run):
+    """Annotate the session with the status and headline, None for none, except where someone else set one; returns
+    the status it then has."""
+    now = {"status": hints.get("status"), "headline": hints.get("headline")}
+    if now["status"] not in (None, WAITING, WORKING):
+        status = now["status"]
+    ours = now["headline"] is None or now["headline"] in record.get("headlines", [])
+    if not ours:
+        title = now["headline"]
+    edits = []
+    for key, value in (("status", status), ("headline", title)):
+        if value != now[key]:
+            edits += ["--hint", f"{key}={value}"] if value else ["--unset", key]
+    # Written before the edit, with the headline it replaces, so the one shown is known whether the edit works or not.
+    kept = {"run": run, "headlines": sorted({now["headline"], title} - {None}) if ours else []}
+    if kept != record:
+        write_record(kept)
+    if edits:
+        annotate(*edits)
+    return status
+
+
+def ask(text):
+    record = read_record()
+    mark(annotate(), record, WAITING, text, record.get("run"))
+    deck_count.show_count(os.environ["AGENTDECK_INSTANCE_ID"], 1)
+
+
 def check(event, claude):
     name, hints, record = event.get("hook_event_name"), annotate(), read_record()
     if name == "SessionEnd":
@@ -162,24 +193,8 @@ def check(event, claude):
         count = 0 if cleared else len(asked)
         if not asked and claude:
             working, until = work_left(event, claude[1])
-    status, title = WAITING if asked else WORKING if working else None, headline(asked)
-    now = {"status": hints.get("status"), "headline": hints.get("headline")}
-    if now["status"] not in (None, WAITING, WORKING):
-        status = now["status"]
-    ours = now["headline"] is None or now["headline"] in record.get("headlines", [])
-    if not ours:
-        title = now["headline"]
-    edits = []
-    for key, value in (("status", status), ("headline", title)):
-        if value != now[key]:
-            edits += ["--hint", f"{key}={value}"] if value else ["--unset", key]
     run = [event.get("session_id"), *(claude or (None, None))]
-    # Written before the edit, with the headline it replaces, so the one shown is known whether the edit works or not.
-    kept = {"run": run, "headlines": sorted({now["headline"], title} - {None}) if ours else []}
-    if kept != record:
-        write_record(kept)
-    if edits:
-        annotate(*edits)
+    status = mark(hints, record, WAITING if asked else WORKING if working else None, headline(asked), run)
     if status == WORKING and until is not None:
         later(event, run, until)
     deck_count.show_count(os.environ["AGENTDECK_INSTANCE_ID"], count)
@@ -192,6 +207,10 @@ def main(argv):
         time.sleep(float(argv[1]))
         with deck_count.alone(os.environ["AGENTDECK_INSTANCE_ID"]):
             check_again(json.loads(argv[2]), json.loads(argv[3]))
+        return
+    if len(argv) == 2 and argv[0] == "--ask":
+        with deck_count.alone(os.environ["AGENTDECK_INSTANCE_ID"]):
+            ask(argv[1])
         return
     event = json.loads(sys.stdin.read() or "{}")
     if event.get("agent_id") or event.get("source") == "compact":
@@ -207,4 +226,6 @@ if __name__ == "__main__":
         main(sys.argv[1:])
     except Exception as e:  # A broken hook must not stop a turn.
         print(f"fleet-status: {e}", file=sys.stderr)
+        if sys.argv[1:2] == ["--ask"]:
+            sys.exit(1)
     sys.exit(0)
