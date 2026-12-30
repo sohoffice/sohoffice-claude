@@ -1,0 +1,333 @@
+#!/usr/bin/env python3
+"""Check once a day whether this machine's models and tools are behind, and keep one GitHub issue for what is.
+
+Usage: version-check [--dry-run] [--force]
+
+  --dry-run  print what would be reported; write nothing, here or on GitHub
+  --force    check again although today's check is done
+
+Run every hour by the service local.version-check (see install.sh): a run after the day's check is done ends at once, so
+a check missed because the machine slept or had no network is made up within the hour. Nothing is upgraded, and no model
+is called. Prints one line per item, for the log; exits 1 when GitHub could not be reached, and the next run tries again.
+The issue is public: it holds only versions and the fixed texts below, never a path, an error text or a transcript.
+"""
+
+import argparse
+import datetime
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.request
+from collections import namedtuple
+from pathlib import Path
+
+REPO = "sohoffice/sohoffice-claude"
+TITLE = "模型或工具的版本落後"
+LABELS = "harness,P2"
+MARK = "<!-- version-check -->"
+NPM = "https://registry.npmjs.org/-/package/{}/dist-tags"
+MODELS_PAGE = "https://platform.claude.com/docs/en/about-claude/models/overview.md"
+FAMILIES = ("opus", "sonnet", "haiku")
+RECENT = 7 * 86400
+TAIL = 256 * 1024
+
+# How many days an item stays the same before it opens an issue. Claude Code updates itself, so it counts only once a
+# day has passed without that; a lookup may fail for a day, but one that keeps failing must not pass for "up to date".
+CLAUDE_CODE = "Claude Code"
+DAYS_BEHIND = {CLAUDE_CODE: 1}
+DAYS_UNKNOWN = 2
+
+# state: current, behind, unknown (could not be compared; note says why) or unused (nothing to compare).
+Item = namedtuple("Item", "name state current latest note", defaults=("", "", ""))
+
+
+class Unknown(Exception):
+    """A lookup that failed: the first argument goes in the issue, the second only in the log."""
+
+
+def home(*parts):
+    return Path.home().joinpath(*parts)
+
+
+def number(version):
+    """A version as a tuple that compares: "0.180.0" and "5-6" alike."""
+    return tuple(int(part) for part in re.split(r"[.-]", version))
+
+
+def fetch(url):
+    request = urllib.request.Request(url, headers={"User-Agent": "version-check"})
+    with urllib.request.urlopen(request, timeout=20) as reply:
+        return reply.read().decode()
+
+
+def run(*command, stdin=None):
+    done = subprocess.run(command, input=stdin, stdin=subprocess.DEVNULL if stdin is None else None,
+                          capture_output=True, text=True, timeout=60)
+    if done.returncode:
+        raise OSError(f"{' '.join(command[:3])}: exit {done.returncode}: {done.stderr.strip()[:300]}")
+    return done.stdout
+
+
+def check_tool(name, command, package, update):
+    try:
+        current = re.search(r"\d+(?:\.\d+)+", run(command, "--version")).group()
+    except Exception as error:
+        raise Unknown("讀不到這台機器安裝的版本", error)
+    try:
+        latest = re.fullmatch(r"\d+(?:\.\d+)+", json.loads(fetch(NPM.format(package)))["latest"]).group()
+    except Exception as error:
+        raise Unknown("查不到官方發布的最新版本", error)
+    return compare(name, current, latest, update)
+
+
+def compare(name, current, latest, update, shown="{}"):
+    behind = number(current) < number(latest)
+    return Item(name, "behind" if behind else "current", shown.format(current), shown.format(latest), update)
+
+
+def codex_models():
+    """The models Codex offers. Without a login or a network it prints an old list and still succeeds, so the list counts
+    only when Codex says that it fetched it within the last day."""
+    try:
+        listed = json.loads(run("codex", "debug", "models"))["models"]
+        slugs = [model["slug"] for model in listed if model["visibility"] == "list"]
+        cache = Path(os.environ.get("CODEX_HOME") or home(".codex")) / "models_cache.json"
+        fetched = json.loads(cache.read_text())["fetched_at"]
+        # Python 3.9 reads neither the Z nor nine decimals.
+        at = datetime.datetime.strptime(fetched[:19] + "+0000", "%Y-%m-%dT%H:%M:%S%z").timestamp()
+    except Exception as error:
+        raise Unknown("讀不到 Codex 的模型清單", error)
+    if time.time() - at > 86400:
+        raise Unknown("Codex 的模型清單不是最新的，可能沒有登入或沒有網路", f"fetched at {fetched}")
+    return slugs
+
+
+def check_reviewer(name):
+    try:
+        settings = json.loads(home(".claude/skills/pr-review/reviewers.json").read_text())
+        model = next(r["model"] for r in settings["reviewers"] if r["tool"] == "codex")
+        version, family = re.fullmatch(r"gpt-([\d.]+)-(\w+)", model).groups()
+    except Exception as error:
+        raise Unknown("讀不到 pr-review 設定的模型", error)
+    offered = [re.fullmatch(rf"gpt-(\d+(?:\.\d+)*)-{family}", slug) for slug in codex_models()]
+    versions = [match.group(1) for match in offered if match]
+    if not versions:
+        raise Unknown(f"Codex 的模型清單裡沒有 {family} 系列", model)
+    return compare(name, version, max(versions, key=number),
+                   "由 Owner 決定要不要換；要換就改 `skills/pr-review/reviewers.json`", f"`gpt-{{}}-{family}`")
+
+
+CLAUDE_MODEL = re.compile(r"claude-(\w+?)-(\d{1,2}(?:-\d{1,2})?)(?!\d)")
+
+
+def newest_claude(names):
+    """{family: its newest version} of the Claude model names; a date at a name's end is not part of its version."""
+    newest = {}
+    for name in names:
+        match = CLAUDE_MODEL.match(name)
+        if match:
+            family, version = match.groups()
+            newest[family] = max(newest.get(family, version), version, key=number)
+    return newest
+
+
+def used_models():
+    """The Claude models that answered in the conversations of the last days, from the end of each transcript."""
+    names, since = set(), time.time() - RECENT
+    for path in home(".claude/projects").glob("**/*.jsonl"):
+        try:
+            info = path.stat()
+            if info.st_mtime < since:
+                continue
+            with path.open("rb") as file:
+                file.seek(max(0, info.st_size - TAIL))
+                lines = [line for line in file.read().split(b"\n") if b'"model":"claude-' in line]
+        except OSError:
+            continue
+        for line in lines:
+            try:
+                entry = json.loads(line)
+                if entry["type"] == "assistant":
+                    names.add(entry["message"]["model"])
+            except (ValueError, KeyError, TypeError):
+                continue  # the line the read began in the middle of, or one still being written
+    return names
+
+
+def published_models():
+    try:
+        rows = [line for line in fetch(MODELS_PAGE).splitlines() if line.startswith("| Claude API ID ")]
+    except Exception as error:
+        raise Unknown("讀不到官方的 Claude 模型頁", error)
+    return newest_claude(re.findall(r"`(claude-[\w-]+)`", " ".join(rows)))
+
+
+def check_alias(name, family):
+    current = newest_claude(used_models()).get(family)
+    if not current:
+        return Item(name, "unused", note=f"no {family} model in the last 7 days")
+    latest = published_models().get(family)
+    if not latest:
+        raise Unknown(f"官方的 Claude 模型頁裡找不到 {family}", MODELS_PAGE)
+    return compare(name, current, latest, "更新 Claude Code，再重新啟動 session", f"`claude-{family}-{{}}`")
+
+
+CHECKS = [
+    ("Codex reviewer 的模型", check_reviewer, ()),
+    (CLAUDE_CODE, check_tool, ("claude", "@anthropic-ai/claude-code", "`claude update`")),
+    ("Codex CLI", check_tool, ("codex", "@openai/codex", "`codex update`")),
+    *((f"`{family}` 別名", check_alias, (family,)) for family in FAMILIES),
+]
+
+
+def check_all():
+    items = []
+    for name, check, args in CHECKS:
+        try:
+            item = check(name, *args)
+            detail = item.note if item.state == "unused" else f"{item.current}, latest {item.latest}"
+        except Unknown as error:
+            item, detail = Item(name, "unknown", note=error.args[0]), f"{error.args[0]}: {error.args[1]}"
+        log(f"{name}: {item.state}: {detail}")
+        items.append(item)
+    return items
+
+
+def due(items, since, today):
+    """Whether an item has been behind or unknown for long enough to open an issue. `since` is {item: [what is wrong, the
+    first day it was]}, and is brought up to date."""
+    found = False
+    for item in items:
+        if item.state not in ("behind", "unknown"):
+            since.pop(item.name, None)
+            continue
+        wrong = f"{item.state} {item.current}"
+        if since.get(item.name, [None])[0] != wrong:
+            since[item.name] = [wrong, today.isoformat()]
+        days = (today - datetime.date.fromisoformat(since[item.name][1])).days
+        found |= days >= (DAYS_UNKNOWN if item.state == "unknown" else DAYS_BEHIND.get(item.name, 0))
+    return found
+
+
+def machine():
+    """This machine's label, as scripts/sessions_manifest.py reads it, else the kind of machine it is; never its host
+    name, which the Owner did not choose to publish."""
+    label = os.environ.get("SOHOFFICE_MACHINE", "").strip()
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or home(".config"))
+    try:
+        label = label or (config / "sohoffice-claude/machine").read_text().strip().splitlines()[0]
+    except (OSError, IndexError):
+        pass
+    return re.sub(r"[^\w.-]+", "-", label) or {"darwin": "Mac"}.get(sys.platform, "Linux")
+
+
+def section(name, items):
+    """This machine's part of the issue; its first line says whether everything there is up to date."""
+    wrong = [item for item in items if item.state in ("behind", "unknown")]
+    lines = [f"<!-- version-check:{name} {'open' if wrong else 'clear'} -->", f"## {name}", ""]
+    if wrong:
+        lines += ["| 項目 | 目前 | 最新 | 怎麼處理 |", "| :--- | :--- | :--- | :--- |"]
+        lines += [f"| {i.name} | {i.current or '查不到'} | {i.latest or '查不到'} | {i.note} |" for i in wrong]
+    else:
+        lines += ["每一項都是最新的。"]
+    return "\n".join([*lines, f"<!-- /version-check:{name} -->"])
+
+
+def sections(body):
+    """{machine: (its section, whether that is clear)}"""
+    found = re.finditer(r"<!-- version-check:(\S+) (open|clear) -->.*?<!-- /version-check:\1 -->", body, re.S)
+    return {match.group(1): (match.group(), match.group(2) == "clear") for match in found}
+
+
+INTRO = f"""{MARK}
+每台機器每天檢查一次模型和工具的版本，下面是各台機器還沒跟上的項目。說明在 `version-check/README.md`。
+
+- 每台機器只更新自己的那一段；全部跟上後，這張票會自動關閉。
+- 這裡只回報，不會自動升級。
+"""
+
+
+def open_issues():
+    """{number: body} of the open issues this script wrote; the author counts, since anyone can open one here."""
+    found = json.loads(run("gh", "issue", "list", "-R", REPO, "--state", "open", "--author", "@me", "--limit", "500",
+                           "--json", "number,body"))
+    return {issue["number"]: issue["body"].replace("\r\n", "\n") for issue in found if MARK in issue["body"]}
+
+
+def close(issue, comment):
+    run("gh", "issue", "close", str(issue), "-R", REPO, "--comment", comment)
+
+
+def report(name, text, wanted):
+    """Bring the one open issue up to date with this machine's section; opens one only when `wanted`."""
+    issues, created = open_issues(), None
+    if not issues:
+        if not wanted:
+            return "no issue needed"
+        body = f"{INTRO}\n{text}\n"
+        url = run("gh", "issue", "create", "-R", REPO, "--title", TITLE, "--label", LABELS, "--body-file", "-",
+                  stdin=body)
+        created = int(url.strip().rsplit("/", 1)[1])
+        issues = {created: body, **open_issues()}
+    # Two machines may have opened one at the same moment: the oldest stays.
+    issue = min(issues)
+    if created and created != issue:
+        close(created, f"和 #{issue} 重複。")
+    elif created:
+        return f"opened #{issue}"
+    body = issues[issue]
+    old, clear = sections(body).get(name, ("", True))
+    if old:
+        body = body.replace(old, text)
+    elif not sections(text)[name][1]:
+        body = f"{body.rstrip()}\n\n{text}\n"
+    changed = body != issues[issue]
+    if changed:
+        run("gh", "issue", "edit", str(issue), "-R", REPO, "--body-file", "-", stdin=body)
+    left = sections(body)
+    if left and all(clear for _, clear in left.values()):
+        close(issue, "每台機器的每一項都已經是最新的。")
+        return f"closed #{issue}"
+    return f"updated #{issue}" if changed else f"#{issue} is up to date"
+
+
+def log(line):
+    print(time.strftime("%Y-%m-%dT%H:%M:%S%z"), line, flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Check whether this machine's models and tools are behind.")
+    parser.add_argument("--dry-run", action="store_true", help="print what would be reported; write nothing")
+    parser.add_argument("--force", action="store_true", help="check again although today's check is done")
+    args = parser.parse_args()
+    # launchd and systemd give a service a short PATH.
+    os.environ["PATH"] = os.pathsep.join([os.environ.get("PATH", os.defpath), str(home(".local/bin")),
+                                          "/opt/homebrew/bin", "/usr/local/bin"])
+    path, today = home(".claude/version-check/state.json"), datetime.date.today()
+    try:
+        state = json.loads(path.read_text())
+    except (OSError, ValueError):
+        state = {}
+    if state.get("done") == today.isoformat() and not (args.force or args.dry_run):
+        return 0
+    items, since = check_all(), state.get("since", {})
+    wanted, text = due(items, since, today), section(machine(), items)
+    if args.dry_run:
+        print(f"\n{'would open an issue, if none is open' if wanted else 'would open no issue'}:\n\n{text}")
+        return 0
+    problem = None
+    try:
+        log(report(machine(), text, wanted))
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        problem = error
+        log(f"not reported, trying again on the next run: {error}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"done": None if problem else today.isoformat(), "since": since}, ensure_ascii=False))
+    return 1 if problem else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

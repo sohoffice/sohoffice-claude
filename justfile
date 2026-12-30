@@ -86,6 +86,10 @@ install-fleet-status:
 install-skills-sync:
     @skills-sync/install.sh
 
+# Copy version-check to ~/.claude/version-check and (re)load local.version-check, which checks once a day whether this machine's models and tools are behind and keeps one issue of this repo for what is
+install-version-check:
+    @version-check/install.sh
+
 # Copy session-watchdog to ~/.claude/session-watchdog and (re)load its launchd agent, local.session-watchdog
 install-session-watchdog:
     @session-watchdog/install.sh

@@ -44,6 +44,7 @@ COPIES = [
     ("session-watchdog", "install-session-watchdog",
      {"session-watchdog/session-watchdog": ".claude/session-watchdog/session-watchdog",
       "background-status/deck_count.py": ".claude/session-watchdog/deck_count.py"}),
+    ("version-check", "install-version-check", {"version-check/version-check": ".claude/version-check/version-check"}),
     ("cmux-sidebar", "install-cmux-sidebar",
      {"cmux-sidebar/agents-tree.js": ".config/cmux/sidebars/agents-tree.js"}),
 ]
