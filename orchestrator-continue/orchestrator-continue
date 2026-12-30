@@ -610,7 +610,7 @@ def run(args):
     # period after a lid is opened.
     conversation = Conversation(transcript, args.start)
     left = 0 if args.now else args.grace  # of the grace period
-    worked = rested = 0  # seconds of work in a row, and polls without any since
+    worked = 0  # seconds the session has been busy without a break
     held, tell_at, told = 0, TELL_AFTER, False  # seconds held, when to tell the human, and whether they were told
     idle = settled = False  # settled: idle twice in a row
     held_by = refused = None  # refused: when to try the /clear again
@@ -641,9 +641,9 @@ def run(args):
         if news == HUMAN:
             log(f"cancelled: {HUMAN}")
             return watch(args, backend, conversation, window, "因為收到你的訊息")
-        why = None
-        if news == WORK or state.get("status") == "busy":
-            why, rested = WORK, 0
+        why = WORK if news else None
+        if state.get("status") == "busy":
+            why = WORK
             worked += step
             held += step if held_by else 0  # what held it before the work may still be there
             if worked > args.settle:
@@ -651,9 +651,7 @@ def run(args):
                     " of date")
                 return watch(args, backend, conversation, window, "因為工作階段又做了別的事，寫下的下一件事可能過時")
         else:
-            rested += 1
-            if rested > 1:  # held or idle: a command that runs on is no work
-                worked = 0
+            worked = 0  # the turn is over, whatever still runs in the background: its short notices do not add up
             procs = processes()
             hold = why_held(state.get("status"), bash_commands(pid, procs), procs, backend)
             if hold:

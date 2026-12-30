@@ -351,6 +351,40 @@ class Units(unittest.TestCase):
         self.m.log = lambda line: None
         return self.m.send(1, Backend(), "after-clear", Path("/nowhere"), "next.md"), sent, len(told)
 
+    def test_short_notices_never_add_up_to_too_much_work(self):
+        """With the default times and a simulated clock: a command runs on for 40 minutes, and every second poll finds a
+        notice of background work, handled by then or still being handled."""
+        for handling in ("shell", "busy"):
+            now, lines, told, m = [0.0], [], [], load_module()
+            class Backend:
+                name = "fake"
+                def __init__(self, target): pass
+                def composer(self): return None
+                def ask(self, text):
+                    told.append(now[0])
+                    return subprocess.CompletedProcess([], 0, "", "")
+            class Conversation:
+                def __init__(self, *a): pass
+                def moved(self): return False
+                def news(self): return m.WORK if notice() else None
+            running = lambda: now[0] < 2400
+            notice = lambda: running() and now[0] % 30 == 15
+            m.time = unittest.mock.Mock(monotonic=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s))
+            m.BACKENDS, m.Conversation, m.log = {"fake": Backend}, Conversation, lines.append
+            m.alive = lambda pid: True
+            m.bash_commands = lambda *a: [7] if running() else []
+            m.processes = lambda: {7: (1, "?")}
+            m.claude_state = lambda pid: {"sessionId": "a", "status": handling if notice() else
+                                          "shell" if running() else "idle"}
+            m.clear, m.send = lambda *a: "b", lambda *a: 0
+            args = unittest.mock.Mock(pid=1, backend="fake", target="t", transcript="/nowhere/a.jsonl", quiet="", now=False,
+                                      grace=600, settle=300, session="a", start=0, message="/nowhere/next.md")
+            self.assertEqual(m.run(args), 0, lines)
+            self.assertEqual(lines[-1], "the conversation was cleared")
+            self.assertEqual(len(told), 1)
+            self.assertLess(abs(told[0] - 1200), 61)
+            self.assertGreaterEqual(now[0], 3000)  # the whole grace period once nothing holds it
+
     def test_send_reads_an_unreadable_record_again(self):
         self.assertEqual(self.fake_send([self.m.UNREAD, self.m.UNREAD, None]), (0, ["next.md"], 0))
 
