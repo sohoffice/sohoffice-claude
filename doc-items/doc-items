@@ -34,9 +34,10 @@ HEADING = re.compile(r"(#{1,6})[ \t]+(.*)")
 HEADING_ID = re.compile(ANCHOR + rf"[`*~\[]*({ID})(.*)")
 BULLET_ID = re.compile(rf"[-*+][ \t]+{ANCHOR}\*\*`?({ID})(.*)")
 # An item of a list, up to its text; found[1] is a marker that may begin a list right below a paragraph
-LIST_ITEM = re.compile(r" {0,3}(?:([-*+]|1[.)])|\d+[.)]) +(?=\S)")
+LIST_ITEM = re.compile(r" {0,3}(?:([-*+]|1[.)])|[0-9]{1,9}[.)]) +(?=\S)")
 PARAGRAPH_ID = re.compile(rf"<a(?:\s+{ATTRIBUTE})*?\s+id\s*=[^>]*></a>\*\*`?({ID})(.*)")
-AUTOLINK = re.compile(r"<\w[\w+.-]*[:@]")  # the start of one, which never begins an HTML block
+# The start of an autolink, a URI or an email address: with no space or > in it, it never begins an HTML block
+AUTOLINK = re.compile(r"<[^\s<>!?][^\s<>]*[:@]")
 ROW_ID = re.compile(rf"\s*\|\s*{ANCHOR}[`*~]*({ID})[`*~]*\s*\|")
 FENCE = re.compile(r"\s*(?:[-*+][ \t]+|\d+[.)][ \t]+)?(`{3,}|~{3,})(.*)")
 MARKER = re.compile(rf"(?:[-*+]|\d+[.)])[ \t]+{ANCHOR}")
