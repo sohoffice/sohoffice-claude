@@ -65,6 +65,11 @@ Each test case carries these attributes, in this order:
   to link to a design decision instead, because no requirement states the
   behaviour, that link meets this rule but counts towards no requirement.
 
+A test case holds at most 8 KB (8,192 bytes), as every work item does; the
+`requirement-design` skill, under "Work item size", says how it is counted,
+checked and split. One over it usually tests several properties: give each its
+own case. Long input or expected data goes in a fixture file the case names.
+
 ## Coverage
 
 - Every requirement whose verification method includes *test* is linked from at

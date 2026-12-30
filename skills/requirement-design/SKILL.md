@@ -24,6 +24,16 @@ description: Conventions for authoring requirements and design documents. Use wh
 - Design decision shall have a Requirement Links attributes. The content is the list of requirement work item id as bullet points
 - Design document may have an Open issues section to list issues that require further discussion or decision. Each issue shall have an ID (using `{proj}-oi-{serial}` format), title, description, status and decision.
 
+## Work item size
+
+A work item, such as a requirement or a design decision, is read whole each time someone works on it, so a large one costs every reader.
+
+- **At most 8 KB** (8,192 bytes, about 2,700 Chinese characters) for one work item, whatever document it is in. A work item inside another, such as a requirement under its user story, counts by itself, not in the outer one.
+- **One decision per design decision.** One that settles several subjects is several decisions, each with its own justification, alternatives and requirement links. What only tells the implementer how to build it is a detail: leave it out rather than give it an ID.
+- **Splitting keeps the ID.** The main decision keeps the original ID, so the links to it still hold, and links to the parts split off; each of those gets a new ID. Nothing is renumbered.
+- **Check it** before committing, where `doc-items` is installed: `doc-items check` lists every work item over the limit, and fails if there is one.
+- **Older ones are not exempt.** Those already over the limit are split too, in a PR of their own, never along with other work. Until that is done the check fails; see that it lists none your change added or made larger.
+
 ## Design review
 
 - Design review is based on the requirement and design documents. The review first verifies the requirements are satisfied by the design, then checks the design decisions for correctness and completeness.
