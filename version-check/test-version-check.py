@@ -156,9 +156,20 @@ class ItemsTest(World):
         self.go(day=2)
         self.assertIn("| Claude Code | 2.1.359 | 2.1.360 | `claude update` |", self.the_issue())
 
-    def test_alias_behind_when_no_recent_conversation_ran_the_newest(self):
-        self.transcript("a/new.jsonl", "claude-opus-5-5", "claude-sonnet-5-6", "claude-sonnet-5-5")
+    def test_claude_code_behind_since_today_does_not_keep_an_issue_open(self):
+        self.installed["codex"] = "codex-cli 0.174.0"
         self.go()
+        self.installed["codex"], self.latest["@anthropic-ai/claude-code"] = "codex-cli 0.180.0", "2.1.359"
+        self.go(day=1)
+        self.assertEqual((self.issues, list(self.closed)), ({}, [101]))
+
+    def test_alias_behind_once_every_recent_answer_is_later_than_the_newest_model(self):
+        self.transcript("a/new.jsonl", "claude-opus-5-5", "claude-sonnet-5-6", "claude-sonnet-5-5")
+        for day in (0, 6):
+            self.go(day=day)
+            self.assertIn("`opus` 別名: behind", self.out)
+            self.assertEqual(self.issues, {})
+        self.go(day=7)
         self.assertIn("| `opus` 別名 | `claude-opus-5-5` | `claude-opus-5-6` |", self.the_issue())
         self.assertNotIn("sonnet", self.the_issue())
         self.assertIn("`haiku` 別名: unused", self.out)
@@ -217,12 +228,21 @@ class UnknownTest(World):
 
     def test_other_causes(self):
         for change, text in ((lambda: (self.home / ".codex/models_cache.json").unlink(), "讀不到 Codex 的模型清單"),
-                             (lambda: self.reviewer("o9"), "讀不到 pr-review 設定的模型"),
+                             (lambda: self.reviewer("gpt-6.-sol"), "讀不到 pr-review 設定的模型"),
                              (lambda: self.installed.update(claude=None), "讀不到這台機器安裝的版本"),
                              (lambda: self.latest.update({"@openai/codex": "new"}), "查不到官方發布的最新版本")):
             change()
             self.go("--dry-run")
             self.assertIn(f"unknown: {text}", self.out)
+
+    def test_an_unexpected_error_is_reported_and_the_others_go_on(self):
+        self.installed["codex"] = "codex-cli 0.174.0"
+        with mock.patch.object(check, "used_models", side_effect=FileNotFoundError("/a/path")):
+            self.assertEqual(self.go(), 0)
+        self.assertIn("| Codex CLI | 0.174.0 | 0.180.0 |", self.the_issue())
+        self.assertIn("| `opus` 別名 | 查不到 | 查不到 | 檢查時發生錯誤", self.the_issue())
+        self.assertNotIn("/a/path", self.the_issue())
+        self.assertIn("/a/path", self.out)
 
     def test_a_family_codex_no_longer_offers(self):
         self.offered = ["gpt-7-astra"]
@@ -251,7 +271,7 @@ class IssueTest(World):
         self.assertEqual(set(check.sections(self.the_issue())), {"one", "two"})
         self.installed["codex"] = "codex-cli 0.180.0"
         self.go(day=1)
-        self.assertIn("## one\n\n每一項都是最新的。", self.the_issue())
+        self.assertIn("## one\n\n沒有要處理的項目。", self.the_issue())
         self.assertIn("| Codex CLI | 0.174.0 |", self.the_issue())
         self.go(day=2, machine="two")
         self.assertEqual((self.issues, list(self.closed)), ({}, [101]))
@@ -290,6 +310,12 @@ class IssueTest(World):
             self.go()
         self.assertEqual((list(self.issues), list(self.closed)), ([50], [101]))
         self.assertEqual(set(check.sections(self.issues[50])), {"one", "two"})
+
+    def test_a_second_issue_left_by_a_run_that_failed_is_closed_by_the_next(self):
+        self.go()
+        self.issues[102] = self.issues[101]
+        self.go(day=1)
+        self.assertEqual((list(self.issues), list(self.closed)), ([101], [102]))
 
     def test_github_out_of_reach_is_tried_again_on_the_next_run(self):
         self.offline = True

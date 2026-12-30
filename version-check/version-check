@@ -34,10 +34,13 @@ FAMILIES = ("opus", "sonnet", "haiku")
 RECENT = 7 * 86400
 TAIL = 256 * 1024
 
-# How many days an item stays the same before it opens an issue. Claude Code updates itself, so it counts only once a
-# day has passed without that; a lookup may fail for a day, but one that keeps failing must not pass for "up to date".
+# How many days an item stays the same before it counts. Claude Code updates itself, so it counts only once a day has
+# passed without that. An alias is known only from the answers of the last RECENT seconds, so it counts once all of them
+# are later than the day the newer model was first seen. A lookup may fail for a day, but one that keeps failing must not
+# pass for "up to date".
 CLAUDE_CODE = "Claude Code"
-DAYS_BEHIND = {CLAUDE_CODE: 1}
+ALIASES = {family: f"`{family}` 別名" for family in FAMILIES}
+DAYS_BEHIND = {CLAUDE_CODE: 1, **{name: RECENT // 86400 for name in ALIASES.values()}}
 DAYS_UNKNOWN = 2
 
 # state: current, behind, unknown (could not be compared; note says why) or unused (nothing to compare).
@@ -109,7 +112,7 @@ def check_reviewer(name):
     try:
         settings = json.loads(home(".claude/skills/pr-review/reviewers.json").read_text())
         model = next(r["model"] for r in settings["reviewers"] if r["tool"] == "codex")
-        version, family = re.fullmatch(r"gpt-([\d.]+)-(\w+)", model).groups()
+        version, family = re.fullmatch(r"gpt-(\d+(?:\.\d+)*)-(\w+)", model).groups()
     except Exception as error:
         raise Unknown("讀不到 pr-review 設定的模型", error)
     offered = [re.fullmatch(rf"gpt-(\d+(?:\.\d+)*)-{family}", slug) for slug in codex_models()]
@@ -179,7 +182,7 @@ CHECKS = [
     ("Codex reviewer 的模型", check_reviewer, ()),
     (CLAUDE_CODE, check_tool, ("claude", "@anthropic-ai/claude-code", "`claude update`")),
     ("Codex CLI", check_tool, ("codex", "@openai/codex", "`codex update`")),
-    *((f"`{family}` 別名", check_alias, (family,)) for family in FAMILIES),
+    *((name, check_alias, (family,)) for family, name in ALIASES.items()),
 ]
 
 
@@ -191,15 +194,17 @@ def check_all():
             detail = item.note if item.state == "unused" else f"{item.current}, latest {item.latest}"
         except Unknown as error:
             item, detail = Item(name, "unknown", note=error.args[0]), f"{error.args[0]}: {error.args[1]}"
+        except Exception as error:  # whatever is wrong with one item, the others are still checked
+            item, detail = Item(name, "unknown", note="檢查時發生錯誤，詳見那台機器的紀錄"), repr(error)
         log(f"{name}: {item.state}: {detail}")
         items.append(item)
     return items
 
 
 def due(items, since, today):
-    """Whether an item has been behind or unknown for long enough to open an issue. `since` is {item: [what is wrong, the
+    """The items that have been behind or unknown for long enough to open an issue. `since` is {item: [what is wrong, the
     first day it was]}, and is brought up to date."""
-    found = False
+    found = []
     for item in items:
         if item.state not in ("behind", "unknown"):
             since.pop(item.name, None)
@@ -208,7 +213,8 @@ def due(items, since, today):
         if since.get(item.name, [None])[0] != wrong:
             since[item.name] = [wrong, today.isoformat()]
         days = (today - datetime.date.fromisoformat(since[item.name][1])).days
-        found |= days >= (DAYS_UNKNOWN if item.state == "unknown" else DAYS_BEHIND.get(item.name, 0))
+        if days >= (DAYS_UNKNOWN if item.state == "unknown" else DAYS_BEHIND.get(item.name, 0)):
+            found.append(item)
     return found
 
 
@@ -224,15 +230,14 @@ def machine():
     return re.sub(r"[^\w.-]+", "-", label) or {"darwin": "Mac"}.get(sys.platform, "Linux")
 
 
-def section(name, items):
-    """This machine's part of the issue; its first line says whether everything there is up to date."""
-    wrong = [item for item in items if item.state in ("behind", "unknown")]
+def section(name, wrong):
+    """This machine's part of the issue, on the items that are wrong; its first line says whether there are any."""
     lines = [f"<!-- version-check:{name} {'open' if wrong else 'clear'} -->", f"## {name}", ""]
     if wrong:
         lines += ["| 項目 | 目前 | 最新 | 怎麼處理 |", "| :--- | :--- | :--- | :--- |"]
         lines += [f"| {i.name} | {i.current or '查不到'} | {i.latest or '查不到'} | {i.note} |" for i in wrong]
     else:
-        lines += ["每一項都是最新的。"]
+        lines += ["沒有要處理的項目。"]
     return "\n".join([*lines, f"<!-- /version-check:{name} -->"])
 
 
@@ -272,11 +277,12 @@ def report(name, text, wanted):
                   stdin=body)
         created = int(url.strip().rsplit("/", 1)[1])
         issues = {created: body, **open_issues()}
-    # Two machines may have opened one at the same moment: the oldest stays.
-    issue = min(issues)
-    if created and created != issue:
-        close(created, f"和 #{issue} 重複。")
-    elif created:
+    # Two machines may have opened one at the same moment: the oldest stays. Every run looks for the others, since the
+    # run that opened one may have failed before it could close it.
+    issue, *others = sorted(issues)
+    for other in others:
+        close(other, f"和 #{issue} 重複。")
+    if created == issue:
         return f"opened #{issue}"
     body = issues[issue]
     old, clear = sections(body).get(name, ("", True))
@@ -289,7 +295,7 @@ def report(name, text, wanted):
         run("gh", "issue", "edit", str(issue), "-R", REPO, "--body-file", "-", stdin=body)
     left = sections(body)
     if left and all(clear for _, clear in left.values()):
-        close(issue, "每台機器的每一項都已經是最新的。")
+        close(issue, "每台機器都沒有要處理的項目了。")
         return f"closed #{issue}"
     return f"updated #{issue}" if changed else f"#{issue} is up to date"
 
@@ -314,7 +320,9 @@ def main():
     if state.get("done") == today.isoformat() and not (args.force or args.dry_run):
         return 0
     items, since = check_all(), state.get("since", {})
-    wanted, text = due(items, since, today), section(machine(), items)
+    wanted = due(items, since, today)
+    # A failed lookup does not open an issue at once, but an open one says so and stays open.
+    text = section(machine(), [item for item in items if item in wanted or item.state == "unknown"])
     if args.dry_run:
         print(f"\n{'would open an issue, if none is open' if wanted else 'would open no issue'}:\n\n{text}")
         return 0
