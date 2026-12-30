@@ -54,7 +54,7 @@ just install-fleet-status
 | `SessionStart`（啟動、`/resume`、`/clear`） | session 可能換了一段對話，所以從 transcript 再判斷一次，件數也是，但已在 cmux 清掉的不算；壓縮不算換對話，不動 |
 | `SessionEnd`（session 結束） | 背景工作跟著程序結束，清掉進行中；等 Owner 的註記和件數留著 |
 
-- **別的腳本留的請求：** `fleet-status --ask "<內容>"` 把 `AGENTDECK_INSTANCE_ID` 的 session 標成等 Owner，`headline` 是這段內容，件數是 1，下一個回合開始時照樣清掉；別人設的值一樣不動。失敗時 exit 1。[orchestrator-continue](../orchestrator-continue/README.md#送不出去時怎麼通知) 清空對話後送不出下一件事時用它（#170）。
+- **別的腳本留的請求：** `fleet-status --ask "<內容>"` 把 `AGENTDECK_INSTANCE_ID` 的 session 標成等 Owner，`headline` 是這段內容，件數是 1（回覆本來就留了更多請求時，維持原來的件數），下一個回合開始時照樣清掉；別人設的值一樣不動。失敗時 exit 1。[orchestrator-continue](../orchestrator-continue/README.md#停住時怎麼通知) 停住、或清空對話後送不出下一件事時用它（#170、#188）。
 - **怎麼數請求：** 用 `owner_requests.py`，和 cmux 側邊欄的請求數相同，見 [background-status 的說明](../background-status/README.md#等-owner-處理的請求)。
 - **請求內容：** `headline` 是第一個請求的第一行，去掉粗體、行內程式碼和連結網址，最多 200 字；超過一個請求時前面加 `(1/<總件數>)`。
 - **怎麼判斷背景工作：** 用 `background_work.py`，和 cmux 分頁標題相同，見 [background-status 的說明](../background-status/README.md#行為)；同時有請求時以等 Owner 為優先。長駐 shell 滿 3 分鐘、Monitor 到期時不會有新的回合，所以 hook 留一個程序到時候再判斷一次；它只會清掉進行中，不會設定別的，對話或 claude 程序換過就不動。

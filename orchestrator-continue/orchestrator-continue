@@ -7,29 +7,35 @@ written down the next piece of work (the orchestrator-continue skill):
 
     orchestrator-continue --next-file <file> [--now]
 
-It detaches at once and then, in the background:
+It lists the commands of the session's Bash tool that are still running, which
+hold the run until they end, detaches, and then, in the background:
 
-1. Waits up to --settle seconds for the turn to end: Claude Code reports the
-   session idle (~/.claude/sessions/<pid>.json), no command of its Bash tool
-   is running and nothing is written to its conversation. If that does not
-   happen, it gives up: the session is still working. A message to the
-   session (a user entry that is not a tool result, or a queue entry) or a
-   new conversation since the start cancels the run.
-2. Gives the human the grace period (default 600 seconds) to step in. Any
-   change cancels the run: a user, assistant or queue entry written to the
-   conversation or a subagent's transcript, a transcript appearing,
-   disappearing or shrinking, a Bash command running, or a state other than
-   idle. Entries Claude Code writes on its own between turns, such as the
-   idle recap or the summary of an idle compaction, do not. While it
-   compacts, the session is busy with nothing written, so busy alone, or,
-   under agent-deck, a substate other than an idle prompt, cancels the run
-   only once it has lasted COMPACT_WAIT seconds; the run never goes on
-   before the session is idle again. A draft in the prompt does not cancel
-   it: cmux and agent-deck refuse the /clear over a draft, which ends the
-   run.
-3. Waits out the project's quiet hours, with the same checks.
+1. Waits for the turn to end: Claude Code reports the session idle
+   (~/.claude/sessions/<pid>.json), no command of its Bash tool is running and
+   nothing is written to its conversation, twice in a row.
+2. Gives the human the grace period (default 600 seconds) to step in, counted
+   only while the session stays idle.
+3. Waits out the project's quiet hours.
+
+   Meanwhile, what happens in the session has one of three effects:
+   - The human's message, or a new conversation, cancels the run. So does
+     whatever cannot be told from the human's message.
+   - Work pauses it: a message from another session or a subagent, a notice
+     of background work, the turn that handles it, an idle compaction. When
+     the session is idle again, the run goes on with what is left of the
+     grace period. More than --settle seconds of work cancels it, since the
+     next piece of work as written may be out of date.
+   - Something that may stay for good holds it: a background command, a menu
+     under agent-deck. After TELL_AFTER seconds the human is told what it is,
+     and the run goes on by itself once it is gone.
+
+   Entries Claude Code writes on its own between turns, such as the idle
+   recap or the summary of an idle compaction, have none of these effects.
 4. Runs /clear in the session, checks that the conversation changed, and
    sends the next piece of work with a preamble saying where it comes from.
+   cmux and agent-deck refuse a /clear over a draft in the prompt: it is
+   tried again every CLEAR_RETRY seconds, with the checks above between, and
+   the human is told after TELL_AFTER seconds.
    A failed send that left nothing in the session is retried while the new
    conversation stays untouched, and under cmux one line naming the file is
    sent in the end; any other failed send, which only agent-deck has, may
@@ -40,22 +46,28 @@ It detaches at once and then, in the background:
 
 --now skips steps 2 and 3, for when the human has just said to go on.
 
+A run the human's message or too much work cancelled stays to watch: when the
+session has then been idle for TELL_AFTER seconds, no new run has replaced this
+one and the last reply asks the human nothing, it tells the human.
+
 It works in a cmux tab (CMUX_SURFACE_ID, with CMUX_CLAUDE_PID naming the claude
-process it runs under) or an agent-deck session (AGENTDECK_INSTANCE_ID). A project may set its grace period, quiet hours and
-extra instructions in <repository>/.claude/orchestrator-continue.json:
+process it runs under) or an agent-deck session (AGENTDECK_INSTANCE_ID). A
+project may set its grace period, quiet hours and extra instructions in
+<repository>/.claude/orchestrator-continue.json:
 
     {"grace": 600, "quietHours": ["22:00", "08:00"], "timezone": "Asia/Taipei",
      "instructions": "Choose the next piece of work as the way-of-working skill says."}
 
 Other commands:
     --status    show the pending run, if any, and the tail of its log
-    --cancel    stop the pending run
+    --cancel    stop the pending run, or the watch after one
 
 One run per session: starting a new one stops the earlier one. State and logs
 are in <git common dir>/claude-continue/.
 """
 
 import argparse
+import copy
 import datetime
 import json
 import os
@@ -70,14 +82,20 @@ from zoneinfo import ZoneInfo
 POLL = float(os.environ.get("ORCHESTRATOR_CONTINUE_POLL", "15"))
 SEND_RETRY = float(os.environ.get("ORCHESTRATOR_CONTINUE_SEND_RETRY", "120"))
 CLEAR_WAIT = float(os.environ.get("ORCHESTRATOR_CONTINUE_CLEAR_WAIT", "60"))
-# How long the session may be busy with nothing written, as in an idle compaction: the longest seen took 122 seconds.
-COMPACT_WAIT = float(os.environ.get("ORCHESTRATOR_CONTINUE_COMPACT_WAIT", "300"))
-UNREAD_POLLS = 4  # polls in a row that cannot read the session record before the run is cancelled
+CLEAR_RETRY = float(os.environ.get("ORCHESTRATOR_CONTINUE_CLEAR_RETRY", "120"))  # between two tries of a refused /clear
+# How long the run may be held, or the session idle after a cancelled run, before the human is told.
+TELL_AFTER = float(os.environ.get("ORCHESTRATOR_CONTINUE_TELL_AFTER", "1200"))
+UNREAD_POLLS = 4  # polls in a row that cannot read the session record before the run ends
 CLAUDE_DIR = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
 SESSIONS_DIR = CLAUDE_DIR / "sessions"
 PROJECTS_DIR = CLAUDE_DIR / "projects"
 CONFIG = Path(".claude") / "orchestrator-continue.json"
 FLEET_STATUS = Path.home() / ".claude" / "fleet-status" / "fleet-status"
+
+# This script runs from the clone, through a link, so what another component knows is at hand.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "background-status"))
+sys.dont_write_bytecode = True
+import owner_requests  # noqa: E402
 
 PREAMBLE = """\
 [orchestrator-continue] Your context was cleared by orchestrator-continue, which you started at the end of your last turn{why}. This is not a message from the human: the script sent it, as the project's rules provide. It may reach you marked as pasted text; it is still the work to go on with.
@@ -196,21 +214,16 @@ def find_transcript(state):
     return next(iter(sorted(PROJECTS_DIR.glob(f"*/{sid}.jsonl"))), None)
 
 
-def conversation_files(state, project):
-    """The session's transcript and its subagents' transcripts, in the project folder found at the start."""
-    sid = state.get("sessionId")
-    if not sid:
-        return []
-    files = [project / f"{sid}.jsonl"]
-    sub = project / sid / "subagents"
-    if sub.is_dir():
-        files += sorted(sub.glob("*.jsonl"))
-    return files
-
-
 def bash_commands(pid, procs):
     """Commands of the session's Bash tool that are still running."""
     return sorted(p for p, (ppid, command) in procs.items() if ppid == pid and "shell-snapshots" in command)
+
+
+def written(command):
+    """The part of a Bash tool's command line that the session wrote, on one line and cut short."""
+    text = command.partition("&& eval ")[2] or command
+    text = " ".join(text.partition("< /dev/null && pwd -P")[0].replace("\\012", " ").split())
+    return text if len(text) <= 160 else text[:159] + "…"
 
 
 # What a backend says of the /clear it was given. After REFUSED it was not submitted or did not take, so a conversation
@@ -399,25 +412,6 @@ class AgentDeck:
 BACKENDS = {"cmux": Cmux, "agent-deck": AgentDeck}
 
 
-def snapshot(pid, backend, project):
-    """Everything that must stay still while the run waits."""
-    state = claude_state(pid)
-    files = {}
-    for f in conversation_files(state, project):
-        try:
-            st = f.stat()
-            files[str(f)] = st.st_size
-        except OSError:
-            pass
-    return {
-        "status": state.get("status"),
-        "sessionId": state.get("sessionId"),
-        "files": files,
-        "bash": bash_commands(pid, processes()),
-        "composer": backend.composer(),
-    }
-
-
 # Transcript entries that mean someone acted; Claude Code writes others, such as the idle
 # recap (system/away_summary), a title or a file-history snapshot, on its own between turns.
 # So is the summary of a compaction, a user entry; a /compact typed by the human also leaves its command.
@@ -433,19 +427,30 @@ def content(entry):
     return message.get("content") if isinstance(message, dict) else None
 
 
-def is_message(entry):
-    """A message to the session while its turn runs: anything but the turn's own tool results and replies.
+# How work delivered to the session, not typed by the human, starts in its queue.
+DELIVERED = ("<task-notification", "<agent-message", "<cross-session-message", "<scheduled-task")
 
-    A compaction's summary is a user entry that Claude Code writes itself. A /compact typed by the human
-    also leaves its command as an entry, which counts.
+
+def is_human(entry):
+    """Whether the human wrote the entry, or was asked something in it.
+
+    Claude Code names the origin of most messages; the human's commands have none. An entry that does not say, such as
+    a queue entry without its text, counts as the human's. So does a question to the human: the answer comes as a tool
+    result, and the next piece of work was written without it.
     """
-    if entry.get("type") == "queue-operation":
-        return True
-    if entry.get("type") != "user" or entry.get("isCompactSummary"):
+    kind, blocks = entry.get("type"), content(entry)
+    if kind == "queue-operation":
+        text = entry.get("content")
+        return entry.get("operation") != "dequeue" and not (isinstance(text, str) and text.startswith(DELIVERED))
+    parts = [b for b in blocks if isinstance(b, dict)] if isinstance(blocks, list) else []
+    if kind == "assistant":
+        return any(b.get("type") == "tool_use" and b.get("name") == "AskUserQuestion" for b in parts)
+    if kind != "user" or entry.get("isCompactSummary"):
         return False
-    blocks = content(entry)
-    return not (isinstance(blocks, list) and blocks
-                and all(isinstance(b, dict) and b.get("type") == "tool_result" for b in blocks))
+    origin = entry.get("origin")
+    if isinstance(origin, dict) and origin.get("kind"):
+        return origin["kind"] == "human"
+    return not entry.get("isMeta") and not (parts and all(b.get("type") == "tool_result" for b in parts))
 
 
 def is_used(entry):
@@ -456,28 +461,62 @@ def is_used(entry):
     return not (isinstance(text, str) and "<command-name>/clear</command-name>" in text)
 
 
-def acted_since(path, start, end, matches=is_activity):
-    """Whether a complete line written to `path` between byte offsets start and end matches.
+def entries_between(path, start, end):
+    """The entries of the complete lines written to `path` between two byte offsets, None for one that does not parse,
+    and the offset after the last: a line still being written (no newline yet) is left for a later call."""
+    with open(path, "rb") as f:
+        f.seek(start)
+        whole, newline, _ = f.read(end - start).rpartition(b"\n")
+    entries = []
+    for line in whole.split(b"\n"):
+        if line.strip():
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                entry = None
+            entries.append(entry if isinstance(entry, dict) else None)
+    return entries, start + len(whole) + len(newline)
 
-    A line still being written (no newline yet) is left for a later poll; a line that does not
-    parse, or a read that fails, counts as a match.
-    """
+
+def acted_since(path, start, end, matches=is_activity):
+    """Whether an entry written to `path` between two byte offsets matches; one that cannot be read does."""
     try:
-        with open(path, "rb") as f:
-            f.seek(start)
-            data = f.read(end - start)
+        entries, _ = entries_between(path, start, end)
     except OSError:
         return True
-    for line in data.split(b"\n")[:-1]:
-        if not line.strip():
-            continue
+    return any(entry is None or matches(entry) for entry in entries)
+
+
+HUMAN, WORK = "the human stepped in", "the session is at work"
+
+
+class Conversation:
+    """The session's transcript from byte `start` on, and its subagents' transcripts."""
+
+    def __init__(self, transcript, start):
+        self.transcript, self.start = transcript, start
+        self.subagents = self.sizes()
+
+    def sizes(self):
+        return {f: size(f) for f in (self.transcript.with_suffix("") / "subagents").glob("*.jsonl")}
+
+    def news(self):
+        """HUMAN, WORK or None: what was written since the last call. What cannot be read may be the human's."""
+        end = size(self.transcript)
+        if end is None or end < self.start:
+            return HUMAN
         try:
-            entry = json.loads(line)
-        except ValueError:
-            return True
-        if not isinstance(entry, dict) or matches(entry):
-            return True
-    return False
+            entries, self.start = entries_between(self.transcript, self.start, end)
+        except OSError:
+            return HUMAN
+        before, self.subagents = self.subagents, self.sizes()
+        if any(entry is None or is_human(entry) for entry in entries):
+            return HUMAN
+        return WORK if self.subagents != before or any(map(is_activity, entries)) else None
+
+    def moved(self):
+        """Whether there is news, which the next call of news() still gives."""
+        return copy.copy(self).news() is not None
 
 
 def size(path):
@@ -508,37 +547,30 @@ def why_not_send(pid, sid, project):
     return None
 
 
-def why_not_idle(snap):
-    if snap["status"] != "idle":
-        return f"Claude Code reports the session {snap['status']!r}"
-    return snap["composer"]
+def why_held(status, commands, procs, backend):
+    """What keeps a session with nothing going on from being idle, for the log and for the human, or None."""
+    if commands:
+        shown = "; ".join(f"pid {p}: {written(procs[p][1])}" for p in commands)
+        return f"Bash commands still running ({shown})", f"背景命令還在跑（{shown}）"
+    if status != "idle":
+        return (f"Claude Code reports the session {status!r}",
+                "背景的子代理或工作還在跑" if status == "shell" else f"Claude Code 回報工作階段是 {status}")
+    composer = backend.composer()
+    return composer and (composer, "agent-deck 看到的不是閒置的輸入框，可能有選單開著")
 
 
-def who_acted(snap, base=None):
-    """What shows that someone or something acted since `base`, whatever state the session is in, or None."""
-    if snap["bash"]:
-        return f"Bash commands still running (pids {', '.join(map(str, snap['bash']))})"
-    if base is not None:
-        if snap["sessionId"] != base["sessionId"]:
-            return "the session's conversation changed"
-        if set(snap["files"]) != set(base["files"]):
-            return "a transcript appeared or disappeared"
-        for path, size in snap["files"].items():
-            old = base["files"][path]
-            if size < old or (size > old and acted_since(path, old, size)):
-                return "the conversation or a subagent's transcript was written"
-    return None
+DRAFT = ("the /clear was refused, for example because the prompt holds a draft",
+         "/clear 送不出去，可能是輸入框裡有還沒送出的文字，或有選單開著")
 
 
-def why_not_quiet(snap, base=None):
-    return why_not_idle(snap) or who_acted(snap, base)
+def minutes(seconds):
+    return f"{seconds / 60:.0f} 分鐘"
 
 
 def run(args):
     pid, backend = args.pid, BACKENDS[args.backend](args.target)
     transcript = Path(args.transcript)
-    project = transcript.parent
-    if args.quiet:
+    if args.quiet and not args.now:
         start, end, zone = json.loads(args.quiet)
         window = quiet_window({"quietHours": [start, end], "timezone": zone})
     else:
@@ -546,100 +578,145 @@ def run(args):
     log(f"run for {backend.name} {args.target}, claude pid {pid}, grace {args.grace}s"
         f"{', quiet hours ' + args.quiet if window else ''}{' (--now)' if args.now else ''}")
 
-    # 1. The turn that started the run ends: two quiet polls in a row, with nothing written between.
-    #    A message to the session, or a new conversation, since the start cancels the run.
-    #    A record that cannot be read, as while Claude Code rewrites it, says nothing: read it again.
-    deadline = time.time() + args.settle
-    base = None
+    # The times run on the monotonic clock, which stops while the machine sleeps, so the human gets all of the grace
+    # period after a lid is opened.
+    conversation = Conversation(transcript, args.start)
+    left = 0 if args.now else args.grace  # of the grace period
+    worked = held = 0  # seconds at work, and held, since the session was last idle
+    idle = settled = told = False  # settled: idle twice in a row
+    held_by = refused = None  # refused: when to try the /clear again
     unread = 0
+    began = False
+    last = time.monotonic()
     while True:
         if not alive(pid):
             log("cancelled: the claude process ended")
             return 1
-        snap = snapshot(pid, backend, project)
-        unread = 0 if snap["sessionId"] else unread + 1
-        if unread >= UNREAD_POLLS:
-            log(f"cancelled: {UNREAD}")
-            return 0
-        if snap["sessionId"] and snap["sessionId"] != args.session:
+        state = claude_state(pid)
+        if state.get("sessionId") and state["sessionId"] != args.session:
             log("cancelled: the session's conversation changed")
             return 0
-        written = size(transcript)
-        if written is None or written < args.start or acted_since(transcript, args.start, written, is_message):
-            log("cancelled: the session received a message")
-            return 0
-        reason = UNREAD if unread else why_not_quiet(snap, base)
-        if reason is None and base is not None:
-            break
-        base = snap if reason is None else None
-        if time.time() > deadline:
-            log(f"gave up: the session did not settle within {args.settle}s ({reason})")
+        step, last = time.monotonic() - last, time.monotonic()
+        # A record that cannot be read, as while Claude Code rewrites it, says nothing: read it again.
+        unread = 0 if state.get("sessionId") else unread + 1
+        if unread >= UNREAD_POLLS:
+            log(f"cancelled: {UNREAD}")
+            tell_human(backend, f"自動接續讀不到工作階段的紀錄，已取消。要它接著做，請叫它讀 {args.message}",
+                       conversation.moved)
             return 1
-        time.sleep(POLL)
-    log("the session is idle" + ("" if args.now else "; grace period starts"))
-
-    # 2. The grace period, then 3. the quiet hours. The grace period runs on the monotonic clock, which stops
-    #    while the machine sleeps, so the human gets all of it after a lid is opened. It never ends on a poll
-    #    that could not read the session record, nor while the session is busy.
-    if not args.now:
-        grace_end = time.monotonic() + args.grace
-        unread = 0
-        busy_since = None  # when the session became busy with nothing written, as while it compacts itself
-        while time.monotonic() < grace_end or in_quiet_hours(window) or unread or busy_since is not None:
+        if unread:
             time.sleep(POLL)
-            if not alive(pid):
-                log("cancelled: the claude process ended")
-                return 1
-            snap = snapshot(pid, backend, project)
-            unread = 0 if snap["sessionId"] else unread + 1
-            if unread >= UNREAD_POLLS:
-                log(f"cancelled: {UNREAD}")
-                return 0
-            if unread:
-                continue
-            reason = who_acted(snap, base)
-            busy = why_not_idle(snap)
-            if not reason and busy and snap["status"] in ("idle", "busy"):
-                if busy_since is None:
-                    busy_since = time.monotonic()
-                    log(f"{busy}, with nothing written: waiting, as it may be compacting itself")
-                if time.monotonic() - busy_since < COMPACT_WAIT:
-                    continue
-            if reason or busy:
-                log(f"cancelled: {reason or busy}")
-                return 0
-            busy_since = None
+            continue
 
-    # 4. Clear and check the conversation changed.
-    cleared = clear(pid, backend, base["sessionId"], project, args.message)
+        news = conversation.news()
+        if news == HUMAN:
+            log(f"cancelled: {HUMAN}")
+            return watch(args, backend, conversation, window, "因為收到你的訊息")
+        why = None
+        if news == WORK or state.get("status") == "busy":
+            why = WORK
+            worked += step
+            if worked > args.settle:
+                log(f"cancelled: the session worked for more than {args.settle}s, so the next piece of work may be out"
+                    " of date")
+                return watch(args, backend, conversation, window, "因為工作階段又做了別的事，寫下的下一件事可能過時")
+        else:
+            procs = processes()
+            hold = why_held(state.get("status"), bash_commands(pid, procs), procs, backend)
+            if hold:
+                why = hold[0]
+            elif refused is not None:
+                hold = DRAFT
+            if hold:
+                held += step
+                if hold[0] != held_by:
+                    held_by = hold[0]
+                    log(f"held: {held_by}")
+                if held >= TELL_AFTER and not told and not in_quiet_hours(window):
+                    told = tell_human(backend, f"自動接續等了 {minutes(held)}還不能清空對話：{hold[1]}。排除之後它會自己"
+                                      "接著做；不要它接著做，請叫它執行 orchestrator-continue --cancel",
+                                      lambda: claude_state(pid).get("sessionId") != args.session
+                                      or conversation.moved())
+            else:
+                held, held_by, told = 0, None, False
+
+        if why:
+            if settled:
+                log(f"paused with {left:.0f}s of the grace period left: {why}")
+            idle = settled = False
+        elif not idle:
+            idle = True
+        elif not settled:
+            settled, worked = True, 0
+            log("the session is idle" + (f" again; {left:.0f}s of the grace period left" if began
+                                         else "" if args.now else "; grace period starts"))
+            began = True
+        else:
+            left = max(0, left - step)
+        if settled and not left and not in_quiet_hours(window) and (refused is None or last >= refused):
+            cleared = clear(pid, backend, args.session, transcript.parent, args.message)
+            if cleared != REFUSED:
+                break
+            refused = time.monotonic() + CLEAR_RETRY
+        time.sleep(POLL)
+
     if not cleared:
         return 1
     log("the conversation was cleared")
-    return send(pid, backend, cleared, project, args.message)
+    return send(pid, backend, cleared, transcript.parent, args.message)
 
 
-def tell_human(backend, message, taken):
-    """Show the human that the session may sit idle, cleared, without its next piece of work (#170). `taken()` says
-    whether someone has taken the session over; it is asked before each attempt, as they may between two."""
-    text = f"/clear 之後，下一件工作可能沒有送到。如果它沒有在做事，請叫它讀 {message} 並接著做"
+def watch(args, backend, conversation, window, why):
+    """The run is cancelled, and it takes the orchestrator to start another. Tell the human if none comes: a new run
+    stops this process, so it only looks for a session that stays idle."""
+    Path(args.message).with_suffix(".pid").write_text(f"{os.getpid()} {WATCHING}\n")
+    idle, last = 0, time.monotonic()
+    while idle < TELL_AFTER or in_quiet_hours(window):
+        time.sleep(POLL)
+        step, last = time.monotonic() - last, time.monotonic()
+        state = claude_state(args.pid)
+        if not alive(args.pid) or state.get("sessionId", args.session) != args.session:
+            log("no longer watching: the claude process ended or the conversation changed")
+            return 0
+        busy = conversation.news() or state.get("status") != "idle" or bash_commands(args.pid, processes())
+        idle = 0 if busy else idle + step
+    if owner_requests.from_transcript(args.transcript):
+        log("the session is idle with no new run; the human is not told, as the last reply already asks them something")
+        return 0
+    log("the session is idle with no new run")
+    tell_human(backend, f"自動接續{why}而取消，之後閒置了 {minutes(idle)}，沒有新的排程。要它接著做，請叫它讀"
+               f" {args.message} 並接著做", conversation.moved)
+    return 0
+
+
+def undelivered(message):
+    return f"/clear 之後，下一件工作可能沒有送到。如果它沒有在做事，請叫它讀 {message} 並接著做"
+
+
+def tell_human(backend, text, taken):
+    """Show the human that the session may sit idle, and why (#170). `taken()` says whether someone has taken the
+    session over; it is asked before each attempt, as they may between two. Returns whether it was up to the human
+    being told, not to the session being taken over."""
     for attempt in range(4):  # cmux often fails with "Socket closed before reply"
         if attempt:
             time.sleep(min(POLL, 5))
         if taken():
             log("the human is not told: someone is using the session")
-            return
+            return False
         try:
             r = backend.ask(text)
         except OSError as e:
             log(f"could not tell the human: {e}")
-            return
+            return True
         log(f"told the human: exit {r.returncode}: {(r.stdout + r.stderr).strip()[:500]}")
         if r.returncode == 0:
-            return
+            break
+    return True
 
 
 def clear(pid, backend, before, project, message):
-    """Run /clear and return the new conversation's ID, or None, having logged why, when it did not change.
+    """Run /clear and return the new conversation's ID; REFUSED when nothing was submitted, so that it can be tried
+    again; or None, having logged why, when the conversation did not change.
 
     The conversation is watched while the backend runs: agent-deck can take minutes to see a /clear that took (#97), so
     once the conversation changes its check is stopped. A /clear agent-deck submitted but did not see take may still
@@ -672,8 +749,8 @@ def clear(pid, backend, before, project, message):
                 log("the prompt holds only the /clear and its hint: Enter pressed" if outcome == SENT
                     else "the prompt may hold more than the /clear: left as it is")
             if outcome in (TYPED, REFUSED):
-                log("gave up: /clear was not sent, for example because someone is typing in the prompt; nothing sent")
-                return None
+                log("/clear was not sent, for example because someone is typing in the prompt")
+                return REFUSED
             deadline = time.time() + (CLEAR_WAIT if outcome == SENT else min(CLEAR_WAIT, 10))
         if not alive(pid):
             log("cancelled: the claude process ended; nothing sent")
@@ -692,7 +769,7 @@ def clear(pid, backend, before, project, message):
         time.sleep(min(POLL, 1))
     if proc.poll() is None:
         stop(proc)
-    tell_human(backend, message, taken)
+    tell_human(backend, undelivered(message), taken)
     return None
 
 
@@ -726,12 +803,12 @@ def send(pid, backend, cleared, project, message):
             log(f"gave up: {reason}; {'nothing more' if sent else 'nothing'} sent; the conversation was cleared,"
                 f" and the next piece of work is in {message}")
             if reason not in (CHANGED, USED):
-                tell_human(backend, message, taken)
+                tell_human(backend, undelivered(message), taken)
             return 1
         if unsure:
             log(f"gave up: {backend.name} may have delivered it anyway, so it is not sent again;"
                 f" the next piece of work is in {message}")
-            tell_human(backend, message, taken)
+            tell_human(backend, undelivered(message), taken)
             return 1
         if sent and time.time() > deadline:
             break
@@ -750,8 +827,11 @@ def send(pid, backend, cleared, project, message):
         if r.returncode == 0:
             return 0
     log(f"gave up: every send failed; the conversation was cleared, and the next piece of work is in {message}")
-    tell_human(backend, message, taken)
+    tell_human(backend, undelivered(message), taken)
     return 1
+
+
+WATCHING = "watching"  # after the pid in the pid file: the run was cancelled, and it only watches
 
 
 def ours(pid):
@@ -845,9 +925,9 @@ def main():
     p.add_argument("--next-file", help="the next piece of work, in English; '-' for stdin")
     p.add_argument("--now", action="store_true", help="no grace period or quiet hours: the human just said to go on")
     p.add_argument("--grace", type=int, help="seconds the human has to step in (default: the project's, else 600)")
-    p.add_argument("--settle", type=int, default=300, help="seconds for the current turn to end (default 300)")
+    p.add_argument("--settle", type=int, default=300, help="seconds of work, from now on, after which the run is cancelled (default 300)")
     p.add_argument("--status", action="store_true", help="show the pending run")
-    p.add_argument("--cancel", action="store_true", help="stop the pending run")
+    p.add_argument("--cancel", action="store_true", help="stop the pending run, or the watch after one")
     # What the detached run gets from the start.
     p.add_argument("--run", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--pid", type=int, help=argparse.SUPPRESS)
@@ -883,14 +963,16 @@ def main():
 
     if args.status or args.cancel:
         try:
-            pid = int(pidfile.read_text().split()[0])
-        except (OSError, ValueError, IndexError):
-            pid = None
+            pid, *watching = pidfile.read_text().split()
+            pid = int(pid) if ours(int(pid)) else None
+        except (OSError, ValueError):
+            pid = watching = None
         if args.cancel:
             stopped = stop_earlier(pidfile)
             print(f"stopped the pending run (pid {stopped})" if stopped else "no pending run")
         else:
-            print(f"pending run: {pid if pid and ours(pid) else 'none'}")
+            print("pending run: " + (f"none; pid {pid} watches whether a new one comes" if pid and watching
+                                     else str(pid or "none")))
         if logfile.exists():
             print("".join(logfile.read_text().splitlines(keepends=True)[-10:]), end="")
         return
@@ -939,7 +1021,13 @@ def main():
         hours = f", outside the quiet hours {config['quietHours'][0]}-{config['quietHours'][1]}" if window else ""
         quiet = f"{grace // 60} quiet minutes" if grace % 60 == 0 else f"{grace} quiet seconds"
         print(f"It clears this session and sends the proposal after {quiet}{hours};"
-              " anything that happens in the session first cancels it.")
+              " a message from the human first cancels it, and any other work in the session pauses it.")
+    procs = processes()
+    for pid in bash_commands(claude, procs):
+        if not runs_under(os.getpid(), {pid}, procs):
+            age = subprocess.run(["ps", "-o", "etime=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+            print(f"HELD until this command ends: pid {pid}, running for {age or 'an unknown time'}:"
+                  f" {written(procs[pid][1])}\n  If it is no longer needed, stop it now; the run needs no restart.")
 
 
 if __name__ == "__main__":

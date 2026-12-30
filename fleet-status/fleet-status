@@ -18,8 +18,9 @@ It also puts the number of requests in front of the session's name, "(3) orchest
 shows, and takes it off when a turn starts or ends without any (deck_count.py). Requests the Owner cleared from cmux's
 sidebar are not counted again when the session starts.
 
-Run as `fleet-status --ask <text>`, by orchestrator-continue when it cleared the session and could not send it its next
-piece of work (#170), it marks the session as if its reply had left that one request, until the next turn starts.
+Run as `fleet-status --ask <text>`, by orchestrator-continue when it is stuck or could not send a cleared session its next
+piece of work (#170, #188), it marks the session as if its reply had left that one request, until the next turn starts.
+A higher number, of the requests the reply did leave, stays.
 
 A status or headline someone else set is never changed. The hook knows its own status by the value: WAITING and
 WORKING are spellings agent-deck takes for needs-input and in-progress, written as nobody else would write them. It
@@ -176,7 +177,9 @@ def mark(hints, record, status, title, run):
 def ask(text):
     record = read_record()
     mark(annotate(), record, WAITING, text, record.get("run"))
-    deck_count.show_count(os.environ["AGENTDECK_INSTANCE_ID"], 1)
+    session_id = os.environ["AGENTDECK_INSTANCE_ID"]
+    left = deck_count.number(deck_count.agent_deck("show", session_id)["title"])
+    deck_count.show_count(session_id, max(left, 1))
 
 
 def check(event, claude):

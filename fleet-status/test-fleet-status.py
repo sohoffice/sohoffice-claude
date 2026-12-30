@@ -223,6 +223,13 @@ class HookTest(unittest.TestCase):
         self.run_hook({"hook_event_name": "UserPromptSubmit"})
         self.assertEqual((self.hints(), self.title()), ({"purpose": "stand up"}, "orchestrator"))
 
+    def test_a_request_from_a_script_keeps_the_number_the_reply_left(self):
+        self.stop(REQUEST + "2. two\n")
+        self.assertEqual(self.ask("a draft holds it").returncode, 0)
+        self.assertEqual((self.hints()["headline"], self.title()), ("a draft holds it", "(2) orchestrator"))
+        self.run_hook({"hook_event_name": "UserPromptSubmit"})
+        self.assertEqual(self.title(), "orchestrator")
+
     def test_a_request_from_a_script_leaves_what_someone_else_set(self):
         self.set(status="blocked", headline="theirs")
         self.assertEqual(self.ask("read next.md").returncode, 0)
