@@ -120,6 +120,60 @@ Opening words.
 """
 
 
+ANCHORED = """\
+# Anchored
+
+## Map
+
+The map's own text.
+
+<a id="map-dd-01"></a>**MAP-DD-01 One map.** It is decided to draw one map.
+
+A second paragraph, of the same decision.
+
+**Amended (v2).** Still the same decision.
+
+```
+# not a heading
+---
+<a id="map-dd-90"></a>**MAP-DD-90 Not an item.**
+```
+
+| Zone | Size |
+| :--- | :--- |
+| north | 1 |
+
+- *Justification:* one is enough.
+- *Requirement Links:*
+  - MAP-REQ-01
+
+| MAP-REQ-01 | a row after the links |
+
+From v3 it also holds the sea.
+
+**Status:** accepted.
+
+**Dragging the map: by hand** ([MAP-DD-01](#map-dd-01)). Text of the section, **not a label**: a mention.
+
+<a id="map-dd-02"></a>**MAP-DD-02** It is decided to zoom.
+
+---
+
+After the rule.
+
+<a id="map-dd-03"></a>**MAP-DD-03 The last.** It is decided to stop.
+
+### Notes
+
+<a id="map-size"></a>**Size plan** (MAP-DD-03). Not an item.
+
+**MAP-DD-04 No anchor.** Not an item either.
+
+- **MAP-DD-05** A bullet.
+<a id="map-dd-06"></a>**MAP-DD-06 Right after a bullet.** Not the bullet's.
+"""
+
+
 class DocItems(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -178,6 +232,71 @@ class DocItems(unittest.TestCase):
     def test_several_items_and_any_case(self):
         out = self.ok("read", "sys-dd-02", "SYS-DD-01")
         self.assertLess(out.index("SYS-DD-02"), out.index("One clock"))
+
+    def test_anchored_paragraph_keeps_the_text_of_its_decision_only(self):
+        self.write("map.md", ANCHORED)
+        out = self.ok("read", "MAP-DD-01")
+        for text in ("A second paragraph", "**Amended (v2).**", "MAP-DD-90", "| north | 1 |", "- MAP-REQ-01",
+                     "From v3", "**Status:** accepted."):
+            self.assertIn(text, out)
+        self.assertNotIn("Dragging", out)
+        self.assertNotIn("The map's own text", out)
+        self.assertIn("**Dragging the map: by hand**", self.ok("read", "map.md#map"))
+        self.assertNotIn("rule", self.ok("read", "MAP-DD-02"))
+        self.assertNotIn("Notes", self.ok("read", "map.md:41"))
+        self.assertNotIn("Right after", self.ok("read", "MAP-DD-05"))
+        for wanted in ("MAP-DD-90", "MAP-DD-04"):
+            self.assertIn(f"no work item {wanted}", self.fails("read", wanted))
+
+    def test_anchored_paragraph_without_requirement_links_goes_on(self):
+        self.write("a.md", "# A\n\n<a id=\"x-1\"></a>**X-1 One.** Text.\n\n**More of it.** Text.\n\n- A bullet.\n")
+        self.assertIn("- A bullet.", self.ok("read", "X-1"))
+
+    def test_only_the_label_of_the_requirement_links_closes_a_decision(self):
+        for links, closes in (("Requirement links are discussed below.", False), ("**Requirement Links**", True),
+                              ("Requirement Links: REQ-1", True), ("- **Requirement Link**：REQ-1", True)):
+            self.write("a.md", f"# A\n\n<a id=\"x-1\"></a>**X-1** One.\n\n{links}\n\n**Details** of it.\n")
+            with self.subTest(links):
+                self.assertEqual("Details" not in self.ok("read", "X-1"), closes)
+
+    def test_anchored_paragraph_ends_at_a_horizontal_rule(self):
+        for text, ends in (("Text.\n***", True), ("Text.\n___", True), ("Text.\n- - -", True), ("Text.\n\n---", True),
+                           ("- A\n---", True), ("- A\n  - B\n---", True), ("- A\n  more\n---", True),
+                           ("1. A\n2. B\n---", True), ("Text.\n- A\n---", True), ("```\ncode\n```\n---", True),
+                           ("Text.\n---", False), ("#123 issue\n---", False), ("  Text.\n---", False),
+                           ("Text.\n2. more\n---", False), ("Text.\n    - more\n---", False),
+                           ("```\ncode\n```\nText.\n---", False), ("- A\n<!-- end -->\nText.\n---", False),
+                           ("- A\n <!-- end -->\n  Text.\n---", False), ("<div>\n- A\n---", False)):
+            self.write("a.md", f"# A\n\n<a id=\"x-1\"></a>**X-1** One.\n\n{text}\n\nAfter it.\n")
+            with self.subTest(text):
+                self.assertEqual("After it" not in self.ok("read", "X-1"), ends)
+
+    def test_check_counts_the_text_below_a_heading_made_by_hyphens(self):
+        self.write("a.md", "# A\n\n<a id=\"x-1\"></a>**X-1** One.\n\n- A\n<!-- end -->\nDetails\n---\n\n" + "x" * 9000)
+        self.assertIn("X-1", self.over())
+
+    def test_only_an_anchor_with_an_id_defines(self):
+        self.write("a.md", '# A\n\n<a href="#x-1"></a>**X-1** is mentioned.\n\n| X-1 | the row |\n\n'
+                           '<a class="b" id="x-2"></a>**X-2** Two.\n')
+        self.assertIn("the row", self.ok("read", "X-1"))
+        self.assertIn("Two.", self.ok("read", "X-2"))
+        self.write("a.md", '# A\n\n<a title="see id=x-3"></a>**X-3** is mentioned.\n\n'
+                           '<a id = "x-4"></a>**X-4** Four.\n')
+        self.assertIn("no work item X-3", self.fails("read", "X-3"))
+        self.assertIn("Four.", self.ok("read", "X-4"))
+
+    def test_document_of_work_items_alone(self):
+        for end in ("", "\n"):
+            self.write("a.md", f'<a id="x-1"></a>**X-1 One.** Text.{end}')
+            self.assertIn("no text outside its work items", self.fails("read", "a.md"))
+
+    def test_anchored_paragraph_comes_before_a_row_of_another_document(self):
+        self.write("a-list.md", "# L\n\n| ID | Verified by |\n| :--- | :--- |\n| MAP-DD-01 | review |\n")
+        self.assertIn("review", self.ok("read", "MAP-DD-01"))
+        self.write("map.md", ANCHORED)
+        out = self.ok("read", "MAP-DD-01")
+        self.assertIn("one map", out)
+        self.assertNotIn("review", out)
 
     # read: IDs that are not there, or there twice
 
@@ -342,6 +461,13 @@ class DocItems(unittest.TestCase):
         out = self.ok("index", "design.md", "sys-dd")
         self.assertEqual(out.count("SYS-DD-"), 5)
 
+    def test_index_lists_anchored_paragraphs(self):
+        self.write("map.md", ANCHORED)
+        out = self.ok("index", "map.md", "map")
+        self.assertRegex(out, r"(?m)^MAP-DD-01  7  0\.\d KB  One map\. It is decided to draw one map$")
+        self.assertEqual([line.split()[0] for line in out.splitlines() if line.startswith("MAP-")],
+                         ["MAP-DD-01", "MAP-DD-02", "MAP-DD-03", "MAP-DD-05", "MAP-DD-06"])
+
     def test_index_indents_an_item_inside_another(self):
         self.write("stories.md", "# S\n\n## All\n\n### US-1 Play\n\n- **REQ-1** One.\n- **REQ-2** Two.\n")
         self.assertRegex(self.ok("index", "stories.md", "all"), r"\nUS-1 .*\n  REQ-1 .*\n  REQ-2 ")
@@ -400,6 +526,31 @@ class DocItems(unittest.TestCase):
         rows = "".join(f"| REQ-{n} | {block(3000)} |\n" for n in range(4))
         self.write("stories.md", f"# S\n\n## US-1 Play\n\n| ID | Text |\n| :--- | :--- |\n{rows}")
         self.ok("check")
+
+    def test_check_counts_an_anchored_paragraph_without_the_text_after_it(self):
+        head = "# A\n\n<a id=\"x-1\"></a>**X-1 One.** It is decided.\n\n"
+        links = "- *Requirement Links:*\n  - REQ-1\n\n"
+        self.write("a.md", f"{head}{links}**Another subject.** {block(9000)}\n")
+        self.ok("check")
+        self.write("a.md", f"{head}{block(9000)}\n\n{links}")
+        self.assertRegex(self.over(), r"^docs/a\.md:3  8\.\d KB  X-1\n$")
+
+    def test_check_leaves_out_worklogs(self):
+        text = f"# Log\n\n### X-1 probes\n\n{block(9000)}\n"
+        logs = ("prototype/worklog/phase-1.md", "task-worklog/task-worklog-phase-1.md", "task-worklog-phase-2.md",
+                "planning/7-map/worklog.md", "planning/8-sea/8-worklog.md")
+        for name in logs:
+            self.write(name, text)
+        self.assertIn("none of 8 work items", self.ok("check"))
+        self.assertIn("probes", self.ok("read", "--full", "worklog/phase-1.md#X-1"))
+        self.assertIn("X-1", self.ok("index", "worklog/phase-1.md", "X-"))
+        for name in ("task-worklog-phase-2-design.md", "map-worklog.md"):
+            self.write(name, text)
+            self.assertEqual(self.over(), f"docs/{name}:3  8.8 KB  X-1\n")
+            (self.root / "docs" / name).unlink()
+        # A worklog's heading does not define the ID, so the row elsewhere counts.
+        self.write("worklog-format.md", f"# F\n\n| X-1 | {block(9000)} |\n")
+        self.assertRegex(self.over(), r"^docs/worklog-format\.md:3  8\.\d KB  X-1\n$")
 
     # folders
 
