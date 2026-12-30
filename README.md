@@ -51,6 +51,7 @@
 | [cmux 側邊欄](cmux-sidebar/README.md) | cmux 自訂側邊欄 | 依群組列出 cmux 工作區，每個工作區底下列出它的 agent session 和狀態（Running、Idle 等），本機和別台機器上回合結束、背景工作還在跑的 session 顯示 Waiting for subagent、Waiting for shell 或 Monitoring；點 session 就切到它的分頁。以 `just install-cmux-sidebar` 安裝 |
 | [orchestrator-continue](orchestrator-continue/README.md) | 腳本 | 協調者做完一件事後，等這一輪結束、給人一段緩衝時間插手，再自己清空對話並送出下一件事；cmux 和 agent-deck 都能用，以 `just install-orchestrator-continue` 安裝 |
 | [skills-sync](skills-sync/README.md) | 腳本 | 每 10 分鐘把主 clone 更新到最新的 `main`，有新的 commit 就部署全域 skills 和全域規則，讓 harness 不在的那台機器也跟得上；由 launchd（macOS）或 systemd timer（Linux）執行，以 `just install-skills-sync` 安裝 |
+| [version-check](version-check/README.md) | 腳本 | 每天檢查一次這台機器的 Codex reviewer 模型、Claude Code、Codex CLI 和 Claude 模型別名是不是最新的，落後時在這個 repo 開一張票，兩台機器共用；由 launchd（macOS）或 systemd timer（Linux）執行，以 `just install-version-check` 安裝 |
 
 ## 目錄結構
 
@@ -73,6 +74,7 @@ fleet-status/       讓 agent-deck web 的 Fleet 標出等 Owner 決定和背景
 agent-deck-web/     常駐的 agent-deck web 網頁，以 just install-agent-deck-web 安裝
 orchestrator-continue/ 協調者自己清空對話並接下一件事的腳本，以 just install-orchestrator-continue 安裝
 skills-sync/        定時把主 clone 更新到最新 main 並部署全域 skills 和全域規則的腳本，以 just install-skills-sync 安裝
+version-check/      每天檢查模型和工具的版本、落後時開票的腳本，以 just install-version-check 安裝
 cmux-sidebar/       cmux 的自訂側邊欄 agents-tree，以 just install-cmux-sidebar 安裝
 ```
 
@@ -245,16 +247,16 @@ run-cmux-up --restart   # 參數不對的本機分頁也關掉重開，接回原
 
 ### 常駐服務
 
-`just install-md-preview`、`just install-md-preview-tunnel`（只在 macOS）、`just install-slides`、`just install-agent-deck-web`、`just install-session-watchdog`、`just install-skills-sync` 都用 `scripts/service.sh` 安裝服務：每個服務只描述一次（label、執行檔與參數、常駐或間隔、log），再依系統產生設定。
+`just install-md-preview`、`just install-md-preview-tunnel`（只在 macOS）、`just install-slides`、`just install-agent-deck-web`、`just install-session-watchdog`、`just install-skills-sync`、`just install-version-check` 都用 `scripts/service.sh` 安裝服務：每個服務只描述一次（label、執行檔與參數、常駐或間隔、log），再依系統產生設定。
 
 | | macOS | Linux |
 |---|---|---|
 | 設定檔 | `~/Library/LaunchAgents/<label>.plist`，以 `plutil -lint` 檢查 | `~/.config/systemd/user/<label>.service`；週期性的工作另有 `<label>.timer` |
 | 載入 | `launchctl bootout` 再 `bootstrap` | `systemctl --user daemon-reload`、`enable`、`restart` |
 | 常駐（md-preview、slides、agent-deck-web；md-preview-tunnel 只在 macOS） | `KeepAlive` | `Restart=always` |
-| 每 10 分鐘（session-watchdog） | `StartInterval` 600 | timer 的 `OnUnitActiveSec=600s`，載入時先跑一次 |
+| 定時（session-watchdog 和 skills-sync 每 10 分鐘，version-check 每小時） | `StartInterval`，載入時先跑一次 | timer 的 `OnUnitActiveSec`，載入時先跑一次 |
 
-- label 兩邊相同：`local.md-preview`、`local.slides`、`local.agent-deck-web`、`local.session-watchdog`。只在 macOS 的 tunnel 是 `local.md-preview-tunnel.<host>`。查看 Linux 上的狀態：`systemctl --user status local.md-preview`、`systemctl --user list-timers local.session-watchdog.timer`。
+- label 兩邊相同：`local.md-preview`、`local.slides`、`local.agent-deck-web`、`local.session-watchdog`、`local.skills-sync`、`local.version-check`。只在 macOS 的 tunnel 是 `local.md-preview-tunnel.<host>`。查看 Linux 上的狀態：`systemctl --user status local.md-preview`、`systemctl --user list-timers local.session-watchdog.timer`。
 - Linux 上服務要在登出後繼續跑，該帳號要開 linger（`loginctl enable-linger`）。這是主機設定的工作（agent-host 由 sohoffice/sohoffice-lab#101 設好），安裝腳本只檢查，沒開就警告，不會自己用 sudo。
 - 停用：macOS `launchctl bootout gui/$(id -u)/<label>`；Linux `systemctl --user disable --now <label>.service`（或 `.timer`）。再刪掉上表的設定檔：macOS 上只要 plist 還在，下次登入又會啟動。
 
@@ -312,7 +314,7 @@ iTerm2、cmux、`osascript`、`open`、Brilliant、Claude in Chrome、computer u
 
 使用者層級的 `~/.claude/settings.json`、status line 腳本不在這個 repo 裡。在新的帳號（例如 agent-host 的 `agent`）上要自己設定：
 
-- `just deploy-skills` 部署全域 skills 和全域規則；`just install-role-context` 註冊角色提示的 SessionStart hook；`just install-compact-language` 註冊讓壓縮摘要維持設定語言的 hook；`just install-idle-guard` 註冊閒置 1 小時後提醒改用 `/clear` 的 hook；`just install-background-status`（只在 Mac）註冊把背景工作和請求數接在 cmux 分頁標題後面的 hook；用 agent-deck 的機器執行 `just install-fleet-status`，註冊在清單顯示請求數、在 Fleet 標出等 Owner 決定和背景工作還在跑的 session 的 hook；`just install-run-deck-up` 連結 `run-deck-up`；`just install-md-preview`、`just install-session-watchdog` 安裝服務，有簡報的機器再執行 `just install-slides`，要在網頁看 agent-deck session 的機器執行 `just install-agent-deck-web`，要從手機開的話照〈[從手機開啟服務](#從手機開啟服務)〉設定；Mac 上 `just install-md-preview-tunnel` 裝看 agent-host md-preview 的 tunnel；harness 不在這台機器上時，`just install-skills-sync` 讓全域 skills 和全域規則自動部署。
+- `just deploy-skills` 部署全域 skills 和全域規則；`just install-role-context` 註冊角色提示的 SessionStart hook；`just install-compact-language` 註冊讓壓縮摘要維持設定語言的 hook；`just install-idle-guard` 註冊閒置 1 小時後提醒改用 `/clear` 的 hook；`just install-background-status`（只在 Mac）註冊把背景工作和請求數接在 cmux 分頁標題後面的 hook；用 agent-deck 的機器執行 `just install-fleet-status`，註冊在清單顯示請求數、在 Fleet 標出等 Owner 決定和背景工作還在跑的 session 的 hook；`just install-run-deck-up` 連結 `run-deck-up`；`just install-md-preview`、`just install-session-watchdog`、`just install-version-check` 安裝服務，有簡報的機器再執行 `just install-slides`，要在網頁看 agent-deck session 的機器執行 `just install-agent-deck-web`，要從手機開的話照〈[從手機開啟服務](#從手機開啟服務)〉設定；Mac 上 `just install-md-preview-tunnel` 裝看 agent-host md-preview 的 tunnel；harness 不在這台機器上時，`just install-skills-sync` 讓全域 skills 和全域規則自動部署。
 - 在 `~/.claude/settings.json` 的 `env` 加上 `"CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY": "1"`，關掉 Claude Code 的滿意度調查：agent-deck 會把它當成選單，擋住 `orchestrator-continue` 的續工（見它的〈[滿意度調查要關掉](orchestrator-continue/README.md#滿意度調查要關掉)〉）。執行中的 session 也會生效，不必重新啟動。
 - `agent-deck` 的 hook 指向該帳號自己的 `agent-deck` 路徑（例如 `~/.local/bin/agent-deck`）。
 - iTerm2 的 hook 只在 macOS 設定，Linux 上不要加。
