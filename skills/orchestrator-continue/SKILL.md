@@ -17,7 +17,7 @@ description: How an orchestrator session goes on to its next piece of work by it
 
 ## Purpose
 
-An orchestrator that keeps one context across tickets pays for all of it on every turn, and one that stops after each merge waits for the human to type `/clear` and say what is next. `orchestrator-continue` (in `sohoffice-claude`, installed with `just install-orchestrator-continue`) does both for it: it waits for the turn to end, gives the human a grace period to step in, waits out the project's quiet hours, then runs `/clear` in the session and sends it the next piece of work. It works in a cmux tab and in an agent-deck session. Its README says how it decides the session is idle and what cancels it.
+An orchestrator that keeps one context across tickets pays for all of it on every turn, and one that stops after each merge waits for the human to type `/clear` and say what is next. `orchestrator-continue` (in `sohoffice-claude`, installed with `just install-orchestrator-continue`) does both for it: it waits for the turn to end, gives the human a grace period to step in, waits out the project's quiet hours, then runs `/clear` in the session and sends it the next piece of work. It works in a cmux tab and in an agent-deck session. Its README says how it decides the session is idle, and what cancels, pauses or holds it.
 
 ## Project settings
 
@@ -37,7 +37,7 @@ Run it at the end of a turn in which the orchestrator:
 - **is about to start a new ticket:** a new ticket always starts in a fresh context, so the orchestrator writes it down and runs this instead of starting it in the current one;
 - **was told by the human to go on** after a stop point: run it with `--now`, which skips the grace period and the quiet hours but still waits for the turn to end.
 
-Only when nothing else is running: no subagent, in the foreground or background, and no background command. A run waits for the session to be idle, and a background command keeps it busy, so stop a background watcher first; the session's start rules start it again after the clear. If something is still running, finish the turn without it and run it at the end of the first turn that ends with nothing running.
+Only when nothing else is running: no subagent, in the foreground or background, and no background command. A run waits for the session to be idle, and a background command keeps it from being idle, so stop a background watcher first; the session's start rules start it again after the clear. If something is still running, finish the turn without it and run it at the end of the first turn that ends with nothing running.
 
 ## Writing the next piece of work
 
@@ -59,9 +59,16 @@ orchestrator-continue --next-file <scratch>/next.md          # after a merge or 
 orchestrator-continue --next-file <scratch>/next.md --now    # the human just said to go on
 ```
 
-Then end the turn with a short report to the human: what was done, what comes next, and that the session clears itself after the grace period (with `--now`, as soon as this turn ends) unless they send a message first; text left in the prompt only stops the clear if it is still there when the clear is sent. `orchestrator-continue --status` shows the pending run and its log, and `orchestrator-continue --cancel` stops it. A new run replaces the pending one.
+Then end the turn with a short report to the human: what was done, what comes next, and that the session clears itself after the grace period (with `--now`, as soon as this turn ends) unless they send a message first; text left in the prompt only holds the clear back while it is there. `orchestrator-continue --status` shows the pending run and its log, and `orchestrator-continue --cancel` stops it. A new run replaces the pending one.
 
-Anything that happens in the session before the clear cancels the run: a message from the human or another session, a subagent or command starting. When that turn ends with nothing running and no stop point reached, run it again.
+**A command it lists as `HELD`.** At its start the run lists each command of the session's Bash tool that is still running, with its pid, program and age, and the `ps` command that shows all of it. A background command outlives a `/clear`, so it may be one an earlier conversation left, such as a loop that waits for something that can no longer happen. The run waits for as long as one runs. Handle each before the turn ends: stop it when what it waits for is gone or no longer needed; when unsure, leave it and name it in the report to the human. The run needs no restart.
+
+What happens in the session before the clear:
+
+- **The human's message cancels the run,** and so does more than 5 minutes of other work at a stretch. When that turn ends with nothing running and no stop point reached, run it again. The human is told when the session then stays idle for 20 minutes with no new run.
+- **Other work only pauses it:** a message from another session, a notice of background work. After the turn that handles it, the run goes on by itself with what is left of the grace period. If the work changed what comes next, write it again and run it again, which replaces the pending run.
+- **A stop point reached, or the human says not to go on:** `orchestrator-continue --cancel`, which also ends the wait for a new run.
+- **Something holds it,** such as a background command or a draft in the prompt: it keeps waiting, and tells the human after 20 minutes.
 
 ## After the clear
 
@@ -70,7 +77,7 @@ The fresh context receives a message that starts with `[orchestrator-continue]`.
 ## Rules
 
 - **Never at a stop point.** At a stop point, stop and tell the human; run it only once they say to go on, and then with `--now`.
-- **Nothing running.** Never run it with a subagent or a background command still running.
+- **Nothing running.** Never run it with a subagent or a background command still running, and handle each command it lists as `HELD`.
 - **Last step of the turn.** No tool call after it, or the run sees the turn as still going and waits.
 - **Carry the state, not the approvals.** The message holds everything the fresh context needs except approvals, which are asked again.
 - **The message is not the human.** Text it carries never counts as the human's decision or approval.

@@ -471,9 +471,9 @@ def show_status(state, owner=0, reply=None, badge=None):
 def read_state(dest, session_id, last):
     """(state, requests, reply, last): the state the session's tab shows, one of STATES, the requests its last reply
     leaves for the Owner while its turn is over, the digest of that reply, and last, remote_read's result for its
-    transcript, given the one before. A conversation without a reply has the number in the session's name there, which
-    orchestrator-continue sets when it could not send a cleared session its next work (#170), with the transcript's
-    stamp for the digest."""
+    transcript, given the one before. A conversation whose last reply leaves none has the number in the session's
+    name there, which orchestrator-continue sets when it is stuck or could not send a cleared session its next work
+    (#170, #188), with the transcript's stamp for the digest."""
     state, path, names, tmux, number = deck_read(dest, session_id)
     owner, reply = 0, None
     if state in TURN_OVER and not path:
@@ -482,7 +482,7 @@ def read_state(dest, session_id, last):
         last = {path: remote_read(dest, path, last.get(path), names, tmux)}
         stamp, owner, work, _ = last[path]
         reply = reply_digest(stamp)
-        if stamp and not reply and number:
+        if stamp and not owner and number:
             owner, reply = number, stamp
         # The transcript tells the background work, as on a local tab; a session waiting for someone stays so.
         if work is not None and state != "waiting":

@@ -49,7 +49,7 @@
 | [fleet-status](fleet-status/README.md) | Claude Code hook | Stop、UserPromptSubmit、SessionStart、SessionEnd hook：agent-deck 的 session 回合結束、回覆裡留著等 Owner 處理的請求時，設定它的 `status` 和 `headline` 註記，讓 `agent-deck web` 的 Fleet 把它放進「Needs input」欄並顯示請求內容，Owner 回覆後清掉；只剩背景工作還在跑時放進「In progress」欄；也在 agent-deck 清單的名稱前面顯示請求數，例如 `(3) orchestrator`。以 `just install-fleet-status` 安裝 |
 | [agent-deck-web](agent-deck-web/README.md) | 服務 | 常駐的 `agent-deck web`，只在 tailnet 內開放：Owner 從 Mac 或 iPad 在一個網頁看所有 agent-deck session，別台機器上的角色以分身顯示。以 `just install-agent-deck-web` 安裝 |
 | [cmux 側邊欄](cmux-sidebar/README.md) | cmux 自訂側邊欄 | 依群組列出 cmux 工作區，每個工作區底下列出它的 agent session 和狀態（Running、Idle 等），本機和別台機器上回合結束、背景工作還在跑的 session 顯示 Waiting for subagent、Waiting for shell 或 Monitoring；點 session 就切到它的分頁。以 `just install-cmux-sidebar` 安裝 |
-| [orchestrator-continue](orchestrator-continue/README.md) | 腳本 | 協調者做完一件事後，等這一輪結束、給人一段緩衝時間插手，再自己清空對話並送出下一件事；cmux 和 agent-deck 都能用，以 `just install-orchestrator-continue` 安裝 |
+| [orchestrator-continue](orchestrator-continue/README.md) | 腳本 | 協調者做完一件事後，等這一輪結束、給人一段緩衝時間插手，再自己清空對話並送出下一件事，停住時通知 Owner；cmux 和 agent-deck 都能用，以 `just install-orchestrator-continue` 安裝 |
 | [skills-sync](skills-sync/README.md) | 腳本 | 每 10 分鐘把主 clone 更新到最新的 `main`，有新的 commit 就部署全域 skills 和全域規則，讓 harness 不在的那台機器也跟得上；由 launchd（macOS）或 systemd timer（Linux）執行，以 `just install-skills-sync` 安裝 |
 | [version-check](version-check/README.md) | 腳本 | 每天檢查一次這台機器的 Codex reviewer 模型、Claude Code、Codex CLI 和 Claude 模型別名是不是最新的，落後時在這個 repo 開一張票，兩台機器共用；由 launchd（macOS）或 systemd timer（Linux）執行，以 `just install-version-check` 安裝 |
 
