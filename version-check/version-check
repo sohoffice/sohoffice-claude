@@ -36,11 +36,11 @@ TAIL = 256 * 1024
 
 # How many days an item stays the same before it counts. Claude Code updates itself, so it counts only once a day has
 # passed without that. An alias is known only from the answers of the last RECENT seconds, so it counts once all of them
-# are later than the day the newer model was first seen. A lookup may fail for a day, but one that keeps failing must not
-# pass for "up to date".
+# are later than the check that first saw the newer model; the day more is for a check late on the first day and one early
+# on the last. A lookup may fail for a day, but one that keeps failing must not pass for "up to date".
 CLAUDE_CODE = "Claude Code"
 ALIASES = {family: f"`{family}` 別名" for family in FAMILIES}
-DAYS_BEHIND = {CLAUDE_CODE: 1, **{name: RECENT // 86400 for name in ALIASES.values()}}
+DAYS_BEHIND = {CLAUDE_CODE: 1, **{name: RECENT // 86400 + 1 for name in ALIASES.values()}}
 DAYS_UNKNOWN = 2
 
 # state: current, behind, unknown (could not be compared; note says why) or unused (nothing to compare).
@@ -140,6 +140,7 @@ def newest_claude(names):
 def used_models():
     """The Claude models that answered in the conversations of the last days, from the end of each transcript."""
     names, since = set(), time.time() - RECENT
+    first = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(since))  # compares as text with an entry's timestamp
     for path in home(".claude/projects").glob("**/*.jsonl"):
         try:
             info = path.stat()
@@ -153,7 +154,7 @@ def used_models():
         for line in lines:
             try:
                 entry = json.loads(line)
-                if entry["type"] == "assistant":
+                if entry["type"] == "assistant" and entry["timestamp"] >= first:
                     names.add(entry["message"]["model"])
             except (ValueError, KeyError, TypeError):
                 continue  # the line the read began in the middle of, or one still being written
@@ -202,18 +203,23 @@ def check_all():
 
 
 def due(items, since, today):
-    """The items that have been behind or unknown for long enough to open an issue. `since` is {item: [what is wrong, the
-    first day it was]}, and is brought up to date."""
+    """The items that have been behind or unknown for long enough to open an issue. `since` is {item: {"behind":
+    [its version, the first day it was behind], "unknown": the first day it was}}, and is brought up to date. A failed
+    lookup says nothing about the version, so the days an item has been behind go on through it."""
     found = []
     for item in items:
         if item.state not in ("behind", "unknown"):
             since.pop(item.name, None)
             continue
-        wrong = f"{item.state} {item.current}"
-        if since.get(item.name, [None])[0] != wrong:
-            since[item.name] = [wrong, today.isoformat()]
-        days = (today - datetime.date.fromisoformat(since[item.name][1])).days
-        if days >= (DAYS_UNKNOWN if item.state == "unknown" else DAYS_BEHIND.get(item.name, 0)):
+        seen = since.setdefault(item.name, {})
+        if item.state == "unknown":
+            first, wait = seen.setdefault("unknown", today.isoformat()), DAYS_UNKNOWN
+        else:
+            seen.pop("unknown", None)
+            if seen.get("behind", [None])[0] != item.current:
+                seen["behind"] = [item.current, today.isoformat()]
+            first, wait = seen["behind"][1], DAYS_BEHIND.get(item.name, 0)
+        if (today - datetime.date.fromisoformat(first)).days >= wait:
             found.append(item)
     return found
 

@@ -62,8 +62,10 @@ class World(unittest.TestCase):
         self.write(".claude/skills/pr-review/reviewers.json", json.dumps(
             {"reviewers": [{"tool": "codex", "model": model}, {"tool": "claude", "model": "opus"}]}))
 
-    def transcript(self, name, *models):
-        lines = [json.dumps({"type": "assistant", "message": {"model": model}}, separators=(",", ":"))
+    def transcript(self, name, *models, age=0):
+        """A transcript whose answers are `age` days old, in a file written now."""
+        at = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() - age * 86400))
+        lines = [json.dumps({"type": "assistant", "message": {"model": model}, "timestamp": at}, separators=(",", ":"))
                  for model in models]
         return self.write(f".claude/projects/{name}", "\n".join(lines) + "\n")
 
@@ -165,11 +167,11 @@ class ItemsTest(World):
 
     def test_alias_behind_once_every_recent_answer_is_later_than_the_newest_model(self):
         self.transcript("a/new.jsonl", "claude-opus-5-5", "claude-sonnet-5-6", "claude-sonnet-5-5")
-        for day in (0, 6):
+        for day in (0, 7):
             self.go(day=day)
             self.assertIn("`opus` 別名: behind", self.out)
             self.assertEqual(self.issues, {})
-        self.go(day=7)
+        self.go(day=8)
         self.assertIn("| `opus` 別名 | `claude-opus-5-5` | `claude-opus-5-6` |", self.the_issue())
         self.assertNotIn("sonnet", self.the_issue())
         self.assertIn("`haiku` 別名: unused", self.out)
@@ -180,11 +182,12 @@ class ItemsTest(World):
         os.utime(old, (time.time() - 8 * 86400,) * 2)
         self.write(".claude/projects/b/quoted.jsonl",
                    '{"type":"user","toolUseResult":{"model":"claude-opus-5-6"}}\n{"type":"assistant","message":{"mod')
+        self.transcript("a/open-for-weeks.jsonl", "claude-opus-5-6", age=8)
         self.assertEqual(check.used_models(), {"claude-opus-5-5"})
 
     def test_only_the_end_of_a_long_transcript_is_read(self):
         self.transcript("a/new.jsonl", "claude-opus-5-5", *["claude-opus-5-6"] * 9)
-        with mock.patch.object(check, "TAIL", 200):
+        with mock.patch.object(check, "TAIL", 300):
             self.assertEqual(check.used_models(), {"claude-opus-5-6"})
 
     def test_a_date_is_not_part_of_a_version(self):
@@ -219,6 +222,17 @@ class UnknownTest(World):
         self.page = None
         self.go(day=2)
         self.assertEqual(self.issues, {})
+
+    def test_a_failed_lookup_does_not_restart_the_days_an_item_was_behind(self):
+        self.transcript("a/new.jsonl", "claude-opus-5-5")
+        self.go()
+        page, self.page, self.offline = self.page, None, True
+        self.assertEqual(self.go(day=6), 1)
+        self.page, self.offline = page, False
+        self.go(day=6)
+        self.assertEqual(self.issues, {})
+        self.go(day=8)
+        self.assertIn("| `opus` 別名 | `claude-opus-5-5` | `claude-opus-5-6` |", self.the_issue())
 
     def test_codex_s_old_list_is_not_trusted(self):
         self.reviewer("gpt-6.1-sol")
