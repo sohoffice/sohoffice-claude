@@ -23,8 +23,8 @@ hold the run until they end, detaches, and then, in the background:
    - Work pauses it: a message from another session or a subagent, a notice
      of background work, the turn that handles it, an idle compaction. When
      the session is idle again, the run goes on with what is left of the
-     grace period. More than --settle seconds of work cancels it, since the
-     next piece of work as written may be out of date.
+     grace period. More than --settle seconds of work in a row cancels it,
+     since the next piece of work as written may be out of date.
    - Something that may stay for good holds it: a background command, a menu
      under agent-deck. After TELL_AFTER seconds the human is told what it is,
      and the run goes on by itself once it is gone.
@@ -47,8 +47,9 @@ hold the run until they end, detaches, and then, in the background:
 --now skips steps 2 and 3, for when the human has just said to go on.
 
 A run the human's message or too much work cancelled stays to watch: when the
-session has then been idle for TELL_AFTER seconds, no new run has replaced this
-one and the last reply asks the human nothing, it tells the human.
+session has then done nothing for TELL_AFTER seconds, no new run has replaced
+this one and the last reply asks the human nothing, it tells the human. A
+background command alone counts as nothing done: it may never end.
 
 It works in a cmux tab (CMUX_SURFACE_ID, with CMUX_CLAUDE_PID naming the claude
 process it runs under) or an agent-deck session (AGENTDECK_INSTANCE_ID). A
@@ -72,6 +73,8 @@ import datetime
 import json
 import os
 import re
+import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -82,7 +85,8 @@ from zoneinfo import ZoneInfo
 POLL = float(os.environ.get("ORCHESTRATOR_CONTINUE_POLL", "15"))
 SEND_RETRY = float(os.environ.get("ORCHESTRATOR_CONTINUE_SEND_RETRY", "120"))
 CLEAR_WAIT = float(os.environ.get("ORCHESTRATOR_CONTINUE_CLEAR_WAIT", "60"))
-CLEAR_RETRY = float(os.environ.get("ORCHESTRATOR_CONTINUE_CLEAR_RETRY", "120"))  # between two tries of a refused /clear
+# Between two tries of a refused /clear, and of telling the human while the run is held or cancelled.
+CLEAR_RETRY = float(os.environ.get("ORCHESTRATOR_CONTINUE_CLEAR_RETRY", "120"))
 # How long the run may be held, or the session idle after a cancelled run, before the human is told.
 TELL_AFTER = float(os.environ.get("ORCHESTRATOR_CONTINUE_TELL_AFTER", "1200"))
 UNREAD_POLLS = 4  # polls in a row that cannot read the session record before the run ends
@@ -219,11 +223,33 @@ def bash_commands(pid, procs):
     return sorted(p for p, (ppid, command) in procs.items() if ppid == pid and "shell-snapshots" in command)
 
 
-def written(command):
-    """The part of a Bash tool's command line that the session wrote, on one line and cut short."""
-    text = command.partition("&& eval ")[2] or command
-    text = " ".join(text.partition("< /dev/null && pwd -P")[0].replace("\\012", " ").split())
-    return text if len(text) <= 160 else text[:159] + "…"
+def program(command):
+    """The program that a Bash tool's command line starts, or "" when it cannot be told.
+
+    Only this name is shown and logged: the arguments and variables may hold a secret. So what is not a program, a
+    path or a loop is not named either.
+    """
+    try:
+        lexer = shlex.shlex(shlex.split(command.partition("&& eval ")[2].replace("\\012", "\n"))[0], posix=True,
+                            punctuation_chars=True)
+        lexer.commenters = ""
+        words = list(lexer)
+    except (ValueError, IndexError):
+        return ""
+    while words:
+        word = words.pop(0)
+        if word == "cd":
+            while words and words.pop(0) not in ("&&", ";"):
+                pass
+        elif not re.match(r"\w+=", word):
+            known = word in ("for", "if", "until", "while") or word.startswith(("/", "./", "../", "~/"))
+            return os.path.basename(word) if known or shutil.which(word) else ""
+    return ""
+
+
+def named(pid, procs):
+    name = program(procs[pid][1])
+    return f"pid {pid}, {name}" if name else f"pid {pid}"
 
 
 # What a backend says of the /clear it was given. After REFUSED it was not submitted or did not take, so a conversation
@@ -429,14 +455,16 @@ def content(entry):
 
 # How work delivered to the session, not typed by the human, starts in its queue.
 DELIVERED = ("<task-notification", "<agent-message", "<cross-session-message", "<scheduled-task")
+# The origins Claude Code names for the same work once it is in the conversation.
+DELIVERED_ORIGINS = ("peer", "task-notification")
 
 
 def is_human(entry):
     """Whether the human wrote the entry, or was asked something in it.
 
     Claude Code names the origin of most messages; the human's commands have none. An entry that does not say, such as
-    a queue entry without its text, counts as the human's. So does a question to the human: the answer comes as a tool
-    result, and the next piece of work was written without it.
+    a queue entry without its text, or that names an origin not known here, counts as the human's. So does a question
+    to the human: the answer comes as a tool result, and the next piece of work was written without it.
     """
     kind, blocks = entry.get("type"), content(entry)
     if kind == "queue-operation":
@@ -448,7 +476,7 @@ def is_human(entry):
     if kind != "user" or entry.get("isCompactSummary"):
         return False
     origin = entry.get("origin")
-    if isinstance(origin, dict) and origin.get("kind"):
+    if isinstance(origin, dict) and origin.get("kind") in ("human", *DELIVERED_ORIGINS):
         return origin["kind"] == "human"
     return not entry.get("isMeta") and not (parts and all(b.get("type") == "tool_result" for b in parts))
 
@@ -550,7 +578,7 @@ def why_not_send(pid, sid, project):
 def why_held(status, commands, procs, backend):
     """What keeps a session with nothing going on from being idle, for the log and for the human, or None."""
     if commands:
-        shown = "; ".join(f"pid {p}: {written(procs[p][1])}" for p in commands)
+        shown = "; ".join(named(p, procs) for p in commands)
         return f"Bash commands still running ({shown})", f"背景命令還在跑（{shown}）"
     if status != "idle":
         return (f"Claude Code reports the session {status!r}",
@@ -582,8 +610,9 @@ def run(args):
     # period after a lid is opened.
     conversation = Conversation(transcript, args.start)
     left = 0 if args.now else args.grace  # of the grace period
-    worked = held = 0  # seconds at work, and held, since the session was last idle
-    idle = settled = told = False  # settled: idle twice in a row
+    worked = rested = 0  # seconds of work in a row, and polls without any since
+    held, tell_at, told = 0, TELL_AFTER, False  # seconds held, when to tell the human, and whether they were told
+    idle = settled = False  # settled: idle twice in a row
     held_by = refused = None  # refused: when to try the /clear again
     unread = 0
     began = False
@@ -614,13 +643,17 @@ def run(args):
             return watch(args, backend, conversation, window, "因為收到你的訊息")
         why = None
         if news == WORK or state.get("status") == "busy":
-            why = WORK
+            why, rested = WORK, 0
             worked += step
+            held += step if held_by else 0  # what held it before the work may still be there
             if worked > args.settle:
                 log(f"cancelled: the session worked for more than {args.settle}s, so the next piece of work may be out"
                     " of date")
                 return watch(args, backend, conversation, window, "因為工作階段又做了別的事，寫下的下一件事可能過時")
         else:
+            rested += 1
+            if rested > 1:  # held or idle: a command that runs on is no work
+                worked = 0
             procs = processes()
             hold = why_held(state.get("status"), bash_commands(pid, procs), procs, backend)
             if hold:
@@ -632,13 +665,14 @@ def run(args):
                 if hold[0] != held_by:
                     held_by = hold[0]
                     log(f"held: {held_by}")
-                if held >= TELL_AFTER and not told and not in_quiet_hours(window):
-                    told = tell_human(backend, f"自動接續等了 {minutes(held)}還不能清空對話：{hold[1]}。排除之後它會自己"
-                                      "接著做；不要它接著做，請叫它執行 orchestrator-continue --cancel",
-                                      lambda: claude_state(pid).get("sessionId") != args.session
-                                      or conversation.moved())
+                if held >= tell_at and not told and not in_quiet_hours(window):
+                    tell_at = held + CLEAR_RETRY
+                    told = TOLD == tell_human(
+                        backend, f"自動接續等了 {minutes(held)}還不能清空對話：{hold[1]}。排除之後它會自己接著做；不要它"
+                        "接著做，請叫它執行 orchestrator-continue --cancel",
+                        lambda: claude_state(pid).get("sessionId") != args.session or conversation.moved())
             else:
-                held, held_by, told = 0, None, False
+                held, held_by, tell_at, told = 0, None, TELL_AFTER, False
 
         if why:
             if settled:
@@ -647,7 +681,7 @@ def run(args):
         elif not idle:
             idle = True
         elif not settled:
-            settled, worked = True, 0
+            settled = True
             log("the session is idle" + (f" again; {left:.0f}s of the grace period left" if began
                                          else "" if args.now else "; grace period starts"))
             began = True
@@ -668,50 +702,62 @@ def run(args):
 
 def watch(args, backend, conversation, window, why):
     """The run is cancelled, and it takes the orchestrator to start another. Tell the human if none comes: a new run
-    stops this process, so it only looks for a session that stays idle."""
+    stops this process, so it only looks for a session that does nothing for long."""
     Path(args.message).with_suffix(".pid").write_text(f"{os.getpid()} {WATCHING}\n")
-    idle, last = 0, time.monotonic()
-    while idle < TELL_AFTER or in_quiet_hours(window):
+    idle, tell_at, last = 0, TELL_AFTER, time.monotonic()
+    while True:
         time.sleep(POLL)
         step, last = time.monotonic() - last, time.monotonic()
         state = claude_state(args.pid)
         if not alive(args.pid) or state.get("sessionId", args.session) != args.session:
             log("no longer watching: the claude process ended or the conversation changed")
             return 0
-        busy = conversation.news() or state.get("status") != "idle" or bash_commands(args.pid, processes())
-        idle = 0 if busy else idle + step
-    if owner_requests.from_transcript(args.transcript):
-        log("the session is idle with no new run; the human is not told, as the last reply already asks them something")
-        return 0
-    log("the session is idle with no new run")
-    tell_human(backend, f"自動接續{why}而取消，之後閒置了 {minutes(idle)}，沒有新的排程。要它接著做，請叫它讀"
-               f" {args.message} 並接著做", conversation.moved)
-    return 0
+        # "shell" is background work: it may hang, and the session does nothing meanwhile.
+        if conversation.news() or state.get("status") not in ("idle", "shell"):
+            idle, tell_at = 0, TELL_AFTER
+            continue
+        idle += step
+        if idle < tell_at or in_quiet_hours(window):
+            continue
+        if owner_requests.from_transcript(args.transcript):
+            log("the session is idle with no new run; the human is not told, as the last reply already asks them"
+                " something")
+            return 0
+        log("the session is idle with no new run")
+        procs = processes()
+        running = "、".join(named(p, procs) for p in bash_commands(args.pid, procs))
+        if TOLD == tell_human(backend, f"自動接續{why}而取消，之後閒置了 {minutes(idle)}，沒有新的排程"
+                              f"{f'，背景命令還在跑（{running}）' if running else ''}。要它接著做，請叫它讀"
+                              f" {args.message} 並接著做", conversation.moved):
+            return 0
+        tell_at = idle + CLEAR_RETRY
 
 
 def undelivered(message):
     return f"/clear 之後，下一件工作可能沒有送到。如果它沒有在做事，請叫它讀 {message} 並接著做"
 
 
+TOLD, TAKEN, FAILED = "told", "taken", "failed"
+
+
 def tell_human(backend, text, taken):
     """Show the human that the session may sit idle, and why (#170). `taken()` says whether someone has taken the
-    session over; it is asked before each attempt, as they may between two. Returns whether it was up to the human
-    being told, not to the session being taken over."""
+    session over; it is asked before each attempt, as they may between two. Returns TOLD, TAKEN or FAILED."""
     for attempt in range(4):  # cmux often fails with "Socket closed before reply"
         if attempt:
             time.sleep(min(POLL, 5))
         if taken():
             log("the human is not told: someone is using the session")
-            return False
+            return TAKEN
         try:
             r = backend.ask(text)
         except OSError as e:
             log(f"could not tell the human: {e}")
-            return True
+            return FAILED
         log(f"told the human: exit {r.returncode}: {(r.stdout + r.stderr).strip()[:500]}")
         if r.returncode == 0:
-            break
-    return True
+            return TOLD
+    return FAILED
 
 
 def clear(pid, backend, before, project, message):
@@ -1026,8 +1072,9 @@ def main():
     for pid in bash_commands(claude, procs):
         if not runs_under(os.getpid(), {pid}, procs):
             age = subprocess.run(["ps", "-o", "etime=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
-            print(f"HELD until this command ends: pid {pid}, running for {age or 'an unknown time'}:"
-                  f" {written(procs[pid][1])}\n  If it is no longer needed, stop it now; the run needs no restart.")
+            print(f"HELD until this command ends: {named(pid, procs)}, running for {age or 'an unknown time'}.\n"
+                  f"  `ps -ww -o command= -p {pid}` shows all of it. If it is no longer needed, stop it now; the run"
+                  " needs no restart.")
 
 
 if __name__ == "__main__":

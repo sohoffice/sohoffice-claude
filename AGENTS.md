@@ -61,8 +61,9 @@ The harness session goes from one ticket to the next without the Owner typing `/
   - no issue is left to pick;
   - two PRs wait on the Owner;
   - a merged change needs a step only the Owner can do, and the other work depends on it.
-- **Work for other projects** goes on as the `harness` skill says; a message from another session cancels a pending
-  clear, and is handled first.
+- **Work for other projects** goes on as the `harness` skill says. A message from another session is handled first; it
+  pauses a pending clear, which goes on by itself afterwards. If it changes the next piece of work, run
+  `orchestrator-continue` again; if it leads to a stop point, run `orchestrator-continue --cancel`.
 
 ## Tests
 

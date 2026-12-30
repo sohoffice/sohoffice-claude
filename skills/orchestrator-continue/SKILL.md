@@ -61,11 +61,11 @@ orchestrator-continue --next-file <scratch>/next.md --now    # the human just sa
 
 Then end the turn with a short report to the human: what was done, what comes next, and that the session clears itself after the grace period (with `--now`, as soon as this turn ends) unless they send a message first; text left in the prompt only holds the clear back while it is there. `orchestrator-continue --status` shows the pending run and its log, and `orchestrator-continue --cancel` stops it. A new run replaces the pending one.
 
-**A command it lists as `HELD`.** At its start the run lists each command of the session's Bash tool that is still running, with its age and text. A background command outlives a `/clear`, so it may be one an earlier conversation left, such as a loop that waits for something that can no longer happen. The run waits for as long as one runs. Handle each before the turn ends: stop it when what it waits for is gone or no longer needed; when unsure, leave it and name it in the report to the human. The run needs no restart.
+**A command it lists as `HELD`.** At its start the run lists each command of the session's Bash tool that is still running, with its pid, program and age, and the `ps` command that shows all of it. A background command outlives a `/clear`, so it may be one an earlier conversation left, such as a loop that waits for something that can no longer happen. The run waits for as long as one runs. Handle each before the turn ends: stop it when what it waits for is gone or no longer needed; when unsure, leave it and name it in the report to the human. The run needs no restart.
 
 What happens in the session before the clear:
 
-- **The human's message cancels the run,** and so does more than 5 minutes of other work. When that turn ends with nothing running and no stop point reached, run it again. The human is told when the session then stays idle for 20 minutes with no new run.
+- **The human's message cancels the run,** and so does more than 5 minutes of other work at a stretch. When that turn ends with nothing running and no stop point reached, run it again. The human is told when the session then stays idle for 20 minutes with no new run.
 - **Other work only pauses it:** a message from another session, a notice of background work. After the turn that handles it, the run goes on by itself with what is left of the grace period. If the work changed what comes next, write it again and run it again, which replaces the pending run.
 - **A stop point reached, or the human says not to go on:** `orchestrator-continue --cancel`, which also ends the wait for a new run.
 - **Something holds it,** such as a background command or a draft in the prompt: it keeps waiting, and tells the human after 20 minutes.

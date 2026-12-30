@@ -10,6 +10,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -21,18 +22,19 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent / "orchestrator-continue"
 
-# Installed as cmux, agent-deck and fleet-status. Logs each call but `session show` to $STUB_DIR/calls.jsonl, and acts on
-# flag files in $STUB_DIR: `draft` makes the /clear fail, as both refuse it over a draft; the /clear moves the
+# Installed as cmux, agent-deck and fleet-status. Logs each call but `session show` to $STUB_DIR/calls.jsonl, and acts
+# on flag files in $STUB_DIR: `draft` makes the /clear fail, as both refuse it over a draft; the /clear moves the
 # session record to the conversation "after-clear" unless `no-clear` exists, or deletes the record if `record-gone`
-# exists; `clear-times-out` makes it fail after it took (or, with `no-clear`, without taking), `dialog-open` makes it see a
-# dialog after submitting it, and `slow-check` makes it take a minute to report it took, as agent-deck does with Claude Code
-# 2.1.355 (#97); `send-fails` makes a send fail, after writing a message to
-# the new conversation if `send-delivers` exists; `hand-clear` makes a refused /clear be followed by one the human
-# sends; `refusals` holds how many sends agent-deck refuses before it types anything, with `send-delivers` after someone
-# else used the new conversation; `ask-fails` makes the next attempt to tell the human fail, and with
-# `taken-over` someone uses the session's conversation just then; `garbled` makes agent-deck's result for a /clear unreadable; `substate` holds what agent-deck sees. As
-# agent-deck, the /clear prints the JSON result of `session command --json`, with a `code` only on a failure. `mismatch` makes agent-deck type the /clear and
-# not submit it, as under the dark-ansi theme (#157). As tmux, it lists the pids in $STUB_PANE_PID as the agent-deck
+# exists; `clear-times-out` makes it fail after it took (or, with `no-clear`, without taking), `dialog-open` makes it
+# see a dialog after submitting it, and `slow-check` makes it take a minute to report it took, as agent-deck does with
+# Claude Code 2.1.355 (#97); `send-fails` makes a send fail, after writing a message to the new conversation if
+# `send-delivers` exists; `hand-clear` makes a refused /clear be followed by one the human sends; `refusals` holds how
+# many sends agent-deck refuses before it types anything, with `send-delivers` after someone else used the new
+# conversation; `ask-fails` makes the next attempt to tell the human fail, `ask-down` every one while it exists, and
+# with `taken-over` someone uses the session's conversation just then; `garbled` makes agent-deck's result for a
+# /clear unreadable; `substate` holds what agent-deck sees. As agent-deck, the /clear prints the JSON result of
+# `session command --json`, with a `code` only on a failure. `mismatch` makes agent-deck type the /clear and not
+# submit it, as under the dark-ansi theme (#157). As tmux, it lists the pids in $STUB_PANE_PID as the agent-deck
 # session's panes, shows the file `screen` (the cursor, then the screen), and an Enter moves the session record.
 STUB = textwrap.dedent("""\
     #!/usr/bin/env python3
@@ -87,6 +89,8 @@ STUB = textwrap.dedent("""\
             fail("a dialog is open and the command echo is not visible", "dialog_open", submitted)
         result(ok=True, kind="clear", after="cleared")
     elif args[0] in ("notify", "--ask"):
+        if (stub / "ask-down").exists():
+            fail("Socket closed before reply")
         if (stub / "ask-fails").exists():
             (stub / "ask-fails").unlink()
             if (stub / "taken-over").exists():
@@ -256,6 +260,7 @@ class Units(unittest.TestCase):
         image = {"type": "user", "message": {"content": [{"type": "image"}]}}
         for entry in (TYPED, COMPACT, by_hand, image, QUESTION, queued("wait"), queued("<pasted_content id=1>"),
                       queued("wait", "remove"), queued("wait", "popAll"),
+                      {**by_hand, "origin": {"kind": "new-in-a-later-version"}}, {**by_hand, "origin": {"kind": ["x"]}},
                       {"type": "queue-operation", "operation": "enqueue"}):
             self.assertTrue(self.m.is_human(entry), entry)
         for entry in (tool_result, SUMMARY, FROM_SESSION, FROM_COMMAND, {"type": "assistant"},
@@ -272,11 +277,20 @@ class Units(unittest.TestCase):
         self.assertFalse(self.m.is_used({"type": "user", "isMeta": True, "message": {"content": "caveat"}}))
         self.assertTrue(self.m.is_used({"type": "user", "message": {"content": "next"}}))
 
-    def test_written_command(self):
-        line = ("/bin/zsh -c source /h/.claude/shell-snapshots/s.sh 2>/dev/null || true && setopt X &&"
-                " eval 'until grep -q x f; do\\012  sleep 5; done' < /dev/null && pwd -P >| /tmp/claude-1-cwd")
-        self.assertEqual(self.m.written(line), "'until grep -q x f; do sleep 5; done'")
-        self.assertEqual(len(self.m.written("x" * 500)), 160)
+    def test_program(self):
+        """Only the program's name is shown: what it was given may be a secret."""
+        def named(written, quote=shlex.quote):
+            return self.m.program("/bin/zsh -c source /h/.claude/shell-snapshots/s.sh 2>/dev/null || true && setopt X &&"
+                                  f" eval {quote(written)} < /dev/null && pwd -P >| /tmp/claude-1-cwd")
+        for written, name in {
+            "sleep 900": "sleep", "API_KEY=S3CRET sleep 900": "sleep", "A='S3CRET x' B=S3CRET sleep 9": "sleep",
+            "until grep -q x f; do\\012  sleep 5; done": "until", "cd /a/b && ./go.sh --token S3CRET": "go.sh",
+            "cd '/a b'; /usr/bin/curl -H 'Authorization: S3CRET' x": "curl", "sleep 5 # it's S3CRET": "",
+            "A=$(echo S3CRET) sleep 9": "", "S3CRET": "", "echo 'S3CRET": "", "": "", "cd /a": "", "sleep 1&": "sleep",
+        }.items():
+            self.assertEqual(named(written), name, written)
+        self.assertEqual(self.m.program("sleep S3CRET"), "")  # not as the Bash tool runs it
+        self.assertEqual(self.m.named(7, {7: (1, "?")}), "pid 7")
 
     def test_conversation_news(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -487,7 +501,7 @@ class EndToEnd(unittest.TestCase):
         self.claude.kill()
         self.claude.wait()
         self.record.unlink()
-        self.claude = subprocess.Popen(["sh", "-c", "sh -c 'x=.claude/shell-snapshots/s.sh && eval \"sleep 60\"; :' &"
+        self.claude = subprocess.Popen(["sh", "-c", "sh -c 'x=.claude/shell-snapshots/s.sh && eval \"K=S3CRET sleep 60\"; :' &"
                                         " echo $!; wait; exec sleep 300"], stdout=subprocess.PIPE, text=True)
         command = int(self.claude.stdout.readline())
         self.addCleanup(subprocess.run, ["pkill", "-P", str(command)])
@@ -644,12 +658,13 @@ class EndToEnd(unittest.TestCase):
         command = self.with_background_command()
         self.tell_after(1)
         r = self.start("--next-file", str(self.proposal), "--now", "--settle", "1")
-        self.assertRegex(r.stdout, rf'HELD until this command ends: pid {command}, running for [\d:]+: "sleep 60"')
-        self.wait_for(f"held: Bash commands still running (pid {command}: ")
+        self.assertRegex(r.stdout, rf"HELD until this command ends: pid {command}, sleep, running for [\d:]+\.")
+        self.wait_for(f"held: Bash commands still running (pid {command}, sleep)")
         self.wait_for("told the human: exit 0")
         time.sleep(1.5)
         self.assertEqual(len(self.calls()), 1)  # told once
-        self.assert_told(self.calls()[0], f"背景命令還在跑（pid {command}")
+        self.assert_told(self.calls()[0], f"背景命令還在跑（pid {command}, sleep）")
+        self.assertNotIn("S3CRET", r.stdout + self.log() + json.dumps(self.calls()))
         subprocess.run(["pkill", "-P", str(command)], check=True)
         self.set_record(status="idle")
         self.finished()
@@ -662,6 +677,60 @@ class EndToEnd(unittest.TestCase):
     def test_agent_deck_background_command_holds_the_run_until_it_ends(self):
         self.use_agent_deck()
         self.held_by_a_background_command()
+
+    def test_notices_while_a_command_runs_are_no_work_in_a_row(self):
+        command = self.with_background_command()
+        self.tell_after(3)
+        self.start("--next-file", str(self.proposal), "--now", "--settle", "1")
+        self.wait_for("held: ")
+        for _ in range(6):  # each is handled quickly, all of them together take longer than --settle
+            self.set_record(status="busy")
+            self.write(FROM_COMMAND, {"type": "assistant"})
+            time.sleep(0.4)
+            self.set_record(status="shell")
+            time.sleep(0.8)
+        self.wait_for("told the human: exit 0")
+        self.assertEqual(len(self.calls()), 1)
+        subprocess.run(["pkill", "-P", str(command)], check=True)
+        self.set_record(status="idle")
+        self.finished()
+        self.assertNotIn("cancelled", self.log())
+        self.assertIn("the conversation was cleared", self.log())
+
+    def test_a_command_that_runs_on_does_not_hide_that_no_new_run_comes(self):
+        command = self.with_background_command()
+        self.tell_after(1)
+        self.start("--next-file", str(self.proposal), "--grace", "30")
+        self.write(TYPED)
+        self.finished()
+        self.assertIn("cancelled: the human stepped in", self.log())
+        self.assert_told(self.calls()[0], f"沒有新的排程，背景命令還在跑（pid {command}, sleep）")
+
+    def told_once_it_can_be(self, act):
+        """The human cannot be told for a while; once they can, they are told, once."""
+        (self.stub / "ask-down").touch()
+        self.tell_after(1)
+        self.set_record(status="shell")
+        self.start("--next-file", str(self.proposal), "--grace", "30")
+        act()
+        deadline = time.time() + 15
+        while self.log().count("told the human: exit 1") < 5 and time.time() < deadline:  # past the four of one try
+            time.sleep(0.1)
+        (self.stub / "ask-down").unlink()
+        self.wait_for("told the human: exit 0")
+        time.sleep(1.5)
+        self.assertGreater(self.log().count("told the human: exit 1"), 4)
+        self.assertEqual(self.log().count("told the human: exit 0"), 1)
+
+    def test_a_held_run_tells_the_human_once_it_can(self):
+        self.told_once_it_can_be(lambda: self.wait_for("held: "))
+
+    def test_agent_deck_held_run_tells_the_human_once_it_can(self):
+        self.use_agent_deck()
+        self.told_once_it_can_be(lambda: self.wait_for("held: "))
+
+    def test_the_watch_tells_the_human_once_it_can(self):
+        self.told_once_it_can_be(lambda: self.write(TYPED))
 
     def test_background_work_without_a_command_holds_the_run(self):
         self.start("--next-file", str(self.proposal), "--grace", "1")
