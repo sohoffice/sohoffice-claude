@@ -208,6 +208,39 @@ class DocItems(unittest.TestCase):
         self.assertIn("word word", self.ok("read", "b.md#X-1"))
         self.assertIn("defined 2 times", self.fails("read", "X-1#1"))
 
+    def test_large_repeated_id_in_one_document_is_read_by_its_line(self):
+        self.write("a.md", f"# A\n\n## X-1 First\n\n{block(5000)}\n\n## X-1 Second\n\n- **Why.** {block(5000)}\n")
+        for wanted in ("X-1", "a.md#X-1"):
+            out = self.ok("read", wanted)
+            self.assertIn("defined 2 times", out)
+            self.assertIn("docs/a.md:7", out)
+            self.assertNotIn("word word", out)
+        out = self.ok("read", "docs/a.md:7")
+        self.assertIn("Second", out)
+        self.assertNotIn("First", out)
+        self.assertNotIn("Second", self.ok("read", "a.md:7#why"))
+        self.assertEqual(self.ok("read", "--full", "X-1").count("## X-1"), 2)
+        self.assertIn("begins at docs/a.md:6", self.fails("read", "a.md:6"))
+
+    def test_bullet_item_ends_at_a_code_block_that_is_not_indented(self):
+        self.write("a.md", "# A\n\n- **X-1** One.\n\n  ```\n- inside\n  ```\n\n  Still X-1.\n\n```\noutside\n```\n")
+        out = self.ok("read", "X-1")
+        self.assertIn("- inside", out)
+        self.assertIn("Still X-1.", out)
+        self.assertNotIn("outside", out)
+
+    def test_large_table_row_is_cut(self):
+        self.write("a.md", f"# A\n\n| ID | Text |\n| :--- | :--- |\n| X-1 | {block(10000)} |\n| X-2 | {block(5000)} |\n")
+        self.write("b.md", f"# B\n\n| X-2 | {block(5000)} |\n")
+        out = self.ok("read", "X-1")
+        self.assertLess(len(out), 1000)
+        self.assertIn("| ID | Text |", out)
+        self.assertIn("docs/a.md:5, 9.", out)
+        self.assertGreater(len(self.ok("read", "--full", "X-1")), 10000)
+        self.assertIn("docs/a.md:6", self.ok("read", "X-2"))  # two rows, together over the limit
+        self.assertIn("| X-2 |", self.ok("read", "a.md:6"))
+        self.assertIn("has no subtopics", self.fails("read", "X-1#1"))
+
     # read: large items
 
     def test_large_item_lists_every_part(self):
@@ -275,6 +308,18 @@ class DocItems(unittest.TestCase):
 
     def test_index_of_one_document_lists_child_sections(self):
         self.assertRegex(self.ok("index", "design.md"), r" 1    Zones  \[SYS-DD\]")
+
+    def test_index_lists_the_levels_a_document_uses(self):
+        self.write("deep.md", "# D\n\n#### Requirements\n\n##### REQ-1 One\n\n##### Notes\n")
+        self.write("tops.md", "# One\n\n# Two\n")
+        self.write("bare.md", "# B\n\n- **BARE-1** One.\n")
+        out = self.ok("index")
+        self.assertRegex(out, r" 1  Requirements  \[REQ\]")
+        self.assertNotIn("Notes", out)
+        self.assertRegex(out, r" 0  One\n.* 0  Two")
+        self.assertIn("1 work items  [BARE]", out)
+        self.assertIn("Notes", self.ok("index", "deep.md"))
+        self.assertIn("Notes", self.ok("index", "--full"))
 
     def test_long_index_lists_a_level_higher(self):
         for n in range(4):
