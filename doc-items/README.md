@@ -95,7 +95,7 @@ doc-items: 2 of 41 work items are over 8 KB; split each, and keep its ID for the
 
 - **裡面的其他項目不算。** 使用者故事底下的需求各自算大小，不算進使用者故事。
 - **表格列**只在 ID 沒有其他定義時才算，大小是那一列。
-- **worklog 不檢查。** 它是執行記錄，以 ID 開頭的標題不是項目的定義，也不該為了大小重寫。不檢查的是 `task-execution` skill 放 worklog 的位置：`worklog/` 和 `task-worklog/` 資料夾裡的檔案，以及名為 `worklog.md`、`<名稱>-worklog.md` 或 `task-worklog-phase-<N>.md` 的檔案。`index` 和 `read` 仍然讀得到。
+- **worklog 不檢查。** 它是執行記錄，以 ID 開頭的標題不是項目的定義，也不該為了大小重寫。不檢查的是 `task-execution` skill 放 worklog 的位置：`worklog/` 和 `task-worklog/` 資料夾裡的檔案，以及名為 `worklog.md`、`<ticket 編號>-worklog.md` 或 `task-worklog-phase-<N>.md` 的檔案。`index` 和 `read` 仍然讀得到。
 - **既有的項目也算**，沒有例外：專案要先拆完超過上限的項目，檢查才會通過。
 
 ## 什麼算項目

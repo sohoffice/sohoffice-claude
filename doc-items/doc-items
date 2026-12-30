@@ -32,15 +32,18 @@ ANCHOR = r"(?:<a [^>]*></a>)?"
 HEADING = re.compile(r"(#{1,6})[ \t]+(.*)")
 HEADING_ID = re.compile(ANCHOR + rf"[`*~\[]*({ID})(.*)")
 BULLET_ID = re.compile(rf"[-*+][ \t]+{ANCHOR}\*\*`?({ID})(.*)")
-PARAGRAPH_ID = re.compile(rf"<a [^>]*></a>\*\*`?({ID})(.*)")
+PARAGRAPH_ID = re.compile(rf"<a (?:[^>]*\s)?id=[^>]*></a>\*\*`?({ID})(.*)")
 ROW_ID = re.compile(rf"\s*\|\s*{ANCHOR}[`*~]*({ID})[`*~]*\s*\|")
 FENCE = re.compile(r"\s*(?:[-*+][ \t]+|\d+[.)][ \t]+)?(`{3,}|~{3,})(.*)")
 MARKER = re.compile(rf"(?:[-*+]|\d+[.)])[ \t]+{ANCHOR}")
 RULE = re.compile(r"([-*_])[ \t]*(?:\1[ \t]*){2,}$")
-LINKS = re.compile(r"(?:[-*+][ \t]+)?[*_]*Requirement Links?\b", re.IGNORECASE)  # the last attribute of a decision
+# The label of the last attribute of a decision
+LINKS = re.compile(r"(?:[-*+][ \t]+)?[*_]*Requirement Links?(?:[*_:：]|\s*$)", re.IGNORECASE)
 TOPIC = re.compile(r"\*\*(?!(?:(?!\*\*).)*(?:[:：]\*\*|\*\*[:：]))")  # bold, but not a label such as **Status:**
-# Where the `task-execution` skill puts a worklog: a worklog folder, <ticket>/worklog.md, task-worklog-phase-N.md
-WORKLOG = re.compile(r"(?:^|/)(?:(?:task-)?worklog/|(?:[^/]*-)?worklog\.md$|task-worklog-phase-[^/]*$)", re.IGNORECASE)
+# Where the `task-execution` skill puts a worklog: a worklog folder, worklog.md or <ticket>-worklog.md in the ticket's
+# folder, task-worklog-phase-N.md
+WORKLOG = re.compile(r"(?:^|/)(?:(?:task-)?worklog/|(?:\d+-)?worklog\.md$|task-worklog-phase-\d+[a-z]*\.md$)",
+                     re.IGNORECASE)
 
 
 class Failure(Exception):
@@ -181,14 +184,22 @@ class Doc:
             line = self.lines[end]
             if self.code[end] or not line or line[0].isspace():
                 continue
-            if HEADING.match(line) or PARAGRAPH_ID.match(line):
+            if HEADING.match(line) or PARAGRAPH_ID.match(line) or self._is_rule(end):
                 break
-            if not self.lines[end - 1].strip() and (RULE.match(line) or closed and TOPIC.match(line)):
+            if closed and TOPIC.match(line) and not self.lines[end - 1].strip():
                 break
             closed = closed or bool(LINKS.match(line))
         else:
             end = len(self.lines)
         return self._trim(start, end)
+
+    def _is_rule(self, i):
+        """Whether a line is a horizontal rule. Plain hyphens right below a line of a paragraph make it a heading."""
+        line, before = self.lines[i].rstrip(), self.lines[i - 1]
+        if not RULE.match(line):
+            return False
+        return (line.strip("-") != "" or not before.strip() or before[0].isspace() or before[0] in "|>#"
+                or self.code[i - 1] or bool(MARKER.match(before)))
 
     def items_in(self, start, end):
         return [item for item in self.items if start <= item.start < end]
@@ -526,6 +537,8 @@ def definitions(target, name, folder, all_docs):
     if is_file(name):
         doc = Doc(file_named(name, folder))
         whole = [i for i in range(len(doc.lines)) if not doc.in_item[i]]
+        if not target and not any(doc.lines[i].strip() for i in whole):
+            raise Failure(f"{doc.name} has no text outside its work items; to list them: doc-items index {doc.name}")
         return doc.find(target) if target else [Node(doc, whole, doc.name)]
     if not all_docs:
         all_docs += [Doc(path) for path in documents(folder())]

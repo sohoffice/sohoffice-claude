@@ -252,6 +252,31 @@ class DocItems(unittest.TestCase):
         self.write("a.md", "# A\n\n<a id=\"x-1\"></a>**X-1 One.** Text.\n\n**More of it.** Text.\n\n- A bullet.\n")
         self.assertIn("- A bullet.", self.ok("read", "X-1"))
 
+    def test_only_the_label_of_the_requirement_links_closes_a_decision(self):
+        for links, closes in (("Requirement links are discussed below.", False), ("**Requirement Links**", True),
+                              ("Requirement Links: REQ-1", True), ("- **Requirement Link**：REQ-1", True)):
+            self.write("a.md", f"# A\n\n<a id=\"x-1\"></a>**X-1** One.\n\n{links}\n\n**Details** of it.\n")
+            with self.subTest(links):
+                self.assertEqual("Details" not in self.ok("read", "X-1"), closes)
+
+    def test_anchored_paragraph_ends_at_a_horizontal_rule(self):
+        for text, ends in (("Text.\n***", True), ("Text.\n___", True), ("Text.\n- - -", True), ("Text.\n\n---", True),
+                           ("- A bullet.\n---", True), ("- A\n  - B\n---", True), ("Text.\n---", False)):
+            self.write("a.md", f"# A\n\n<a id=\"x-1\"></a>**X-1** One.\n\n{text}\n\nAfter it.\n")
+            with self.subTest(text):
+                self.assertEqual("After it" not in self.ok("read", "X-1"), ends)
+
+    def test_only_an_anchor_with_an_id_defines(self):
+        self.write("a.md", '# A\n\n<a href="#x-1"></a>**X-1** is mentioned.\n\n| X-1 | the row |\n\n'
+                           '<a class="b" id="x-2"></a>**X-2** Two.\n')
+        self.assertIn("the row", self.ok("read", "X-1"))
+        self.assertIn("Two.", self.ok("read", "X-2"))
+
+    def test_document_of_work_items_alone(self):
+        for end in ("", "\n"):
+            self.write("a.md", f'<a id="x-1"></a>**X-1 One.** Text.{end}')
+            self.assertIn("no text outside its work items", self.fails("read", "a.md"))
+
     def test_anchored_paragraph_comes_before_a_row_of_another_document(self):
         self.write("a-list.md", "# L\n\n| ID | Verified by |\n| :--- | :--- |\n| MAP-DD-01 | review |\n")
         self.assertIn("review", self.ok("read", "MAP-DD-01"))
@@ -506,6 +531,10 @@ class DocItems(unittest.TestCase):
         self.assertIn("none of 8 work items", self.ok("check"))
         self.assertIn("probes", self.ok("read", "--full", "worklog/phase-1.md#X-1"))
         self.assertIn("X-1", self.ok("index", "worklog/phase-1.md", "X-"))
+        for name in ("task-worklog-phase-2-design.md", "map-worklog.md"):
+            self.write(name, text)
+            self.assertEqual(self.over(), f"docs/{name}:3  8.8 KB  X-1\n")
+            (self.root / "docs" / name).unlink()
         # A worklog's heading does not define the ID, so the row elsewhere counts.
         self.write("worklog-format.md", f"# F\n\n| X-1 | {block(9000)} |\n")
         self.assertRegex(self.over(), r"^docs/worklog-format\.md:3  8\.\d KB  X-1\n$")
