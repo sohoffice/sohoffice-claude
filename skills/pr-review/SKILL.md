@@ -1,6 +1,6 @@
 ---
 name: pr-review
-description: Drive a pull request through review by an external reviewer tool (currently Codex on GPT-6.1-Sol, then Claude Opus, then agy on Gemini Flash, in that order of preference, at high effort) — request the review, fix the reviewer's line-cited PR comments, resolve each fixed comment's thread, request re-review, and request explicit human approval after the reviewer approves, then merge and delete the branches only after the human approves the current commit, or on the reviewer's approval alone for a PR the project's settings exempt from human approval; at most five review rounds before raising to the human, except that round-5 findings that are all minor (P2) go to a follow-up issue and the PR goes on. Mirrors the PR in a Slack thread in the project's PR channel. Runs the review and fixes autonomously, with a human gate before merging unless the project exempts the PR. Use immediately after creating a PR, without waiting to be asked, or when resuming a PR already under review.
+description: Drive a pull request through review by an external reviewer tool (currently Codex on GPT-6.2-Sol, then Claude Opus, then agy on Gemini Flash, in that order of preference, at high effort) — request the review, fix the reviewer's line-cited PR comments, resolve each fixed comment's thread, request re-review, and request explicit human approval after the reviewer approves, then merge and delete the branches only after the human approves the current commit, or on the reviewer's approval alone for a PR the project's settings exempt from human approval; at most five review rounds before raising to the human, except that round-5 findings that are all minor (P2) go to a follow-up issue and the PR goes on. Mirrors the PR in a Slack thread in the project's PR channel. Runs the review and fixes autonomously, with a human gate before merging unless the project exempts the PR. Use immediately after creating a PR, without waiting to be asked, or when resuming a PR already under review.
 ---
 
 # PR review
@@ -28,7 +28,7 @@ The reviewers, their order of preference, their models and the default effort ar
 
 | Order | Tool | Model | Efforts |
 | :--- | :--- | :--- | :--- |
-| 1 | Codex CLI (`codex exec`) | `gpt-6.1-sol` | any |
+| 1 | Codex CLI (`codex exec`) | `gpt-6.2-sol` | any |
 | 2 | Claude Code (`claude -p`) | `opus` | any |
 | 3 | Antigravity CLI (`agy`) | `gemini-3.8-flash` | `low`, `medium`, `high`; the highest of these for `xhigh` or `max` |
 
