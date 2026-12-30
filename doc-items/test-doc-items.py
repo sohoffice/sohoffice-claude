@@ -261,7 +261,7 @@ class DocItems(unittest.TestCase):
 
     def test_anchored_paragraph_ends_at_a_horizontal_rule(self):
         for text, ends in (("Text.\n***", True), ("Text.\n___", True), ("Text.\n- - -", True), ("Text.\n\n---", True),
-                           ("- A bullet.\n---", True), ("- A\n  - B\n---", True), ("Text.\n---", False)):
+                           ("Text.\n---", False), ("#123 issue\n---", False), ("  Text.\n---", False)):
             self.write("a.md", f"# A\n\n<a id=\"x-1\"></a>**X-1** One.\n\n{text}\n\nAfter it.\n")
             with self.subTest(text):
                 self.assertEqual("After it" not in self.ok("read", "X-1"), ends)
@@ -271,6 +271,10 @@ class DocItems(unittest.TestCase):
                            '<a class="b" id="x-2"></a>**X-2** Two.\n')
         self.assertIn("the row", self.ok("read", "X-1"))
         self.assertIn("Two.", self.ok("read", "X-2"))
+        self.write("a.md", '# A\n\n<a title="see id=x-3"></a>**X-3** is mentioned.\n\n'
+                           '<a id = "x-4"></a>**X-4** Four.\n')
+        self.assertIn("no work item X-3", self.fails("read", "X-3"))
+        self.assertIn("Four.", self.ok("read", "X-4"))
 
     def test_document_of_work_items_alone(self):
         for end in ("", "\n"):

@@ -29,10 +29,11 @@ TITLE = 80  # characters shown of a title
 
 ID = r"[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*?-\d+[a-z]*(?![A-Za-z0-9_-]|\.\d)"
 ANCHOR = r"(?:<a [^>]*></a>)?"
+ATTRIBUTE = r"""[\w:-]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+))?"""
 HEADING = re.compile(r"(#{1,6})[ \t]+(.*)")
 HEADING_ID = re.compile(ANCHOR + rf"[`*~\[]*({ID})(.*)")
 BULLET_ID = re.compile(rf"[-*+][ \t]+{ANCHOR}\*\*`?({ID})(.*)")
-PARAGRAPH_ID = re.compile(rf"<a (?:[^>]*\s)?id=[^>]*></a>\*\*`?({ID})(.*)")
+PARAGRAPH_ID = re.compile(rf"<a(?:\s+{ATTRIBUTE})*?\s+id\s*=[^>]*></a>\*\*`?({ID})(.*)")
 ROW_ID = re.compile(rf"\s*\|\s*{ANCHOR}[`*~]*({ID})[`*~]*\s*\|")
 FENCE = re.compile(r"\s*(?:[-*+][ \t]+|\d+[.)][ \t]+)?(`{3,}|~{3,})(.*)")
 MARKER = re.compile(rf"(?:[-*+]|\d+[.)])[ \t]+{ANCHOR}")
@@ -194,12 +195,10 @@ class Doc:
         return self._trim(start, end)
 
     def _is_rule(self, i):
-        """Whether a line is a horizontal rule. Plain hyphens right below a line of a paragraph make it a heading."""
-        line, before = self.lines[i].rstrip(), self.lines[i - 1]
-        if not RULE.match(line):
-            return False
-        return (line.strip("-") != "" or not before.strip() or before[0].isspace() or before[0] in "|>#"
-                or self.code[i - 1] or bool(MARKER.match(before)))
+        """Whether a line is a horizontal rule. Plain hyphens are one only below a blank line: right below text they may
+        make it a heading, and taking them for a rule would leave out what follows."""
+        line = self.lines[i].rstrip()
+        return bool(RULE.match(line)) and (line.strip("-") != "" or not self.lines[i - 1].strip())
 
     def items_in(self, start, end):
         return [item for item in self.items if start <= item.start < end]
