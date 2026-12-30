@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Index the work items in a project's Markdown documents, and read exactly one of them. Only reads.
+"""Index the work items in a project's Markdown documents, read exactly one of them, and check their size. Only reads.
 
 Usage:
   doc-items index [<file>...]                        the sections of every document, or of the files named
@@ -8,20 +8,24 @@ Usage:
   doc-items read <ID>#<subtopic>                     one subtopic of a large work item, by number or name
   doc-items read <file>#<section>                    a section's own text, without the work items in it
   doc-items read <file>:<line>                       the work item, table row or section that begins on that line
+  doc-items check                                    fail and list the work items over 8 KB
+  doc-items check --base <ref>                       only those that are new or have grown since the branch left <ref>
 
 The documents are the *.md files under the nearest docs/ folder, here or above; --docs names another folder.
 What is over 8 KB is not printed whole: `read` prints its start and the names and sizes of all its parts, so that none is
-missed, and `index` lists a level higher. --full prints it whole.
+missed, and `index` lists a level higher. --full prints it whole. `check` counts a work item without those inside it.
 """
 
 import argparse
+import io
 import os
 import re
 import signal
+import subprocess
 import sys
 from pathlib import Path
 
-LIMIT = 8 * 1024  # bytes: the largest text printed whole without --full
+LIMIT = 8 * 1024  # bytes: the largest text printed whole without --full, and the largest work item `check` accepts
 START = 600  # characters shown of the first paragraph of a larger one
 TITLE = 80  # characters shown of a title
 
@@ -84,10 +88,10 @@ class Doc:
     """One document: its lines, headings (`sections`), the work items it defines, and the table rows that begin with an
     ID. A heading ends at the next one of its level or higher; a bullet ends where Markdown ends it."""
 
-    def __init__(self, path):
+    def __init__(self, path, text=None):
         self.path = path
         self.name = os.path.relpath(path)
-        self.lines = path.read_text(encoding="utf-8", errors="replace").split("\n")
+        self.lines = (path.read_text(encoding="utf-8", errors="replace") if text is None else text).split("\n")
         self.code, self.fences = self._code()
         self.sections, self.items, self.rows = [], [], []
         for i, line in enumerate(self.lines):
@@ -538,17 +542,90 @@ def read(targets, folder, full):
     return failures
 
 
+def sizes(docs):
+    """Every work item's document, line, ID and size, without the work items inside it, which count by themselves. A table
+    row counts where nothing else defines its ID."""
+    defined = {item.id.lower() for doc in docs for item in doc.items}
+    for doc in docs:
+        found, owner = [(item.start, item.id) for item in doc.items], {}
+        for n, item in enumerate(doc.items):  # in order, so that one inside another takes its lines from it
+            owner.update(dict.fromkeys(range(item.start, item.end), n))
+        total = [0] * len(found)
+        for i, n in owner.items():
+            total[n] += size_of([doc.lines[i]])
+        for id, i in doc.rows:
+            if id.lower() not in defined:
+                found.append((i, id))
+                total.append(size_of([doc.lines[i]]))
+        yield from sorted((doc.name, start, id, size) for (start, id), size in zip(found, total))
+
+
+def documents_at(ref, folder):
+    """The documents as they were at the commit where this branch left `ref`."""
+
+    def git(*args, data=None):
+        done = subprocess.run(["git", *args], cwd=folder, input=data, capture_output=True)
+        if done.returncode:
+            problem = done.stderr.decode(errors="replace").strip() or f"no commit in common with {ref}"
+            raise Failure(f"cannot compare with {ref}: git {args[0]}: {problem}")
+        return done.stdout
+
+    commit = git("merge-base", ref, "HEAD").decode().strip()
+    entries = [entry.split("\t", 1) for entry in os.fsdecode(git("ls-tree", "-r", "-z", commit)).split("\0") if entry]
+    entries = [(about.split()[2], name) for about, name in entries if name.endswith(".md")]
+    blobs = io.BytesIO(git("cat-file", "--batch", data="".join(f"{id}\n" for id, _ in entries).encode()))
+    docs = []
+    for _, name in entries:
+        blob = blobs.read(int(blobs.readline().split()[2]))
+        blobs.readline()
+        text = io.TextIOWrapper(io.BytesIO(blob), encoding="utf-8", errors="replace").read()  # line ends as read_text's
+        docs.append(Doc(folder / name, text))
+    return docs
+
+
+def check(folder, base):
+    """List the work items over the limit; with a base, only those that are new or larger than there. Returns the
+    failure, if any."""
+    found = list(sizes([Doc(path) for path in documents(folder)]))
+    over = [(*item, "") for item in found if item[3] > LIMIT]
+    old = 0
+    if base:
+        before, anywhere = {}, {}
+        for name, _, id, size in sizes(documents_at(base, folder)):
+            for known, key in ((before, (name, id.lower())), (anywhere, id.lower())):
+                known[key] = max(size, known.get(key, 0))
+        changed = []
+        for name, start, id, size, _ in over:
+            was = before.get((name, id.lower())) or anywhere.get(id.lower())  # one that moved keeps its size
+            if not was:
+                changed.append((name, start, id, size, "  new"))
+            elif size > was:
+                changed.append((name, start, id, size, f"  {size - was} byte{'s' * (size - was > 1)} larger"))
+        old, over = len(over) - len(changed), changed
+    for name, start, id, size, note in over:
+        print(f"{name}:{start + 1}  {human(size)}  {id}{note}")
+    besides = f", besides {old} that already were" if old else ""
+    if over:
+        return [f"{len(over)} of {len(found)} work items {'is' if len(over) == 1 else 'are'} over "
+                f"{LIMIT // 1024} KB{besides}; split each, and keep its ID for the main part"]
+    print(f"none of {len(found)} work items is over {LIMIT // 1024} KB{besides}")
+    return []
+
+
 def main():
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     parser = argparse.ArgumentParser(prog="doc-items", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    commands = parser.add_subparsers(dest="command", required=True, metavar="index|read")
+    commands = parser.add_subparsers(dest="command", required=True, metavar="index|read|check")
     one = commands.add_parser("index", help="list sections, or the work items of one section or ID prefix")
     one.add_argument("args", nargs="*", metavar="file [section or ID prefix]")
     two = commands.add_parser("read", help="print work items, subtopics or sections")
     two.add_argument("args", nargs="+", metavar="ID | ID#subtopic | file#section | file:line")
+    three = commands.add_parser("check", help="fail and list the work items over 8 KB")
+    three.add_argument("--base", metavar="REF", help="list only those new or larger since the branch left REF")
     for command in (one, two):
         command.add_argument("--full", action="store_true", help="print what is over 8 KB whole")
+    for command in (one, two, three):
         command.add_argument("--docs", metavar="DIR", help="the documents' folder (default: the nearest docs/)")
     options = parser.parse_args()
 
@@ -558,6 +635,8 @@ def main():
     try:
         if options.command == "read":
             failures = read(options.args, folder, options.full)
+        elif options.command == "check":
+            failures = check(folder(), options.base)
         else:
             failures = []
             if len(options.args) == 2 and not is_file(options.args[1]):
