@@ -41,6 +41,7 @@
 | [slides](slides/README.md) | 腳本 | 常駐的簡報伺服器：提供 `~/slides` 裡 build 好的簡報，本機和手機都能開，session 結束後也不會停；以 `just install-slides` 安裝 |
 | [session-watchdog](session-watchdog/README.md) | 腳本 | 每 10 分鐘檢查 agent-deck 的 Claude session：subagent 或 session 本身的對話紀錄 20 分鐘沒有寫入、工作又還沒結束時，傳訊請那個 session 確認；由 launchd（macOS）或 systemd timer（Linux）執行，以 `just install-session-watchdog` 安裝 |
 | [gh-tickets](gh-tickets/README.md) | 腳本 | 列出 GitHub project board 上符合條件的 issue，可依 issue type、label、board 的 Status 和 issue 狀態篩選，輸出 JSON；`gh-tickets-watch` 在背景等到有符合的 issue 才結束，讓 session 自己找到排隊中的工作、沒有工作時不花用量，兩者以 `just install-gh-tickets` 安裝 |
+| [doc-items](doc-items/README.md) | 腳本 | 列出專案 `docs/` 裡的工作項目（需求、設計決定、測試案例），並只讀指定的項目或章節，讓 session 不必為了一個項目讀整份文件；以 `just install-doc-items` 安裝 |
 | [role-context](role-context/README.md) | Claude Code hook | SessionStart hook：每次啟動、resume、compact 時，把啟動工具交給 session 的角色提示再送進對話，因為 resume 不會套用新的 `--append-system-prompt`；沒有角色的角色 session 會收到警告。以 `just install-role-context` 安裝 |
 | [compact-language](compact-language/README.md) | Claude Code hook | PreCompact 和壓縮後的 SessionStart hook：壓縮時讓摘要用 `language` 設定的語言寫，壓縮後再提醒一次，讓 session 壓縮後不改用英文回覆；子代理不受影響。以 `just install-compact-language` 安裝 |
 | [idle-guard](idle-guard/README.md) | Claude Code hook | UserPromptSubmit hook：對話閒置超過 1 小時、提示快取過期後，先擋下 Owner 送出的第一句話，說明重寫快取要多少詞元和費用，建議改用 `/clear`；10 分鐘內再送一次就放行，Claude Code 自己送的提示和從遠端（Remote Control）送出的提示一律放行。以 `just install-idle-guard` 安裝 |
@@ -63,6 +64,7 @@ md-preview/         本機檔案瀏覽器 md-preview，以 just install-md-previ
 slides/             常駐的簡報伺服器，提供 ~/slides，以 just install-slides 安裝
 session-watchdog/   找出停住的 session 與 subagent 並通知該 session 的腳本，以 just install-session-watchdog 安裝
 gh-tickets/         依 type、label、Status 列出 project board 上 issue 的腳本，和在背景等待排隊工作的 gh-tickets-watch，以 just install-gh-tickets 安裝
+doc-items/          專案文件工作項目的索引，和只讀一個項目的腳本，以 just install-doc-items 安裝
 role-context/       每次 session 啟動都送回角色提示的 SessionStart hook，以 just install-role-context 安裝
 compact-language/   讓壓縮的摘要和之後的回覆維持設定語言的 hook，以 just install-compact-language 安裝
 idle-guard/         閒置 1 小時後擋下第一句話、建議 /clear 的 hook，以 just install-idle-guard 安裝
@@ -114,7 +116,7 @@ just installed-versions
   - `outdated, N behind ...`：這個元件之後又改了 N 次；後面列出更新用的指令，先在主 clone 執行 `git pull` 再執行它。
   - `matches no version on main`：和 `main` 的任何一版都不同，例如安裝後被直接修改，或從還沒合併的分支安裝。
   - `not on main yet`：`main` 還沒有這個元件。
-- **連結安裝的指令**（`run-deck-up`、`run-cmux-up`、`outbox-pull`、`gh-tickets`、`gh-tickets-watch`、`orchestrator-continue`）：直接從 clone 執行，所以列出那個 clone 目前的 commit、是否落後 `main`、有沒有還沒 commit 的修改；commit 和 `main` 不同、又不在 `main` 分支時，也列出它在哪個分支。
+- **連結安裝的指令**（`run-deck-up`、`run-cmux-up`、`outbox-pull`、`gh-tickets`、`gh-tickets-watch`、`doc-items`、`orchestrator-continue`）：直接從 clone 執行，所以列出那個 clone 目前的 commit、是否落後 `main`、有沒有還沒 commit 的修改；commit 和 `main` 不同、又不在 `main` 分支時，也列出它在哪個分支。
 - 執行時先 `git fetch`；連不上時和上次取得的 `main` 比較，並在第一行說明。
 - 比的是安裝的檔案。執行中的 session 或服務可能還在用啟動時載入的舊內容。
 - 不包含 VS Code 擴充套件和 md-preview 的 SSH tunnel。

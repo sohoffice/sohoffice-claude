@@ -55,6 +55,7 @@ LINKS = [
     ("outbox-pull", "install-outbox-pull"),
     ("gh-tickets", "install-gh-tickets"),
     ("gh-tickets-watch", "install-gh-tickets"),
+    ("doc-items", "install-doc-items"),
     ("orchestrator-continue", "install-orchestrator-continue"),
 ]
 

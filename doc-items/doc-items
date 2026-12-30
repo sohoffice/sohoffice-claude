@@ -1,0 +1,543 @@
+#!/usr/bin/env python3
+"""Index the work items in a project's Markdown documents, and read exactly one of them. Only reads.
+
+Usage:
+  doc-items index [<file>...]                        the sections of every document, or of the files named
+  doc-items index <file> <section or ID prefix>      the work items there: ID, line, size, title
+  doc-items read <ID>...                             these work items, each after its file and lines
+  doc-items read <ID>#<subtopic>                     one subtopic of a large work item, by number or name
+  doc-items read <file>#<section>                    a section's own text, without the work items in it
+
+The documents are the *.md files under the nearest docs/ folder, here or above; --docs names another folder.
+What is over 8 KB is not printed whole: `read` prints its start and the names and sizes of all its parts, so that none is
+missed, and `index` lists a level higher. --full prints it whole.
+"""
+
+import argparse
+import os
+import re
+import signal
+import sys
+from pathlib import Path
+
+LIMIT = 8 * 1024  # bytes: the largest text printed whole without --full
+START = 600  # characters shown of the first paragraph of a larger one
+TITLE = 80  # characters shown of a title
+
+ID = r"[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*?-\d+[a-z]*(?![A-Za-z0-9_-]|\.\d)"
+ANCHOR = r"(?:<a [^>]*></a>)?"
+HEADING = re.compile(r"(#{1,6})[ \t]+(.*)")
+HEADING_ID = re.compile(ANCHOR + rf"[`*~\[]*({ID})(.*)")
+BULLET_ID = re.compile(rf"[-*+][ \t]+{ANCHOR}\*\*`?({ID})(.*)")
+ROW_ID = re.compile(rf"\s*\|\s*{ANCHOR}[`*~]*({ID})[`*~]*\s*\|")
+FENCE = re.compile(r"\s*(?:[-*+][ \t]+|\d+[.)][ \t]+)?(`{3,}|~{3,})(.*)")
+MARKER = re.compile(rf"(?:[-*+]|\d+[.)])[ \t]+{ANCHOR}")
+
+
+class Failure(Exception):
+    pass
+
+
+def size_of(lines):
+    return sum(len(line.encode()) + 1 for line in lines)
+
+
+def human(size):
+    return f"{size / 1024:.1f} KB" if size < 1024 * 1024 else f"{size / 1024 / 1024:.1f} MB"
+
+
+def cut(text, length):
+    return text if len(text) <= length else text[: length - 1].rstrip() + "…"
+
+
+def plain(text):
+    """Markdown text without its anchors, link targets and emphasis."""
+    text = re.sub(r"<a [^>]*>|</a>", "", text)
+    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)
+    return re.sub(r"\*\*|`|~~", "", text).strip()
+
+
+def slug(text):
+    """The anchor GitHub gives a heading."""
+    return re.sub(r"[^\w\- ]", "", plain(text).lower()).replace(" ", "-")
+
+
+def indent(line):
+    return len(line) - len(line.lstrip())
+
+
+class Item:
+    def __init__(self, doc, id, start, end, title):
+        self.doc, self.id, self.start, self.end, self.title = doc, id, start, end, title
+
+    def node(self):
+        return Node(self.doc, range(self.start, self.end), self.id)
+
+
+class Section:
+    def __init__(self, level, title, start):
+        self.level, self.title, self.start, self.end, self.item = level, title, start, None, None
+
+
+class Doc:
+    """One document: its lines, headings (`sections`), the work items it defines, and the table rows that begin with an
+    ID. A heading ends at the next one of its level or higher; a bullet ends where Markdown ends it."""
+
+    def __init__(self, path):
+        self.path = path
+        self.name = os.path.relpath(path)
+        self.lines = path.read_text(encoding="utf-8", errors="replace").split("\n")
+        self.code = self._code()
+        self.sections, self.items, self.rows = [], [], []
+        for i, line in enumerate(self.lines):
+            if self.code[i] or not line:
+                continue
+            if line[0] == "#" and (found := HEADING.match(line)):
+                self.sections.append(Section(len(found[1]), re.sub(r"\s+#+\s*$", "", found[2]).strip(), i))
+            elif line[0] in "-*+" and (found := BULLET_ID.match(line)):
+                self.items.append(Item(self, found[1], i, self._bullet_end(i), found[2]))
+            elif "|" in line[:8] and (found := ROW_ID.match(line)):
+                self.rows.append((found[1], i))
+        open_sections = []
+        for section in self.sections:
+            while open_sections and open_sections[-1].level >= section.level:
+                open_sections.pop().end = section.start
+            open_sections.append(section)
+            # The top heading names the document, even where it begins with an ID.
+            if section.level > 1 and (found := HEADING_ID.match(section.title)):
+                section.item = Item(self, found[1], section.start, None, found[2])
+                self.items.append(section.item)
+        for section in open_sections:
+            section.end = len(self.lines)
+        for section in self.sections:
+            section.end = self._trim(section.start, section.end)
+            if section.item:
+                section.item.end = section.end
+        self.items.sort(key=lambda item: item.start)
+        self.nested, self.in_item, end = set(), [False] * len(self.lines), 0
+        for item in self.items:
+            if item.start < end:
+                self.nested.add(item)
+                continue
+            end = item.end
+            self.in_item[item.start:end] = [True] * (end - item.start)
+
+    def _code(self):
+        """For each line, whether it is in a fenced code block."""
+        code, fence = [], None
+        for line in self.lines:
+            found = FENCE.match(line) if "```" in line or "~~~" in line else None
+            code.append(bool(fence or found))
+            if fence:
+                if found and found[1].startswith(fence) and line.strip() == found[1]:
+                    fence = None
+            elif found:
+                if found[1][0] == "`" and "`" in found[2]:  # inline code, not a fence
+                    code[-1] = False
+                else:
+                    fence = found[1]
+        return code
+
+    def _trim(self, start, end):
+        while end > start + 1 and not self.lines[end - 1].strip():
+            end -= 1
+        return end
+
+    def _bullet_end(self, start):
+        """A top-level bullet ends at the next one, at a heading, or at a paragraph that is not indented."""
+        end = start + 1
+        while end < len(self.lines):
+            line = self.lines[end]
+            if line.strip() and not line[0].isspace() and not self.code[end]:
+                if HEADING.match(line) or MARKER.match(line) or not self.lines[end - 1].strip():
+                    break
+            end += 1
+        return self._trim(start, end)
+
+    def items_in(self, start, end):
+        return [item for item in self.items if start <= item.start < end]
+
+    def title(self, item):
+        """The item's title, or the first line of its text where its heading holds only the ID."""
+        title = plain(item.title).strip(" \t:：.。—–-*")
+        if not title:
+            title = next((plain(line) for line in self.lines[item.start + 1:item.end] if line.strip()), "")
+        return cut(title, TITLE)
+
+    def section_node(self, section):
+        """A section without the work items in it; the whole of it where the section is itself one."""
+        if section.item:
+            return section.item.node()
+        left = {i for item in self.items_in(section.start, section.end) for i in range(item.start, item.end)}
+        return Node(self, [i for i in range(section.start, section.end) if i not in left], section.title)
+
+    def find(self, wanted):
+        """The nodes `wanted` names here: a work item by ID, or a section by its anchor, its title or a part of it."""
+        key = wanted.strip().lower()
+        if found := [item.node() for item in self.items if item.id.lower() == key]:
+            return found
+        seen, anchors = {}, {}
+        for section in self.sections:
+            anchor = slug(section.title)
+            seen[anchor] = seen.get(anchor, -1) + 1
+            anchors[f"{anchor}-{seen[anchor]}" if seen[anchor] else anchor] = section
+        if key in anchors:
+            return [self.section_node(anchors[key])]
+        titles = [(plain(section.title).lower(), section) for section in self.sections]
+        found = [section for title, section in titles if title == key]
+        found = found or [section for title, section in titles if title.startswith(key + " ")]
+        found = found or [section for title, section in titles if key in title and not section.item]
+        if len(found) > 1:
+            names = "".join(f"\n  {self.name}#{anchor}" for anchor, section in anchors.items() if section in found)
+            raise Failure(f"{len(found)} sections of {self.name} match “{wanted}”:{names}")
+        if not found:
+            raise Failure(f"no section or work item “{wanted}” in {self.name}")
+        return [self.section_node(found[0])]
+
+
+class Node:
+    """Some lines of a document to print: a work item, a section without its items, or a part of either."""
+
+    def __init__(self, doc, numbers, name):
+        self.doc, self.numbers, self.name = doc, list(numbers), name
+        while len(self.numbers) > 1 and not doc.lines[self.numbers[-1]].strip():
+            self.numbers.pop()
+
+    def size(self):
+        return size_of(self.doc.lines[i] for i in self.numbers)
+
+    def text(self):
+        """The lines, with a note in place of each run of work items left out."""
+        out, before = [], None
+        for i in self.numbers:
+            if before is not None and i > before + 1:
+                left = [item for item in self.doc.items_in(before + 1, i) if item not in self.doc.nested]
+                if left:
+                    ids = left[0].id if len(left) == 1 else f"{left[0].id} … {left[-1].id}"
+                    out += [f"<!-- left out: {len(left)} work item{'s' * (len(left) > 1)}, {ids} -->", ""]
+            out.append(self.doc.lines[i])
+            before = i
+        return "\n".join(out)
+
+    def parts(self):
+        """The node's parts in order: its child sections, or else its topics. A topic begins at a bullet or a paragraph
+        that opens in bold. A plain bullet or paragraph after a bullet also begins one, so that no part holds text its
+        name says nothing of; the plain bullets below a paragraph belong to it. The first part, unnamed, is what stands
+        before the others."""
+        lines, code, body = self.doc.lines, self.doc.code, self.numbers[1:]
+        levels = {i: len(found[1]) for i in body if not code[i] and (found := HEADING.match(lines[i]))}
+        if levels:
+            starts = [i for i in body if levels.get(i) == min(levels.values())]
+        else:
+            starts = self._topics(body, False) or self._topics(body, True)
+        begin = dict.fromkeys(starts)
+        groups = [[self.numbers[0]]]
+        for i in body:
+            if i in begin:
+                groups.append([])
+            groups[-1].append(i)
+        return [Node(self.doc, group, "" if n == 0 else self._name(group[0])) for n, group in enumerate(groups)]
+
+    def _topics(self, body, every_bullet):
+        lines, code = self.doc.lines, self.doc.code
+        base = min((indent(lines[i]) for i in body if lines[i].strip() and not code[i]), default=0)
+        starts, inside, before = [], None, ""
+        for i in body:
+            line = lines[i][base:]
+            if line.strip() and indent(lines[i]) == base and not (code[i] and i - 1 in body and code[i - 1]):
+                marker = MARKER.match(line)
+                if marker:
+                    kind = "bullet"
+                    begins = every_bullet or inside == "bullet" or line[marker.end():].startswith("**")
+                else:
+                    kind = "paragraph"
+                    begins = not before.strip() and (inside == "bullet" or line.startswith("**"))
+                if begins:
+                    starts.append(i)
+                    inside = kind
+            before = lines[i]
+        return starts
+
+    def _name(self, i):
+        """What a part is called: its heading, its ID and title, the bold text it opens with, or its first words."""
+        line = self.doc.lines[i].strip()
+        if found := HEADING.match(line):
+            return cut(plain(found[2]), TITLE)
+        text = re.sub(rf"^{ANCHOR}", "", MARKER.sub("", line, count=1))
+        if not re.match(rf"\*\*`?{ID}", text):
+            if found := re.match(r"\*\*(.+?)\*\*(?=[\s:：,，(（.。]|$)", text):
+                return cut(plain(found[1]).rstrip(" :：.。,，"), TITLE)
+            if found := re.match(r"(.{1,40}?)(?:：|:\s|:$)", plain(text)):
+                return found[1]
+        return cut(plain(text), TITLE)
+
+    def part(self, wanted):
+        """The part `wanted` names, by number or by name."""
+        parts = self.parts()
+        if wanted.isdecimal() and int(wanted) < len(parts):
+            return parts[int(wanted)]
+        key, named = wanted.strip().lower(), parts[1:]
+        for match in (lambda name: name == key, lambda name: name.startswith(key), lambda name: key in name):
+            if found := [part for part in named if match(part.name.lower())]:
+                break
+        if len(found) == 1:
+            return found[0]
+        problem = f"{len(found)} subtopics of {self.name} match" if found else f"{self.name} has no subtopic"
+        names = "".join(f"\n  {n}  {part.name}" for n, part in enumerate(parts) if n and (not found or part in found))
+        raise Failure(f"{problem} “{wanted}”{':' if names else ''}{names}")
+
+    def show(self, address, full):
+        size, first, last = self.size(), self.numbers[0] + 1, self.numbers[-1] + 1
+        where = f"{self.doc.name}:{first}" + (f"-{last}" if last > first else "")
+        if full or size <= LIMIT:
+            print(f"<!-- {where} -->")
+            print(self.text())
+            return
+        parts = self.parts()
+        start = parts[0].text()
+        shown = "\n".join(self._first_paragraph(parts[0]))
+        print(f"<!-- {where}, {human(size)}: only its start and its parts, all listed. To read one: "
+              f"doc-items read '{address}#<number or name>'; to read everything: --full -->")
+        print(shown)
+        print()
+        if len(parts) == 1:
+            print(f"(no parts found; the file's lines {first} to {last} hold it)")
+            return
+        for n, part in enumerate(parts):
+            if n:
+                print(f"{n:>3}  {human(part.size()):>8}  {part.name}{self._items_note(part)}")
+            elif shown != start:
+                print(f"{n:>3}  {human(part.size()):>8}  (all of the text before the first part)")
+
+    def _first_paragraph(self, part):
+        """The node's first line and, below a heading, the paragraph after it, each cut to a readable length."""
+        lines = [self.doc.lines[i] for i in part.numbers]
+        yield cut(lines[0], START)
+        if HEADING.match(lines[0]):
+            rest = [line for line in lines[1:] if line.strip()][:1]
+            if rest:
+                yield ""
+                yield cut(rest[0], START)
+
+    def _items_note(self, part):
+        """For a child section, how many work items it holds besides the text the size counts."""
+        section = next((s for s in self.doc.sections if s.start == part.numbers[0] and not s.item), None)
+        count = len(self.doc.items_in(section.start, section.end)) if section else 0
+        return f"  (and {count} work item{'s' * (count > 1)})" if count else ""
+
+
+def docs_folder(given):
+    if given:
+        folder = Path(given)
+        if not folder.is_dir():
+            raise Failure(f"no folder {given}")
+        return folder.resolve()
+    here = Path.cwd()
+    for folder in (here, *here.parents):
+        if (folder / "docs").is_dir():
+            return folder / "docs"
+        if (folder / ".git").exists():
+            break
+    raise Failure("no docs/ folder here or above; name one with --docs")
+
+
+def documents(folder):
+    paths = sorted(path for path in folder.rglob("*.md")
+                   if path.is_file() and not any(part.startswith(".") or part == "node_modules"
+                                                 for part in path.relative_to(folder).parts))
+    if not paths:
+        raise Failure(f"no Markdown files under {folder}")
+    return paths
+
+
+def file_named(name, folder):
+    """The document a path names: from here, or the end of a path under the docs folder."""
+    if Path(name).is_file():
+        return Path(name).resolve()
+    tail = Path(name).parts
+    found = [path for path in documents(folder()) if path.parts[-len(tail):] == tail]
+    if len(found) != 1:
+        names = "".join(f"\n  {os.path.relpath(path)}" for path in found)
+        raise Failure(f"{len(found)} documents are named {name}:{names}" if found else f"no document {name}")
+    return found[0]
+
+
+def is_file(name):
+    return name.lower().endswith(".md") or Path(name).is_file()
+
+
+def section_lines(doc, sections):
+    """The lines of an index of sections, each with its size, the size of the text outside its work items, and how many
+    work items it holds, with the prefixes of their IDs."""
+    top = min((section.level for section in sections), default=2)
+    for section in sections:
+        items = doc.items_in(section.start, section.end)
+        size = size_of(doc.lines[section.start:section.end])
+        yield (f"{section.start + 1:>6}  {human(size):>8}  {human(doc.section_node(section).size()):>8}"
+               f"  {len(items):>5}  {'  ' * (section.level - top)}{cut(plain(section.title), TITLE)}{kinds(items)}")
+
+
+def kinds(items):
+    prefixes = list(dict.fromkeys(item.id.rsplit("-", 1)[0] for item in items))
+    return f"  [{', '.join(prefixes[:3])}{', …' if len(prefixes) > 3 else ''}]" if prefixes else ""
+
+
+def print_shortest(choices, full):
+    """Print the first of the listings that is within the limit, or else the last; with --full, the first."""
+    for lines in choices:
+        lines = list(lines)
+        if full or size_of(lines) <= LIMIT:
+            break
+    print("\n".join(lines))
+
+
+COLUMNS = "  line      size  own text  items  section"
+
+
+def index_documents(docs, full):
+    """Every document's sections; or, where that is long, the sections of one level less, or the documents alone."""
+
+    def listing(deepest):
+        yield COLUMNS
+        for doc in docs:
+            yield f"\n{doc.name}  {human(size_of(doc.lines))}, {len(doc.items)} work items"
+            yield from section_lines(doc, [section for section in doc.sections
+                                           if not section.item and 1 < section.level <= deepest])
+
+    def names():
+        yield "    size  items  document (its sections: doc-items index <file>)"
+        for doc in docs:
+            yield f"{human(size_of(doc.lines)):>8}  {len(doc.items):>5}  {doc.name}{kinds(doc.items)}"
+
+    print_shortest([listing(3), listing(2)] if len(docs) == 1 else [listing(2), names()], full)
+
+
+def index_items(doc, wanted, full):
+    """The work items of a section, or those whose ID begins with `wanted`; where the list is long, only the sections
+    that hold them."""
+    prefix = [item for item in doc.items if item.id.lower().startswith(wanted.lower())]
+    items, start, end = prefix, 0, len(doc.lines)
+    if not prefix:
+        [node] = doc.find(wanted)
+        section = next(section for section in doc.sections if section.start == node.numbers[0])
+        start, end = section.start, section.end
+        items = doc.items_in(start, end)
+    inside = [section for section in doc.sections if start < section.start < end and not section.item
+              and section.level > 1]
+    if not items and not inside:
+        raise Failure(f"no work items or sections in “{plain(section.title)}”; its text: "
+                      f"doc-items read '{doc.name}#{slug(section.title)}'")
+
+    def listing():
+        yield f"{doc.name}: ID, line, size, title; a work item inside another is indented"
+        rows = [(item.start, f"{'  ' * (item in doc.nested)}{item.id}  {item.start + 1}"
+                             f"  {human(size_of(doc.lines[item.start:item.end]))}  {doc.title(item)}") for item in items]
+        if not prefix:
+            rows += [(section.start, f"— line {section.start + 1}: {plain(section.title)}") for section in inside]
+        yield from (row for _, row in sorted(rows))
+
+    def sections(deepest):
+        yield (f"{doc.name}: {len(items)} work items; the sections that hold them, "
+               "to list one: doc-items index <file> <section>; to list all: --full" if items else doc.name)
+        yield COLUMNS
+        yield from section_lines(doc, [section for section in inside if section.level <= deepest
+                                       and (not prefix or any(section.start <= i.start < section.end for i in prefix))])
+
+    levels = sorted({section.level for section in inside}, reverse=True)
+    choices = [listing()] if items else []
+    print_shortest(choices + [sections(level) for level in levels], full)
+
+
+def show_row(doc, number):
+    top = number
+    while top and doc.lines[top - 1].lstrip().startswith("|"):
+        top -= 1
+    print(f"<!-- {doc.name}:{number + 1} -->")
+    print("\n".join(doc.lines[i] for i in dict.fromkeys([*range(top, min(top + 2, number)), number])))
+
+
+def read(targets, folder, full):
+    """Print each target; returns the failures, so that one that is not found does not hide the others."""
+    failures, first, all_docs = [], True, None
+    for target in targets:
+        name, *steps = [step for step in target.split("#") if step] or [""]
+        try:
+            if is_file(name):
+                doc = Doc(file_named(name, folder))
+                nodes = doc.find(steps[0]) if steps else [Node(doc, [i for i in range(len(doc.lines))
+                                                                     if not doc.in_item[i]], doc.name)]
+                name, steps = "#".join([name, *steps[:1]]), steps[1:]
+            else:
+                all_docs = all_docs or [Doc(path) for path in documents(folder())]
+                nodes = [item.node() for doc in all_docs for item in doc.items if item.id.lower() == name.lower()]
+                if not nodes:
+                    rows = [(doc, i) for doc in all_docs for id, i in doc.rows if id.lower() == name.lower()]
+                    if not rows or steps:
+                        raise Failure(f"no work item {name} under {os.path.relpath(folder())}" if not rows
+                                      else f"{name} is a table row, which has no subtopics")
+                    for doc, i in rows:
+                        print("" if first else "\n", end="")
+                        show_row(doc, i)
+                        first = False
+                    continue
+            if len(nodes) > 1 and (steps or not full and len({node.doc for node in nodes}) > 1
+                                   and sum(node.size() for node in nodes) > LIMIT):
+                message = f"{name} is defined {len(nodes)} times; to read one: doc-items read '<file>#{name}'"
+                for node in nodes:
+                    line = cut(plain(node.doc.lines[node.numbers[0]]), TITLE)
+                    message += f"\n  {node.doc.name}:{node.numbers[0] + 1}  {human(node.size())}  {line}"
+                if steps:
+                    raise Failure(message)
+                print("" if first else "\n", end="")
+                print(message)
+                first = False
+                continue
+            address = name
+            for node in nodes:
+                for step in steps:
+                    node = node.part(step)
+                    address += f"#{step}"
+                print("" if first else "\n", end="")
+                node.show(address, full)
+                first = False
+        except Failure as failure:
+            failures.append(str(failure))
+    return failures
+
+
+def main():
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    parser = argparse.ArgumentParser(prog="doc-items", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True, metavar="index|read")
+    one = commands.add_parser("index", help="list sections, or the work items of one section or ID prefix")
+    one.add_argument("args", nargs="*", metavar="file [section or ID prefix]")
+    two = commands.add_parser("read", help="print work items, subtopics or sections")
+    two.add_argument("args", nargs="+", metavar="ID | ID#subtopic | file#section")
+    for command in (one, two):
+        command.add_argument("--full", action="store_true", help="print what is over 8 KB whole")
+        command.add_argument("--docs", metavar="DIR", help="the documents' folder (default: the nearest docs/)")
+    options = parser.parse_args()
+
+    def folder():
+        return docs_folder(options.docs)
+
+    try:
+        if options.command == "read":
+            failures = read(options.args, folder, options.full)
+        else:
+            failures = []
+            if len(options.args) == 2 and not is_file(options.args[1]):
+                index_items(Doc(file_named(options.args[0], folder)), options.args[1], options.full)
+            else:
+                paths = [file_named(name, folder) for name in options.args] or documents(folder())
+                index_documents([Doc(path) for path in paths], options.full)
+    except Failure as failure:
+        failures = [str(failure)]
+    for failure in failures:
+        print(f"doc-items: {failure}", file=sys.stderr)
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
