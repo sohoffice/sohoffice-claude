@@ -265,10 +265,15 @@ class DocItems(unittest.TestCase):
                            ("1. A\n2. B\n---", True), ("Text.\n- A\n---", True), ("```\ncode\n```\n---", True),
                            ("Text.\n---", False), ("#123 issue\n---", False), ("  Text.\n---", False),
                            ("Text.\n2. more\n---", False), ("Text.\n    - more\n---", False),
-                           ("```\ncode\n```\nText.\n---", False)):
+                           ("```\ncode\n```\nText.\n---", False), ("- A\n<!-- end -->\nText.\n---", False),
+                           ("- A\n <!-- end -->\n  Text.\n---", False), ("<div>\n- A\n---", False)):
             self.write("a.md", f"# A\n\n<a id=\"x-1\"></a>**X-1** One.\n\n{text}\n\nAfter it.\n")
             with self.subTest(text):
                 self.assertEqual("After it" not in self.ok("read", "X-1"), ends)
+
+    def test_check_counts_the_text_below_a_heading_made_by_hyphens(self):
+        self.write("a.md", "# A\n\n<a id=\"x-1\"></a>**X-1** One.\n\n- A\n<!-- end -->\nDetails\n---\n\n" + "x" * 9000)
+        self.assertIn("X-1", self.over())
 
     def test_only_an_anchor_with_an_id_defines(self):
         self.write("a.md", '# A\n\n<a href="#x-1"></a>**X-1** is mentioned.\n\n| X-1 | the row |\n\n'

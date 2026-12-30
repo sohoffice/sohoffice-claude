@@ -33,8 +33,8 @@ ATTRIBUTE = r"""[\w:-]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+))?"""
 HEADING = re.compile(r"(#{1,6})[ \t]+(.*)")
 HEADING_ID = re.compile(ANCHOR + rf"[`*~\[]*({ID})(.*)")
 BULLET_ID = re.compile(rf"[-*+][ \t]+{ANCHOR}\*\*`?({ID})(.*)")
-# A list item that may begin right below a paragraph: a bullet, or the number 1
-LIST_START = re.compile(r" {0,3}(?:[-*+]|1[.)])[ \t]+\S")
+# An item of a list, up to its text; found[1] is a marker that may begin a list right below a paragraph
+LIST_ITEM = re.compile(r" {0,3}(?:([-*+]|1[.)])|\d+[.)]) +(?=\S)")
 PARAGRAPH_ID = re.compile(rf"<a(?:\s+{ATTRIBUTE})*?\s+id\s*=[^>]*></a>\*\*`?({ID})(.*)")
 ROW_ID = re.compile(rf"\s*\|\s*{ANCHOR}[`*~]*({ID})[`*~]*\s*\|")
 FENCE = re.compile(r"\s*(?:[-*+][ \t]+|\d+[.)][ \t]+)?(`{3,}|~{3,})(.*)")
@@ -205,11 +205,23 @@ class Doc:
             return False
         if line.strip("-") or not self.lines[i - 1].strip() or self.code[i - 1]:
             return True
-        while self.lines[i - 1].strip() and not self.code[i - 1]:
-            i -= 1
-            if LIST_START.match(self.lines[i]):
-                return True
-        return bool(MARKER.match(self.lines[i]))
+        top = i
+        while self.lines[top - 1].strip() and not self.code[top - 1]:
+            top -= 1
+        return self._ends_in_list(top, i)
+
+    def _ends_in_list(self, top, end):
+        """Whether the lines from the top of a block on surely end inside a list. In doubt, such as after HTML, no."""
+        text = None  # the column where the text of the list's item starts
+        for i in range(top, end):
+            line = self.lines[i].expandtabs(4)
+            bare = line.lstrip()
+            if bare[0] == "<" and not PARAGRAPH_ID.match(bare) or HEADING.match(bare) or RULE.match(bare.rstrip()):
+                return False
+            indent, item = len(line) - len(bare), LIST_ITEM.match(line)
+            if text is None or indent < text:
+                text = item.end() if item and (item[1] or text is not None or i == top) else None
+        return text is not None
 
     def items_in(self, start, end):
         return [item for item in self.items if start <= item.start < end]
