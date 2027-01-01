@@ -48,13 +48,15 @@ HIDDEN_DIRS = {".git"}
 MARKDOWN = {".md", ".markdown"}
 HTML = {".html", ".htm"}
 # /_raw gives every text file as text/plain. An HTML page is shown from PAGES instead, where it and the files beside it
-# have their real types. The token is for the explorer alone, which reads it from /_api: any website could otherwise load
-# a script or stylesheet from here and see what it defines.
+# have their real types. Any website could otherwise load a script or stylesheet from here and see what it defines; the
+# token, which only the explorer can read from /_api, prevents that. A page shown knows its own URL and could pass the
+# token on; a restart changes it.
 PAGES = f"/_page/{secrets.token_urlsafe(16)}"
 PAGE_TYPES = {".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
               **dict.fromkeys(HTML, "text/html; charset=utf-8")}
 # Never allow-same-origin: with it, any HTML file could read every file in the roots and send it out.
-HTML_SANDBOX = "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox"
+# The response's CSP binds the file however it is opened; the iframe's attribute binds whatever the frame goes to next.
+HTML_SANDBOX = "allow-scripts allow-popups allow-popups-to-escape-sandbox"
 IMAGES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico"}
 MAX_TEXT = 5 * 1024 * 1024
 
@@ -136,7 +138,9 @@ def describe(vpath):
     else:
         kind = "text" if size <= MAX_TEXT else "large"
     info = {"type": "file", "kind": kind, "size": size, "path": str(real)}
-    return {**info, "pages": PAGES} if kind == "html" else info
+    if kind == "html":
+        info.update(pages=PAGES, sandbox=HTML_SANDBOX, large=size > MAX_TEXT)
+    return info
 
 
 def url_of(arg):
@@ -201,7 +205,7 @@ class Handler(BaseHTTPRequestHandler):
                 data = real.read_bytes()
             except OSError:
                 return self.send(404, b"not found", "text/plain")
-            csp = HTML_SANDBOX if paged and ext in HTML else "sandbox"
+            csp = f"sandbox {HTML_SANDBOX}" if paged and ext in HTML else "sandbox"
             return self.send(200, data, ctype, [("Content-Security-Policy", csp)])
         if path.startswith("/_"):
             return self.send(404, b"not found", "text/plain")
@@ -440,10 +444,10 @@ function codeView(text, name) {
   view.replaceChildren(el('div', {className: 'box'}, el('div', {className: 'head', textContent: name}), el('pre', {className: 'code'}, code)));
 }
 const text = vp => fetch(raw(vp), {cache: 'no-store'}).then(r => r.text());
-// An HTML file as a page; the button switches between it and its source.
-function htmlPage(src, vp, name, my) {
+// An HTML file as a page; the button switches between it and its source, unless that is too large to show.
+function htmlPage(info, vp, name, my) {
   view.className = 'page-html';
-  view.replaceChildren(el('iframe', {className: 'html', src: src + location.hash, title: name}));
+  view.replaceChildren(el('iframe', {className: 'html', sandbox: info.sandbox, src: info.pages + enc(vp) + location.hash, title: name}));
   source.textContent = '原始碼';
   source.onclick = async () => {
     const t = await text(vp);
@@ -451,9 +455,9 @@ function htmlPage(src, vp, name, my) {
     view.className = '';
     codeView(t, name);
     source.textContent = '頁面';
-    source.onclick = () => htmlPage(src, vp, name, my);
+    source.onclick = () => htmlPage(info, vp, name, my);
   };
-  source.hidden = false;
+  source.hidden = info.large;
 }
 // Render vp; false when a newer navigation overtook this one, so nothing of it may be kept.
 async function show(vp, my) {
@@ -490,7 +494,7 @@ async function show(vp, my) {
   const fileUrl = location.origin + enc(vp);
   if (info.kind === 'markdown') { const md = await text(vp); return current(my) && markdown(md, fileUrl, my); }
   else if (info.kind === 'svg') { view.className = 'wide'; view.replaceChildren(el('iframe', {className: 'svg', src: raw(vp) + location.hash})); }
-  else if (info.kind === 'html') htmlPage(info.pages + enc(vp), vp, name, my);
+  else if (info.kind === 'html') htmlPage(info, vp, name, my);
   else if (info.kind === 'image') view.replaceChildren(el('img', {className: 'pic', src: raw(vp), alt: name}));
   else if (info.kind === 'text') { const t = await text(vp); if (!current(my)) return false; codeView(t, name); }
   else view.replaceChildren(el('p', {className: 'mute', textContent: (info.kind === 'large' ? '檔案太大，無法顯示' : '二進位檔，無法顯示') + `（${info.size.toLocaleString()} bytes）。可從右上角開啟原始檔。`}));

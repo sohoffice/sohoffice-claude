@@ -120,6 +120,11 @@ class ServerTest(unittest.TestCase):
         self.serve(MD_PREVIEW)
         entry = json.loads(self.get("/_api/entry?p=/workspaces/site/index.html")[1])
         self.assertEqual(entry["kind"], "html")
+        self.assertEqual(entry["sandbox"], "allow-scripts allow-popups allow-popups-to-escape-sandbox")
+        self.assertFalse(entry["large"])
+        with open(site / "large.html", "wb") as f:
+            f.truncate(5 * 1024 * 1024 + 1)
+        self.assertTrue(json.loads(self.get("/_api/entry?p=/workspaces/site/large.html")[1])["large"])
         pages = entry["pages"]
 
         def types(prefix):
