@@ -32,6 +32,14 @@ hook 往上找最近的 `claude` 程序，讀它原本的啟動參數（Linux �
 
 有 `--name`（或 `-n`）的互動 session，hook 也記下它現在在哪段對話：寫到 `~/.local/state/sohoffice-claude/conversations/<transcript 資料夾>/<名稱>`，內容是對話 ID。每次啟動、`/clear`、`/resume` 和 compact 都會覆寫，所以記錄的永遠是 session 最後所在的那段。`run-deck-up` 和 `run-cmux-up` 接回角色時以它為準（#77）。
 
+記錄換成另一段對話時（`/clear`，或用 `/resume` 換走），hook 把剛離開的那段改名為 `<名稱>（MM-DD HH:MM 前）`，所以 `/resume` 清單裡只有目前的對話用原本的名稱（#190）：
+
+- 只改清單顯示的標題（`custom-title`），不改對話檔裡的 `agent-name`。其他 session 是用後者找到 session 的，所以接回舊對話的 session 仍以原本的名稱收得到訊息。
+- 用 `/resume` 回到改過名的對話時，hook 以 `sessionTitle` 把標題改回原名；再離開時重新標上時間。
+- 標題不是 session 名稱的對話（例如自己用 `/rename` 取名的）不動。比對時忽略名稱前面的請求數，例如 `(3) orchestrator`。
+- cmux 和 agent-deck 的行為相同，因為 hook 由 claude 執行。裝上這一版之前留下的同名對話不會補改。
+- 對話檔的格式沒有官方文件，在 Claude Code 2.1.358 驗證過。
+
 送進去的內容是一則加在對話尾端的訊息，不會改動系統提示，所以不會讓 prompt cache 失效。每次多花的只有角色提示本身的 token。hook 出錯時只寫到 stderr，並以 exit 0 結束，不會擋住 session 啟動。
 
 ## 為什麼需要它
@@ -44,4 +52,4 @@ hook 往上找最近的 `claude` 程序，讀它原本的啟動參數（Linux �
 python3 role-context/test-role-context.py
 ```
 
-涵蓋：角色提示是文字、`=` 寫法、檔案；記錄對話（`--name`、`--name=`、`-n`，後來的覆寫先前的，沒有名稱、`claude -p`、格式不對的不記，名稱不能跳出資料夾，路徑和 `sessions_manifest.py` 讀的相同）；檔案讀不到；沒有角色但有 `sessions.json`（警告）；`claude -p`；什麼都沒有；讀取含空白的參數；hook 在 shell 底下時仍找到 claude；subagent 壓縮時不輸出也不記錄，主 session 每種啟動方式都照舊送出角色；安裝程式重複執行只註冊一次、保留其他設定。
+涵蓋：角色提示是文字、`=` 寫法、檔案；記錄對話（`--name`、`--name=`、`-n`，後來的覆寫先前的，沒有名稱、`claude -p`、格式不對的不記，名稱不能跳出資料夾，路徑和 `sessions_manifest.py` 讀的相同）；離開的對話改名、回來時恢復，自己取的標題、還在用的和沒有對話檔的不動；記錄檔壞掉時仍送出角色；檔案讀不到；沒有角色但有 `sessions.json`（警告）；`claude -p`；什麼都沒有；讀取含空白的參數；hook 在 shell 底下時仍找到 claude；subagent 壓縮時不輸出也不記錄，主 session 每種啟動方式都照舊送出角色；安裝程式重複執行只註冊一次、保留其他設定。

@@ -12,7 +12,8 @@ reported on stderr and the hook exits 0.
 
 It also records, for an interactive session given a name (--name, as every launcher passes it), which conversation
 the session is on now, so run-deck-up and run-cmux-up resume that one and not one agent-deck recorded before a
-/clear or /resume (#77).
+/clear or /resume (#77). When that is another conversation than before, the one left gets the time in its title, so
+/resume lists only the current one under the session's own name (#190).
 """
 import ctypes
 import ctypes.util
@@ -22,6 +23,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from urllib.parse import quote
 
@@ -130,13 +132,51 @@ def record_file(transcripts_dir, name):
             / quote(name, safe=" ").replace(".", "%2E"))
 
 
+COUNT = re.compile(r"^\(\d+\) (?=\S)")  # The number of requests agent-deck's session name may start with (#159).
+LEFT = re.compile(r"（\d\d-\d\d \d\d:\d\d 前）$")  # What a conversation's title ends with once its session left it.
+TITLE = re.compile(rb'"type":"custom-title".*?"customTitle":"((?:[^"\\]|\\.)*)"')
+
+
+def title_of(transcript):
+    """The latest title the transcript was given, or None."""
+    try:
+        titles = TITLE.findall(Path(transcript).read_bytes())
+    except OSError:
+        return None
+    return json.loads(b'"' + titles[-1] + b'"') if titles else None
+
+
+def mark_left(transcript, name):
+    """Add the time to the title of a conversation the session `name` left, if it is still titled with the name.
+    Only the title changes, which /resume lists: the transcript's agent-name, which other sessions address the session
+    by, stays the session's own, so a session that comes back to the conversation keeps its name."""
+    name = COUNT.sub("", name)
+    if COUNT.sub("", title_of(transcript) or "") != name:
+        return  # No transcript, a title the Owner gave it, or already marked.
+    title = name + time.strftime("（%m-%d %H:%M 前）")
+    entry = {"type": "custom-title", "customTitle": title, "sessionId": Path(transcript).stem}
+    with open(transcript, "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry, ensure_ascii=False, separators=(",", ":")) + "\n")
+
+
+def title_back(argv, event):
+    """The title to give back to a conversation the session returned to after leaving it, or None."""
+    name, transcript = name_of(argv), event.get("transcript_path")
+    if not (name and transcript and interactive(argv)):
+        return None
+    name, title = COUNT.sub("", name), title_of(transcript) or ""
+    return name if LEFT.search(title) and LEFT.sub("", title) == name else None
+
+
 def record(argv, event):
-    """Record the conversation an interactive named session is on now. Returns the record file, or None."""
+    """Record the conversation an interactive named session is on now, and mark the one it left. Returns the record
+    file, or None."""
     name, conversation, transcript = name_of(argv), event.get("session_id"), event.get("transcript_path")
     if not (name and interactive(argv) and transcript and re.fullmatch(r"[0-9a-f-]{36}", conversation or "")):
         return None
     path = record_file(Path(transcript).parent, name)
     path.parent.mkdir(parents=True, exist_ok=True)
+    before = path.read_text().strip() if path.is_file() else ""
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".record.")
     try:
         with os.fdopen(fd, "w") as f:
@@ -145,6 +185,8 @@ def record(argv, event):
     except BaseException:
         os.unlink(tmp)
         raise
+    if before != conversation and re.fullmatch(r"[0-9a-f-]{36}", before):
+        mark_left(Path(transcript).with_name(before + ".jsonl"), name)
     return path
 
 
@@ -188,13 +230,16 @@ def main():
     if not argv:
         print("role-context: no claude process found above this hook", file=sys.stderr)
         return
+    title = None
     try:
+        title = title_back(argv, event)
         record(argv, event)
-    except OSError as e:  # The role prompt still goes out.
+    except (OSError, ValueError) as e:  # The role prompt still goes out.
         print(f"role-context: cannot record the conversation: {e}", file=sys.stderr)
     context = context_for(argv, event.get("cwd") or os.getcwd())
-    if context:
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}))
+    output = {**({"additionalContext": context} if context else {}), **({"sessionTitle": title} if title else {})}
+    if output:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", **output}}))
 
 
 if __name__ == "__main__":

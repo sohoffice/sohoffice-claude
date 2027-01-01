@@ -145,6 +145,7 @@ run-deck-up -g DK    # 指定 agent-deck group（巢狀 group 可只給最後一
 - group 在跑的 session 已經到上限（`max_concurrent`）時，agent-deck 只讓新啟動的排隊，並以 exit 0 結束。腳本把這樣的 session（分身也一樣）列成 `queued, not started`，附上目前的上限和調整的指令，最後以 exit 1 結束。上限是使用者的設定，腳本不改。用 `agent-deck session stop` 停掉同 group 的另一個 session 時，agent-deck 會自己啟動一個排隊中的；用 `agent-deck group update <group> --max-concurrent <N>` 調高上限則不會，要再執行一次 `run-deck-up`。
 - agent-deck 裡還沒有的 session，以 `agent-deck launch --resume-session` 續用這個角色的對話。都找不到才建立全新的 session，並送出站立訊息。
 - **角色的對話：** [role-context](role-context/README.md) hook 在 session 每次啟動、`/clear`、`/resume` 和 compact 時，記下它現在在哪段對話。有記錄就用記錄的那段。沒有記錄時（例如那台機器還沒裝 role-context）：agent-deck 已有的 session 照它記的接回；還沒有的 session，才用同一個資料夾裡、名稱相同、最近寫入的一段。名稱可以是 `role`（agent-deck 取的），也可以是 `<project> <role>`（VS Code 擴充套件取的）。不只看最近寫入，是因為 agent-deck 自己記的對話在 `/clear` 之後不會更新，接錯一次後，舊對話被寫入就成了最新的（#77）。
+- **說明接回哪段對話：** 每個角色（包括已經在跑的）都印出對話 ID，下一行是 `last active <月-日 時:分>: <進度>`，取自那段對話的最後一則回覆：執行摘要的第一句，沒有就用最後一行 `▸` 階段，再沒有就用第一行（#190）。`-n` 也會印出。這樣不用切過去，就看得出接回的是不是想要的那段。別台機器的角色由那台機器的 `run-deck-up` 印出。
 - 角色提示（跟擴充套件附加的 system prompt 相同）寫到 `~/.local/state/deck-standup/<專案路徑>/<role>-<hash>.md`（每個專案資料夾、每個角色各一個，不會互相覆蓋），以 `--instructions-file` 交給 agent-deck，每次 start、restart、resume 都會重新附加；改了 `sessions.json` 之後再跑一次就會更新。
 - 測試：`python3 scripts/test-deck-up.py` 以假的 agent-deck 驗證接回哪段對話（記錄的、agent-deck 記的、最近寫入的），在跑的 session 不受影響，以及到上限時的輸出和 exit code。
 - 每個 session 一律用自動模式（`claude --permission-mode auto`），不看 agent-deck 設定檔的預設：新建的加上 `--auto-mode --skip-permissions=false`（agent-deck 的 `dangerous_mode` 會蓋過自動模式）；既有但 `auto_mode` 不是 true 的，因為 agent-deck 建立後就不能改 `auto_mode`，改在 extra-args 補上 `--permission-mode auto`（取代原有的 `--permission-mode`），同樣到下次 start 或 restart 才生效。既有 session 若帶 `--dangerously-skip-permissions`（包括沒存權限選項、沿用 agent-deck `dangerous_mode` 預設為 true 的），agent-deck 無法關掉，腳本不啟動它、列出來並以 exit 1 結束：刪掉該 session 再跑一次，就會以自動模式重建並續用原本的對話。
@@ -181,7 +182,8 @@ run-cmux-up --restart   # 參數不對的本機分頁也關掉重開，接回原
 - **分頁：** 每個角色一個分頁，以 `claude --name "<project> <role>"` 執行，參數跟 VS Code 擴充套件相同：`--append-system-prompt` 角色提示、`--model`、`--effort`、`--remote-control="<project> <role>"`（`remoteControl` 為 true 時；寫成一個參數，因為分開寫的話 cmux 記錄時會漏掉名稱），一律加 `--permission-mode auto`。角色分頁依 `sessions.json` 的順序排在最前面。
 - **cmux 重開時：** cmux 會記下每個分頁的 Claude 對話和**啟動參數**，重開時用 `claude --resume <對話> <啟動參數>` 自動接回。所以分頁只要經過這個腳本開過一次，之後重開 cmux 也會保留角色提示、model 和 effort。不經過腳本、只用 `claude` 開的分頁就沒有這些設定。注意：`--append-system-prompt` 只在對話建立時生效，`--resume` 接回的對話沿用建立時的系統提示；所以角色提示要靠 [role-context](role-context/README.md) hook 在每次啟動時再送一次。
 - **已經在跑的分頁：** 啟動參數和 `sessions.json` 相符就不動。不相符時列出來，最後以 exit 1 結束；加 `--restart` 會強制關掉它，用同一段對話重開，正在進行的工作會被中斷。執行腳本的那個分頁不論 claude 是否在跑，都不會被關，要從別的分頁再跑一次。
-- **claude 已結束的分頁：** 關掉後重開，接回同一段對話。
+- **claude 已結束的分頁：** 關掉後重開，接回 role-context 記錄的對話；沒有記錄才用 cmux 記的那段，因為 cmux 漏收 hook 時，它的記錄會停在 `/clear` 之前。`--restart` 也一樣。
+- **說明接回哪段對話：** 和 `run-deck-up` 一樣，每個本機角色都印出對話 ID、最後活動時間和進度，見上面的同名項目（#190）。
 - **還沒有分頁的角色：** 續用這個資料夾裡名稱是 `<project> <role>` 或 `<role>` 的對話：先用 role-context 記錄的那段，沒有記錄才用最近寫入的一段（見上面的「角色的對話」）。都找不到才建立全新的 session，並送出站立訊息。
 - **等待啟動：** 每個新開的分頁要等 claude 顯示提示列才處理下一個，所以每個角色可能要等幾十秒。90 秒內沒出現就列出來，並以 exit 1 結束。
 - 同一個專案只用一種方式啟動 claude：cmux、agent-deck 或 VS Code 擴充套件擇一，否則每個角色會有兩個 session。在 agent-deck 啟動的角色，cmux 仍然可以開分頁接上，見下一節。

@@ -73,6 +73,7 @@ class ContextTest(unittest.TestCase):
 
 
 CONVERSATION = "838ee7db-4f21-4f9a-969b-1c5fc3353777"
+OTHER = "7bc0a51f-3db9-4f61-b3fb-5ddc5be9c584"
 
 
 class RecordTest(unittest.TestCase):
@@ -100,9 +101,8 @@ class RecordTest(unittest.TestCase):
 
     def test_a_later_start_replaces_the_record(self):
         rc.record(["claude", "--name", "harness"], self.event())
-        other = "7bc0a51f-3db9-4f61-b3fb-5ddc5be9c584"
-        path = rc.record(["claude", "--name", "harness"], self.event(other, "resume"))
-        self.assertEqual(path.read_text(), other + "\n")
+        path = rc.record(["claude", "--name", "harness"], self.event(OTHER, "resume"))
+        self.assertEqual(path.read_text(), OTHER + "\n")
         self.assertEqual([f.name for f in path.parent.iterdir()], ["harness"])
 
     def test_skips_unnamed_print_and_malformed(self):
@@ -116,6 +116,66 @@ class RecordTest(unittest.TestCase):
         for name in ("..", "a/../../b", "."):
             path = rc.record(["claude", "--name", name], self.event())
             self.assertEqual(path.parent, self.home / ".local/state/sohoffice-claude/conversations/-work-demo")
+
+    def transcript(self, conversation, title):
+        """The conversation's transcript, titled as Claude Code writes it."""
+        self.transcripts.mkdir(parents=True, exist_ok=True)
+        path = self.transcripts / f"{conversation}.jsonl"
+        path.write_text("".join(json.dumps(e, ensure_ascii=False, separators=(",", ":")) + "\n" for e in (
+            {"type": "custom-title", "customTitle": title, "sessionId": conversation},
+            {"type": "agent-name", "agentName": title, "sessionId": conversation},
+            {"type": "user", "message": {"content": 'say "type":"custom-title","customTitle":"no"'}})))
+        return path
+
+    def test_the_conversation_left_gets_the_time_in_its_title(self):
+        for name, title in (("harness", "harness"), ("harness", "(3) harness"), ("(3) harness", "harness")):
+            with self.subTest(name=name, title=title):
+                left = self.transcript(CONVERSATION, title)
+                rc.record(["claude", "--name", name], self.event(source="startup"))
+                before = left.read_text()
+                rc.record(["claude", "--name", name], self.event(OTHER))
+                added = left.read_text()[len(before):]
+                entry = json.loads(added)
+                self.assertRegex(entry.pop("customTitle"), r"^harness（\d\d-\d\d \d\d:\d\d 前）$")
+                # No agent-name: a session that comes back to the conversation keeps the name others message it by.
+                self.assertEqual(entry, {"type": "custom-title", "sessionId": CONVERSATION})
+                self.assertTrue(added.endswith("\n"))
+
+    def test_a_conversation_still_on_or_with_another_title_is_kept(self):
+        argv = ["claude", "--name", "harness"]
+        left = self.transcript(CONVERSATION, "harness")
+        for source in ("startup", "compact", "resume"):
+            rc.record(argv, self.event(source=source))
+        self.assertEqual(rc.title_of(left), "harness")
+        for title in ("plan for May", "harness（01-01 12:19 前）"):
+            left = self.transcript(CONVERSATION, title)
+            rc.record(argv, self.event())
+            rc.record(argv, self.event(OTHER))
+            self.assertEqual(rc.title_of(left), title)
+
+    def test_a_conversation_without_a_transcript_is_left_out(self):
+        rc.record(["claude", "--name", "harness"], self.event())  # Cleared again before its first message.
+        path = rc.record(["claude", "--name", "harness"], self.event(OTHER))
+        self.assertEqual(path.read_text(), OTHER + "\n")
+        self.assertFalse(self.transcripts.exists())
+
+    def test_coming_back_gives_the_title_back(self):
+        for title, back in (("harness（01-01 12:19 前）", "harness"), ("harness", None), ("plan（01-01 12:19 前）", None)):
+            self.transcript(CONVERSATION, title)
+            self.assertEqual(rc.title_back(["claude", "--name", "(2) harness"], self.event()), back)
+            self.assertIsNone(rc.title_back(["claude"], self.event()))
+            self.assertIsNone(rc.title_back(["claude", "-p", "--name", "harness", "hi"], self.event()))
+
+    def test_the_launchers_read_the_title_without_the_time(self):
+        sys.path.insert(0, str(HERE.parent / "scripts"))
+        try:
+            import sessions_manifest
+        finally:
+            sys.path.pop(0)
+        left = self.transcript(CONVERSATION, "harness")
+        rc.mark_left(left, "harness")
+        self.assertNotEqual(rc.title_of(left), "harness")
+        self.assertEqual(sessions_manifest.title_of(left), "harness")
 
     def test_same_file_as_the_launchers_read(self):
         sys.path.insert(0, str(HERE.parent / "scripts"))
@@ -191,6 +251,23 @@ class EventTest(unittest.TestCase):
                     with self.subTest(source=source, **extra):
                         out = json.loads(self.run_hook(home, source=source, **extra).stdout)
                         self.assertIn(ROLE, out["hookSpecificOutput"]["additionalContext"])
+
+
+    def test_returning_to_a_conversation_gives_its_title_back(self):
+        with tempfile.TemporaryDirectory() as home:
+            transcript = Path(home) / ".claude/projects/-work-demo" / f"{CONVERSATION}.jsonl"
+            transcript.parent.mkdir(parents=True)
+            transcript.write_text('{"type":"custom-title","customTitle":"harness（01-01 12:19 前）"}\n')
+            out = json.loads(self.run_hook(home, source="resume").stdout)["hookSpecificOutput"]
+            self.assertEqual(out["sessionTitle"], "harness")
+            self.assertIn(ROLE, out["additionalContext"])
+
+    def test_an_unreadable_record_or_title_does_not_hold_the_role_back(self):
+        with tempfile.TemporaryDirectory() as home:
+            self.run_hook(home, source="startup")
+            (Path(home) / ".local/state/sohoffice-claude/conversations/-work-demo/harness").write_bytes(b"\xff\xfe")
+            run = self.run_hook(home, source="clear")
+            self.assertIn(ROLE, json.loads(run.stdout)["hookSpecificOutput"]["additionalContext"])
 
 
 class InstallTest(unittest.TestCase):

@@ -55,10 +55,13 @@ class DeckUpTest(unittest.TestCase):
                     "XDG_CONFIG_HOME": str(self.tmp / "config"), "XDG_STATE_HOME": str(self.tmp / "state"),
                     "SOHOFFICE_MACHINE": "", "STUB_STATE": str(self.state), "STUB_LOG": str(self.log)}
 
-    def conversation(self, conversation, title, age):
-        """A transcript titled `title`, last written `age` seconds ago."""
+    def conversation(self, conversation, title, age, *replies):
+        """A transcript titled `title`, last written `age` seconds ago, with these replies."""
         f = self.transcripts / f"{conversation}.jsonl"
-        f.write_text(json.dumps({"type": "custom-title", "customTitle": title}, separators=(",", ":")) + "\n")
+        entries = [{"type": "assistant", "timestamp": "2027-01-01T04:19:30.123Z",
+                    "message": {"content": [{"type": "text", "text": reply}]}} for reply in replies]
+        entries.append({"type": "custom-title", "customTitle": title})
+        f.write_text("".join(json.dumps(e, ensure_ascii=False, separators=(",", ":")) + "\n" for e in entries))
         os.utime(f, (time.time() - age,) * 2)
 
     def record(self, name, conversation):
@@ -96,6 +99,29 @@ class DeckUpTest(unittest.TestCase):
         out, calls = self.run_deck_up()
         self.assertEqual(calls, [["session", "set", "s1", "claude-session-id", NEW], ["session", "start", "s1", "--json"]])
         self.assertIn(f"started on conversation {NEW}, not agent-deck's {OLD}", out)
+
+    def test_tells_which_conversation_each_start_is_on(self):
+        self.env["TZ"] = "Asia/Taipei"
+        self.conversation(NEW, "orchestrator", 600, "Older", "▸ Reading\n\n## Executive summary\n\n**#12 is merged.** Next.")
+        self.record("orchestrator", NEW)
+        line = f"{'':13} last active 01-01 12:19: #12 is merged.\n"
+        self.deck_session(NEW)
+        self.assertEqual(self.run_deck_up()[0].split("\n", 1)[1],
+                         f"orchestrator: started on conversation {NEW} (s1)\n{line}")
+        out = self.run_deck_up("--dry-run")[0]
+        self.assertIn(f"orchestrator: conversation {NEW}\n", out)
+        self.assertIn(line, out)
+        self.deck_session(NEW, running=True)
+        self.assertIn(f"orchestrator: already running on conversation {NEW} (s1)\n{line}", self.run_deck_up()[0])
+        self.state.write_text(json.dumps({"sessions": []}))
+        self.assertEqual(self.run_deck_up()[0], f"orchestrator: resumed conversation {NEW} (launched-id)\n{line}")
+
+    def test_a_conversation_its_session_left_still_counts_as_the_roles(self):
+        # As before role-context marked it: the newest is resumed when the record's has no transcript yet.
+        self.conversation(OLD, "orchestrator", 600)
+        self.conversation(NEW, "orchestrator（01-01 12:19 前）", 10)
+        self.state.write_text(json.dumps({"sessions": []}))
+        self.assertIn(NEW, " ".join(self.run_deck_up()[1][0]))
 
     def test_dry_run_lists_the_switch(self):
         self.conversation(NEW, "orchestrator", 600)
@@ -196,10 +222,10 @@ class DeckUpTest(unittest.TestCase):
         self.assertEqual(out, "")
         self.assertIn("orchestrator: queued, not started (launched-id); group demo is at its cap of 2 ", self.err)
 
-    def test_a_session_that_starts_is_reported_as_before(self):
+    def test_a_session_that_starts_is_reported(self):
         self.deck_session(OLD)
         out, _ = self.run_deck_up()
-        self.assertEqual((out.splitlines()[-1], self.err), ("orchestrator: started (s1)", ""))
+        self.assertEqual((out.splitlines()[-1], self.err), (f"orchestrator: started on conversation {OLD} (s1)", ""))
         self.state.write_text(json.dumps({"sessions": []}))
         out, _ = self.run_deck_up()
         self.assertEqual((out, self.err), ("orchestrator: launched (launched-id)\n", ""))

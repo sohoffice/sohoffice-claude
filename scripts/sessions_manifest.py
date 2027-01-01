@@ -5,11 +5,13 @@ import os
 import re
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote, unquote
 
 sys.path.append(str(Path(__file__).resolve().parent.parent / "background-status"))
 from deck_count import plain  # noqa: E402
+from owner_requests import TAIL  # noqa: E402
 
 STAND_UP = ("Stand up: load your role's instructions as your system prompt says, confirm your role in one or two "
             "lines, then wait for instructions. Do not start any work yet.")
@@ -90,6 +92,8 @@ def role_prompt(project, spec):
             + "".join(f", and the {s} skill" for s in rest) + ".\n")
 
 
+# What the role-context hook adds to the title of a conversation its session left (#190); the same as its LEFT.
+LEFT = re.compile(r"（\d\d-\d\d \d\d:\d\d 前）$")
 TITLE = re.compile(rb'"type":"custom-title".*?"customTitle":"((?:[^"\\]|\\.)*)"')
 
 
@@ -104,12 +108,13 @@ def transcripts(folder: Path):
 
 
 def title_of(transcript: Path):
-    """The latest title (--name or /rename) the transcript was given, if any."""
+    """The latest title (--name or /rename) the transcript was given, if any, without the time the role-context hook
+    adds when the session leaves the conversation."""
     try:
         titles = TITLE.findall(transcript.read_bytes())
     except OSError:
         return None  # Unreadable transcript.
-    return json.loads(b'"' + titles[-1] + b'"') if titles else None
+    return LEFT.sub("", json.loads(b'"' + titles[-1] + b'"')) if titles else None
 
 
 def latest_conversation(folder: Path, names):
@@ -144,3 +149,42 @@ def recorded_conversation(folder: Path, names):
         if re.fullmatch(r"[0-9a-f-]{36}", conversation) and (projects_dir(folder) / f"{conversation}.jsonl").is_file():
             found.append((at, conversation))
     return max(found)[1] if found else None
+
+
+SUMMARY = re.compile(r"^[#*\s]*(?:executive summary|執行摘要)[*\s:：]*$", re.IGNORECASE | re.MULTILINE)
+PHASE = re.compile(r"^▸\s+(.+)$", re.MULTILINE)
+PROGRESS_MAX = 120
+
+
+def progress(text):
+    """One line that tells what a reply is about: the first sentence of its executive summary, else its last phase
+    line, else its first line."""
+    summary, phases = SUMMARY.search(text), PHASE.findall(text)
+    line = text[summary.end():].strip() if summary else phases[-1] if phases else text.strip()
+    line = re.sub(r"\*\*|`", "", line.split("\n")[0]).strip()
+    line = re.match(r".+?(?:。|[.!?](?=\s|$))|.*", line)[0]
+    return line if len(line) <= PROGRESS_MAX else line[:PROGRESS_MAX - 1].rstrip() + "…"
+
+
+def last_active(folder: Path, conversation):
+    """"last active <MM-DD HH:MM>: <progress>" for the conversation, from the last reply in its transcript, so the
+    Owner can tell whether it is the one they expect; None when it has no reply."""
+    try:
+        with open(projects_dir(folder) / f"{conversation}.jsonl", "rb") as f:
+            size = f.seek(0, os.SEEK_END)
+            f.seek(max(0, size - TAIL))
+            lines = f.read().decode("utf-8", "replace").split("\n")
+    except OSError:
+        return None
+    for line in reversed(lines):
+        try:
+            entry = json.loads(line)
+            if entry.get("type") != "assistant" or entry.get("isSidechain"):
+                continue
+            text = "\n".join(b["text"] for b in entry["message"]["content"] if b.get("type") == "text").strip()
+            if text:
+                at = datetime.fromisoformat(entry["timestamp"].replace("Z", "+00:00")).astimezone()
+                return f"last active {at:%m-%d %H:%M}: {progress(text)}"
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue  # The tail's first line may be cut.
+    return None
