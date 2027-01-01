@@ -7,6 +7,7 @@ Each server runs from the repository with a temporary home folder and a free por
 """
 
 import http.client
+import json
 import os
 import socket
 import subprocess
@@ -110,6 +111,42 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.run_cli(SLIDES, "url", str(self.home / "slides")).stdout, f"https://{NAME}:8450/\n")
         for path in (self.home / "workspaces/a.md", self.home / "slides/none"):
             self.assertEqual(self.run_cli(SLIDES, "url", str(path)).returncode, 1)
+
+    def test_md_preview_html(self):
+        site = self.home / "workspaces/site"
+        site.mkdir()
+        for name in ("index.html", "old.HTM", "style.css", "app.js", "data.json", "pic.svg", ".env"):
+            (site / name).write_text("x")
+        self.serve(MD_PREVIEW)
+        entry = json.loads(self.get("/_api/entry?p=/workspaces/site/index.html")[1])
+        self.assertEqual(entry["kind"], "html")
+        pages = entry["pages"]
+
+        def types(prefix):
+            found = {}
+            for name in ("index.html", "old.HTM", "style.css", "app.js", "data.json", "pic.svg"):
+                self.assertEqual(self.get(f"{prefix}/workspaces/site/{name}"), (200, b"x"), name)
+                self.assertEqual(self.headers["X-Content-Type-Options"], "nosniff")
+                csp = self.headers["Content-Security-Policy"].split()
+                self.assertEqual(csp[0], "sandbox")
+                self.assertNotIn("allow-same-origin", csp)
+                self.assertNotIn("allow-top-navigation", csp)
+                found[name] = self.headers["Content-Type"].split(";")[0], "allow-scripts" in csp
+            return found
+
+        plain = ("text/plain", False)
+        self.assertEqual(types(pages), {
+            "index.html": ("text/html", True), "old.HTM": ("text/html", True), "style.css": ("text/css", False),
+            "app.js": ("text/javascript", False), "data.json": plain, "pic.svg": ("image/svg+xml", False)})
+        # Where another site can load a file, a script or stylesheet stays text/plain, which the browser refuses.
+        self.assertEqual(types("/_raw"), {
+            "index.html": plain, "old.HTM": plain, "style.css": plain, "app.js": plain, "data.json": plain,
+            "pic.svg": ("image/svg+xml", False)})
+        for path in ("/_page/workspaces/site/app.js", "/_page/guess/workspaces/site/app.js",
+                     pages + "x/workspaces/site/app.js", pages + "/workspaces/site/.env", pages + "/workspaces/site/",
+                     pages + "/../workspaces/site/app.js"):
+            self.assertEqual(self.get(path)[0], 404, path)
+        self.assertEqual(self.get(pages + "/workspaces/site/index.html", "evil.example")[0], 403)
 
     def test_md_preview_url(self):
         file = str(self.home / "workspaces/a.md")
