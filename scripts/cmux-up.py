@@ -280,8 +280,9 @@ def main():
         if tab:
             running = claude_running(tab)
             if running and launched == wanted:
-                print(f"{tag} already running{f' on conversation {kept}' if kept else ''} ({tab['ref']})")
-                about(kept)
+                current = recorded_conversation(folder, names, resumable=False) or kept
+                print(f"{tag} already running{f' on conversation {current}' if current else ''} ({tab['ref']})")
+                about(current)
                 placed[role] = tab["ref"]
                 continue
             if tab.get("here"):  # Closing the tab the script runs in would stop the script.

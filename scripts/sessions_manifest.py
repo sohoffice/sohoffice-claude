@@ -133,20 +133,22 @@ def record_file(transcripts_dir: Path, name):
             / quote(name, safe=" ").replace(".", "%2E"))
 
 
-def recorded_conversation(folder: Path, names):
+def recorded_conversation(folder: Path, names, resumable=True):
     """The conversation the role-context hook recorded last for a session in the folder named one of the names, at
     its start, /clear, /resume or compact; None if none is recorded or its transcript is gone. Unlike the newest
     transcript, it is not misled when a session resumes an old conversation by mistake and writes to it (#77). A name
-    recorded with a number of requests in front, as above, counts as the name."""
+    recorded with a number of requests in front, as above, counts as the name. With `resumable` False, for a session
+    that is running, a conversation with no transcript counts too: after a /clear it has none until the first message."""
     found = []
     for record in record_file(projects_dir(folder), "x").parent.glob("*"):
         if plain(unquote(record.name)) not in names:
             continue
         try:
             conversation, at = record.read_text().strip(), record.stat().st_mtime
-        except OSError:
+        except (OSError, ValueError):
             continue
-        if re.fullmatch(r"[0-9a-f-]{36}", conversation) and (projects_dir(folder) / f"{conversation}.jsonl").is_file():
+        if re.fullmatch(r"[0-9a-f-]{36}", conversation) and (
+                not resumable or (projects_dir(folder) / f"{conversation}.jsonl").is_file()):
             found.append((at, conversation))
     return max(found)[1] if found else None
 

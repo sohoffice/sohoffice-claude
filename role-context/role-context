@@ -25,7 +25,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 PROMPT, PROMPT_FILE = "--append-system-prompt", "--append-system-prompt-file"
 MAX_ANCESTORS = 6
@@ -168,6 +168,21 @@ def title_back(argv, event):
     return name if LEFT.search(title) and LEFT.sub("", title) == name else None
 
 
+def recorded(records, name):
+    """The conversation recorded last in the folder for the session `name`, or None. Like the launchers, it ignores a
+    number of requests in front of a name: agent-deck may start the same role as "(3) harness", then as "harness"."""
+    name, found = COUNT.sub("", name), []
+    for f in records.iterdir():
+        if COUNT.sub("", unquote(f.name)) != name:
+            continue
+        try:
+            found.append((f.stat().st_mtime, f.read_bytes().decode("ascii", "replace").strip()))
+        except OSError:
+            continue
+    conversation = max(found)[1] if found else ""
+    return conversation if re.fullmatch(r"[0-9a-f-]{36}", conversation) else None
+
+
 def record(argv, event):
     """Record the conversation an interactive named session is on now, and mark the one it left. Returns the record
     file, or None."""
@@ -176,7 +191,7 @@ def record(argv, event):
         return None
     path = record_file(Path(transcript).parent, name)
     path.parent.mkdir(parents=True, exist_ok=True)
-    before = path.read_text().strip() if path.is_file() else ""
+    before = recorded(path.parent, name)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".record.")
     try:
         with os.fdopen(fd, "w") as f:
@@ -185,7 +200,7 @@ def record(argv, event):
     except BaseException:
         os.unlink(tmp)
         raise
-    if before != conversation and re.fullmatch(r"[0-9a-f-]{36}", before):
+    if before and before != conversation:
         mark_left(Path(transcript).with_name(before + ".jsonl"), name)
     return path
 

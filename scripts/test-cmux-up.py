@@ -177,7 +177,9 @@ class AgentDeckTest(unittest.TestCase):
                 mock.patch.object(cmux_up, "this_machine", return_value=None), \
                 mock.patch.object(cmux_up, "transcripts",
                                   return_value=[self.folder / f"{c}.jsonl" for c in history]), \
-                mock.patch.object(cmux_up, "recorded_conversation", return_value=recorded), \
+                mock.patch.object(cmux_up, "recorded_conversation",
+                                  side_effect=lambda *_, resumable=True:
+                                  recorded if recorded in history or not resumable else None), \
                 mock.patch.object(cmux_up, "last_active", side_effect=lambda _, c: f"about {c}"), \
                 mock.patch.object(cmux_up, "latest_conversation", return_value=None), \
                 mock.patch.object(sys, "argv", ["cmux-up.py", *options, str(self.folder)]), \
@@ -206,7 +208,7 @@ class AgentDeckTest(unittest.TestCase):
         self.surfaces = [self.tab("surface:1", "myapp developer", "claude --name x")]
         wanted = cmux_up.claude_args("myapp", {"role": "developer", "skills": []})
         with mock.patch.object(cmux_up, "restore_record", return_value=("old", wanted)):
-            code, calls, out = self.up(recorded="new", history=["old", "new"])
+            code, calls, out = self.up(recorded="new", history=["old"])  # Cleared: "new" has no transcript yet.
         self.assertEqual((code, calls), (0, []), out)
         self.assertEqual(out, f"developer: already running on conversation new (surface:1)\n{'':10} about new\n")
 

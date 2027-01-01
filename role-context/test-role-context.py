@@ -74,6 +74,7 @@ class ContextTest(unittest.TestCase):
 
 CONVERSATION = "838ee7db-4f21-4f9a-969b-1c5fc3353777"
 OTHER = "7bc0a51f-3db9-4f61-b3fb-5ddc5be9c584"
+THIRD = "1f0e7d52-86a3-4c0b-9d55-0a4b1c2d3e4f"
 
 
 class RecordTest(unittest.TestCase):
@@ -140,6 +141,17 @@ class RecordTest(unittest.TestCase):
                 # No agent-name: a session that comes back to the conversation keeps the name others message it by.
                 self.assertEqual(entry, {"type": "custom-title", "sessionId": CONVERSATION})
                 self.assertTrue(added.endswith("\n"))
+
+    def test_the_number_of_requests_may_change_between_starts(self):
+        older, left = self.transcript(THIRD, "harness"), self.transcript(CONVERSATION, "(3) harness")
+        old = rc.record(["claude", "--name", "harness"], self.event(THIRD))
+        os.utime(old, (1, 1))
+        rc.record(["claude", "--name", "(3) harness"], self.event())
+        self.assertRegex(rc.title_of(older), "^harness（")
+        older = self.transcript(THIRD, "harness")
+        rc.record(["claude", "--name", "harness"], self.event(OTHER))
+        self.assertRegex(rc.title_of(left), "^harness（")
+        self.assertEqual(rc.title_of(older), "harness")  # Not the one left last.
 
     def test_a_conversation_still_on_or_with_another_title_is_kept(self):
         argv = ["claude", "--name", "harness"]
@@ -262,12 +274,14 @@ class EventTest(unittest.TestCase):
             self.assertEqual(out["sessionTitle"], "harness")
             self.assertIn(ROLE, out["additionalContext"])
 
-    def test_an_unreadable_record_or_title_does_not_hold_the_role_back(self):
+    def test_a_damaged_record_is_replaced(self):
         with tempfile.TemporaryDirectory() as home:
             self.run_hook(home, source="startup")
-            (Path(home) / ".local/state/sohoffice-claude/conversations/-work-demo/harness").write_bytes(b"\xff\xfe")
+            record = Path(home) / ".local/state/sohoffice-claude/conversations/-work-demo/harness"
+            record.write_bytes(b"\xff\xfe")
             run = self.run_hook(home, source="clear")
             self.assertIn(ROLE, json.loads(run.stdout)["hookSpecificOutput"]["additionalContext"])
+            self.assertEqual(record.read_text(), CONVERSATION + "\n")
 
 
 class InstallTest(unittest.TestCase):

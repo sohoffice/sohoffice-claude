@@ -113,6 +113,11 @@ class DeckUpTest(unittest.TestCase):
         self.assertIn(line, out)
         self.deck_session(NEW, running=True)
         self.assertIn(f"orchestrator: already running on conversation {NEW} (s1)\n{line}", self.run_deck_up()[0])
+        unsaid = "00000003-0000-4000-8000-000000000000"
+        self.record("orchestrator", unsaid)  # Cleared, with no message yet.
+        self.assertEqual(self.run_deck_up()[0].split("\n", 1)[1],
+                         f"orchestrator: already running on conversation {unsaid} (s1)\n")
+        self.record("orchestrator", NEW)
         self.state.write_text(json.dumps({"sessions": []}))
         self.assertEqual(self.run_deck_up()[0], f"orchestrator: resumed conversation {NEW} (launched-id)\n{line}")
 

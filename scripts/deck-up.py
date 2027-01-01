@@ -251,7 +251,7 @@ def main():
                     deck(*set_cmd)
                     print(f"{tag} auto mode set ({current['id']})")
         if current and alive(current):
-            resume = recorded or shown.get("claude_session_id")
+            resume = recorded_conversation(folder, names, resumable=False) or shown.get("claude_session_id")
             print(f"{tag} already running{f' on conversation {resume}' if resume else ''} ({current['id']})")
             about(resume)
             continue
