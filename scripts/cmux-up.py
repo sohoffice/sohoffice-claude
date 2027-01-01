@@ -11,7 +11,8 @@ the conversation's id, whenever it restores the tab, so a tab started here keeps
 Remote Control. A running tab started with other arguments is reported, and with --restart closed and reopened on
 the same conversation. A missing tab resumes the role's conversation in the folder (titled "<project> <role>"
 or "<role>"): the one the role-context hook recorded last, else the newest; only a role with none starts anew, with
-the stand-up message.
+the stand-up message. A reopened tab does the same, with the conversation cmux recorded for it before the newest. For
+each role it prints the conversation, when it was last active and the progress its last reply tells.
 
 A role whose "machine" names another host runs there: after checking the ssh key (see remote_sessions.py), the
 script runs that host's run-deck-up over SSH, then gives the role a tab titled "<project> <role> @<machine>" that
@@ -34,7 +35,7 @@ import time
 from pathlib import Path
 
 from remote_sessions import HERE, plain_title, stand_up
-from sessions_manifest import (STAND_UP, alive, by_machine, latest_conversation, launcher, plain, read_manifest,
+from sessions_manifest import (STAND_UP, alive, by_machine, last_active, latest_conversation, launcher, plain, read_manifest,
                                recorded_conversation, role_prompt, this_machine, title_of, transcripts)
 
 ENV = {**os.environ, "CMUX_QUIET": "1"}  # Silence the legacy-command notices.
@@ -261,16 +262,27 @@ def main():
                 print(f"{tag} does not run in agent-deck, so there is nothing to attach to", file=sys.stderr)
             failed = True
             continue
+
+        def about(conversation):
+            """Print which conversation this is, under the role's line."""
+            line = conversation and last_active(folder, conversation)
+            if line:
+                print(f"{'':{width}} {line}")
+
         names = {f"{project} {role}", role}
         wanted = claude_args(project, spec)
 
         found = local_tab(role)
         tab, session, launched = (found["surface"], found["sid"], found["launched"]) if found else (None, None, None)
 
+        # What role-context recorded comes first: cmux can miss a /clear, and then still has the conversation before it.
+        kept = recorded_conversation(folder, names) or (session if session in history else None)
         if tab:
             running = claude_running(tab)
             if running and launched == wanted:
-                print(f"{tag} already running ({tab['ref']})")
+                current = recorded_conversation(folder, names, resumable=False) or kept
+                print(f"{tag} already running{f' on conversation {current}' if current else ''} ({tab['ref']})")
+                about(current)
                 placed[role] = tab["ref"]
                 continue
             if tab.get("here"):  # Closing the tab the script runs in would stop the script.
@@ -289,8 +301,7 @@ def main():
             run("close-surface", "--workspace", ws["ref"], "--surface", tab["ref"], "--force")
 
         # A conversation with no message yet has no transcript, and claude cannot resume it.
-        resume = ((session if tab and session in history else None) or recorded_conversation(folder, names)
-                  or latest_conversation(folder, names))
+        resume = kept or latest_conversation(folder, names)
         command = shlex.join(["claude", *(["--resume", resume] if resume else []), *wanted])
         label = ("restarted" if tab else "resumed") + f" conversation {resume}" if resume else "launched"
         ref = new_tab(role, command)
@@ -305,6 +316,7 @@ def main():
                 time.sleep(1)  # An Enter sent while claude still takes in the text is lost.
                 cmux("send-key", "--workspace", ws["ref"], "--surface", ref, "enter")
         print(f"{tag} {label} ({ref})")
+        about(resume)
 
     local_roles = set(placed)  # The local roles, running or just started.
     for machine, mspecs in remote.items():

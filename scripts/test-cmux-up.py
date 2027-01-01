@@ -22,6 +22,7 @@ sys.path.insert(0, str(HERE))
 loader = importlib.machinery.SourceFileLoader("cmux_up", str(HERE / "cmux-up.py"))
 cmux_up = importlib.util.module_from_spec(importlib.util.spec_from_loader("cmux_up", loader))
 loader.exec_module(cmux_up)
+import sessions_manifest  # noqa: E402
 
 
 class TabTitleTest(unittest.TestCase):
@@ -95,6 +96,18 @@ class Output(io.StringIO):
         pass
 
 
+class ProgressTest(unittest.TestCase):
+    """The line that tells a conversation from the role's others."""
+
+    def test_what_a_reply_is_about(self):
+        for reply, line in (
+                ("▸ 讀程式\n\n細節。\n\n---\n\n## 執行摘要\n\n**#488 已合併。** 接著做 #438。", "#488 已合併。"),
+                ("Done.\n\n---\n\n**Executive summary**\n\nReleased v1.2.3 today. More.", "Released v1.2.3 today."),
+                ("▸ Reading\n\ntext\n\n▸ #12 sign-in: running `just test`\n", "#12 sign-in: running just test"),
+                ("Ready\nand waiting", "Ready"), ("x" * 200, "x" * 119 + "…")):
+            self.assertEqual(sessions_manifest.progress(reply), line)
+
+
 class AgentDeckTest(unittest.TestCase):
     """main() on a project with the role "developer", on stubs of cmux, agent-deck, ps and tmux."""
 
@@ -152,7 +165,7 @@ class AgentDeckTest(unittest.TestCase):
             self.fail(f"ran {args}")
         return subprocess.CompletedProcess(args, code, out, "")
 
-    def up(self, *options):
+    def up(self, *options, recorded=None, history=()):
         """The exit status of a run, the cmux commands that change something but for the order of tabs, and what it
         printed."""
         self.calls.clear()
@@ -162,8 +175,12 @@ class AgentDeckTest(unittest.TestCase):
                 mock.patch.object(cmux_up.shutil, "which", return_value="/bin/x"), \
                 mock.patch.object(cmux_up.time, "sleep"), \
                 mock.patch.object(cmux_up, "this_machine", return_value=None), \
-                mock.patch.object(cmux_up, "transcripts", return_value=[]), \
-                mock.patch.object(cmux_up, "recorded_conversation", return_value=None), \
+                mock.patch.object(cmux_up, "transcripts",
+                                  return_value=[self.folder / f"{c}.jsonl" for c in history]), \
+                mock.patch.object(cmux_up, "recorded_conversation",
+                                  side_effect=lambda *_, resumable=True:
+                                  recorded if recorded in history or not resumable else None), \
+                mock.patch.object(cmux_up, "last_active", side_effect=lambda _, c: f"about {c}"), \
                 mock.patch.object(cmux_up, "latest_conversation", return_value=None), \
                 mock.patch.object(sys, "argv", ["cmux-up.py", *options, str(self.folder)]), \
                 redirect_stdout(out), redirect_stderr(out), self.assertRaises(SystemExit) as end:
@@ -175,6 +192,25 @@ class AgentDeckTest(unittest.TestCase):
         self.surfaces.append(self.attached(title="myapp developer @agent-deck · idle · owner 3"))
         code, calls, out = self.up()
         self.assertEqual((code, calls), (0, []), out)
+
+    def test_a_tab_reopens_on_the_recorded_conversation_and_says_which(self):
+        # cmux missed a /clear: it still has the conversation before it.
+        self.surfaces = [self.tab("surface:1", "myapp developer", "-zsh")]
+        for recorded, resumed in (("new", "new"), (None, "old")):
+            with self.subTest(recorded=recorded), \
+                    mock.patch.object(cmux_up, "restore_record", return_value=("old", ["--name", "myapp developer"])):
+                code, calls, out = self.up(recorded=recorded, history=["old", "new"])
+                self.assertEqual(code, 0, out)
+                self.assertIn(f"claude --resume {resumed} ", self.opened(calls)[0])
+                self.assertIn(f"developer: restarted conversation {resumed} (surface:9)\n{'':10} about {resumed}\n", out)
+
+    def test_a_running_tab_says_which_conversation_it_is_on(self):
+        self.surfaces = [self.tab("surface:1", "myapp developer", "claude --name x")]
+        wanted = cmux_up.claude_args("myapp", {"role": "developer", "skills": []})
+        with mock.patch.object(cmux_up, "restore_record", return_value=("old", wanted)):
+            code, calls, out = self.up(recorded="new", history=["old"])  # Cleared: "new" has no transcript yet.
+        self.assertEqual((code, calls), (0, []), out)
+        self.assertEqual(out, f"developer: already running on conversation new (surface:1)\n{'':10} about new\n")
 
     def opened(self, calls):
         """The command of each tab opened."""
