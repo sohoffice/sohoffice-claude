@@ -273,6 +273,7 @@ def main():
         wanted = claude_args(project, spec)
 
         found = local_tab(role)
+        spare = None  # The tab that keeps the workspace open while its only tab is replaced.
         tab, session, launched = (found["surface"], found["sid"], found["launched"]) if found else (None, None, None)
 
         # What role-context recorded comes first: cmux can miss a /clear, and then still has the conversation before it.
@@ -297,7 +298,13 @@ def main():
                 placed[role] = tab["ref"]
                 failed = True
                 continue
-            # Not running, or to be restarted: close the tab and reopen it below, on its conversation.
+            # Not running, or to be restarted: close the tab and reopen it below, on its conversation. cmux refuses to
+            # close a workspace's only tab, so a plain shell holds its place meanwhile: opening claude first would
+            # run the conversation twice at once.
+            now = next((w for w in workspaces() if w["ref"] == ws["ref"]), ws)
+            if len(now["surfaces"]) == 1:
+                out = run("new-surface", "--workspace", ws["ref"], "--focus", "false")
+                spare = next((w for w in out.split() if w.startswith("surface:")), "<spare>")
             run("close-surface", "--workspace", ws["ref"], "--surface", tab["ref"], "--force")
 
         # A conversation with no message yet has no transcript, and claude cannot resume it.
@@ -306,6 +313,8 @@ def main():
         label = ("restarted" if tab else "resumed") + f" conversation {resume}" if resume else "launched"
         ref = new_tab(role, command)
         placed[role] = ref
+        if spare:
+            run("close-surface", "--workspace", ws["ref"], "--surface", spare, "--force")
         if not opts.dry_run:
             if not wait_ready(ws["ref"], ref):
                 print(f"{tag} claude did not show its prompt within 90 seconds ({ref}); check the tab",
