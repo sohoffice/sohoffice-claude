@@ -182,7 +182,7 @@ run-cmux-up --restart   # 參數不對的本機分頁也關掉重開，接回原
 - **分頁：** 每個角色一個分頁，以 `claude --name "<project> <role>"` 執行，參數跟 VS Code 擴充套件相同：`--append-system-prompt` 角色提示、`--model`、`--effort`、`--remote-control="<project> <role>"`（`remoteControl` 為 true 時；寫成一個參數，因為分開寫的話 cmux 記錄時會漏掉名稱），一律加 `--permission-mode auto`。角色分頁依 `sessions.json` 的順序排在最前面。
 - **cmux 重開時：** cmux 會記下每個分頁的 Claude 對話和**啟動參數**，重開時用 `claude --resume <對話> <啟動參數>` 自動接回。所以分頁只要經過這個腳本開過一次，之後重開 cmux 也會保留角色提示、model 和 effort。不經過腳本、只用 `claude` 開的分頁就沒有這些設定。注意：`--append-system-prompt` 只在對話建立時生效，`--resume` 接回的對話沿用建立時的系統提示；所以角色提示要靠 [role-context](role-context/README.md) hook 在每次啟動時再送一次。
 - **已經在跑的分頁：** 啟動參數和 `sessions.json` 相符就不動。不相符時列出來，最後以 exit 1 結束；加 `--restart` 會強制關掉它，用同一段對話重開，正在進行的工作會被中斷。執行腳本的那個分頁不論 claude 是否在跑，都不會被關，要從別的分頁再跑一次。
-- **claude 已結束的分頁：** 關掉後重開，接回 role-context 記錄的對話；沒有記錄才用 cmux 記的那段，因為 cmux 漏收 hook 時，它的記錄會停在 `/clear` 之前。`--restart` 也一樣。
+- **claude 已結束的分頁：** 關掉後重開，接回 role-context 記錄的對話；沒有記錄才用 cmux 記的那段，因為 cmux 漏收 hook 時，它的記錄會停在 `/clear` 之前。`--restart` 也一樣。工作區只有這一個分頁時，cmux 不讓人關掉它，所以先開一個空白分頁撐著，重開後再關掉。
 - **說明接回哪段對話：** 和 `run-deck-up` 一樣，每個本機角色都印出對話 ID、最後活動時間和進度，見上面的同名項目（#190）。
 - **還沒有分頁的角色：** 續用這個資料夾裡名稱是 `<project> <role>` 或 `<role>` 的對話：先用 role-context 記錄的那段，沒有記錄才用最近寫入的一段（見上面的「角色的對話」）。都找不到才建立全新的 session，並送出站立訊息。
 - **等待啟動：** 每個新開的分頁要等 claude 顯示提示列才處理下一個，所以每個角色可能要等幾十秒。90 秒內沒出現就列出來，並以 exit 1 結束。

@@ -147,7 +147,9 @@ class AgentDeckTest(unittest.TestCase):
         if args[0] == "read-screen":
             return "⏵⏵"
         self.calls.append(args)
-        return "OK surface:9 workspace:1" if args[0] == "new-surface" else ""
+        if args[0] == "new-surface":
+            return f"OK surface:{9 if '--command' in args else 8} workspace:1"
+        return ""
 
     def run_command(self, args, **_):
         code, out = 0, ""
@@ -214,7 +216,23 @@ class AgentDeckTest(unittest.TestCase):
 
     def opened(self, calls):
         """The command of each tab opened."""
-        return [c[c.index("--command") + 1] for c in calls if c[0] == "new-surface"]
+        return [c[c.index("--command") + 1] for c in calls if c[0] == "new-surface" and "--command" in c]
+
+    def steps(self, calls):
+        """What each command opens or closes."""
+        return [(c[0], "claude" if "--command" in c else c[c.index("--surface") + 1] if "--surface" in c else "shell")
+                for c in calls]
+
+    def test_the_only_tab_is_reopened_behind_a_spare_one(self):
+        reopened = [("close-surface", "surface:1"), ("new-surface", "claude")]
+        for command, options in (("-zsh", ()), ("claude --name x", ("--restart",))):  # Ended; other arguments.
+            for others, expected in (
+                    ([], [("new-surface", "shell"), *reopened, ("close-surface", "surface:8")]),
+                    ([self.tab("surface:2", "zsh", "-zsh")], reopened)):
+                with self.subTest(command=command, others=others):
+                    self.surfaces = [self.tab("surface:1", "myapp developer", command), *others]
+                    code, calls, out = self.up(*options, recorded="c", history=["c"])
+                    self.assertEqual((code, self.steps(calls)), (0, expected), out)
 
     def test_a_running_session_gets_a_tab_that_attaches(self):
         self.deck = [self.session()]
