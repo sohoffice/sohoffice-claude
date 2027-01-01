@@ -58,10 +58,13 @@ codex_permissions=(-c 'default_permissions="review"' -c "permissions.review.file
 # Each reviewer may read, run gh and read-only git, post as the App and reply in Slack; none may write files or merge.
 # Only the two scripts the review prompt uses are allowed, never the directory: this script is in it too.
 # They are named as the permission rules spell them, with a literal ~.
-claude_allow=("Bash(gh *)" "Bash(git diff *)" "Bash(git log *)" "Bash(git show *)" "Bash(git merge-base *)"
+# gh is limited to the subcommands in reviewer-gh-commands.txt, as others write files (gh release download, gh repo
+# clone) or run any command (gh alias set), and git's --output, which writes a file, is denied (#197).
+claude_allow=("Bash(git diff *)" "Bash(git log *)" "Bash(git show *)" "Bash(git merge-base *)"
   "Bash(git rev-parse *)" "Bash(git cat-file *)" "Bash(jq *)" "Bash(cat *)"
   "Bash(~/.claude/skills/pr-review/reviewer-gh.sh *)" "Bash(~/.claude/skills/pr-review/slack-post.sh *)" Read Grep Glob)
-claude_deny=("Bash(gh pr merge *)" "Bash(gh * pr merge *)" "Bash(~/.claude/skills/pr-review/reviewer-gh.sh * pr merge *)")
+while read -r command; do claude_allow+=("Bash(gh $command *)"); done < "$here/reviewer-gh-commands.txt"
+claude_deny=("Bash(git * --output*)" "Bash(gh pr merge *)" "Bash(gh * pr merge *)" "Bash(~/.claude/skills/pr-review/reviewer-gh.sh * pr merge *)")
 for path in "${deny[@]}"; do claude_deny+=("Read(/$path)" "Read(/$path/**)"); done
 agy_settings='{"permissions":{
   "allow":["command(gh)","command(git diff)","command(git log)","command(git show)","command(git merge-base)",
@@ -79,8 +82,10 @@ run_codex() {
     -c "hooks.PreToolUse=[{matcher=\"^(Bash|apply_patch)\$\",hooks=[{type=\"command\",command=\"$here/codex-hook.py\"}]}]" \
     -o "$out" - < "$prompt" > "$logs.codex.log" 2>&1
 }
+# Claude gets no settings file and no MCP server, so these rules are all it is allowed: a user's own allow rules, such as
+# Edit(//tmp/**) or Bash(git fetch *), would let it write files and run any command (#197).
 run_claude() {
-  claude -p --model "$1" --effort "$2" --setting-sources user --allowedTools "${claude_allow[@]}" \
+  claude -p --model "$1" --effort "$2" --setting-sources "" --strict-mcp-config --allowedTools "${claude_allow[@]}" \
     --disallowedTools "${claude_deny[@]}" --output-format text < "$prompt" > "$out" 2> "$logs.claude.log"
 }
 run_agy() {
