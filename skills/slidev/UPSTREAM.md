@@ -9,7 +9,7 @@
 
 ## Source
 
-This skill is the official Slidev agent skill, copied unchanged from [`slidevjs/slidev`](https://github.com/slidevjs/slidev) at tag `v53.5.2`, commit `d4f424fa62694a1e6f4156a68e0db55ec0b46010`: the folder `skills/slidev/` (`SKILL.md`, `README.md`, `references/`) and the repository's `LICENSE`.
+This skill is the official Slidev agent skill, copied unchanged from [`slidevjs/slidev`](https://github.com/slidevjs/slidev) at tag `v54.0.0`, commit `57995a7fab3b67df632154fa31133a716317d9ee`: the folder `skills/slidev/` (`SKILL.md`, `README.md`, `references/`) and the repository's `LICENSE`.
 
 ## What differs
 
