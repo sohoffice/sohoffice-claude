@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Checks skills/runme: that review.sh approves only what the reviewer read and approved, that run-all.sh runs only an
 approved file and asks for a password at most once, and that the password reaches sudo-on.sh and Ansible but never the
-log. The reviewer, runme, ssh and sudo are stubs, and no machine is reached; ansible-vault is the real one, and the
-checks that need it are skipped where it is not installed.
+log. The reviewer, runme, ssh and sudo are stubs, and no machine is reached; ansible-vault is the real one, and so is
+runme in the check of what blocks keep. The checks that need either are skipped where it is not installed.
 Usage: python3 scripts/test-runme.py
 """
 import os
@@ -157,6 +157,21 @@ echo "reviewer: stub m high"; cp "$STUB/answer.md" "$2"
     check("Ctrl-C at the question runs nothing, and the log ends", code == 4 and "hello-from-block" not in shown
           and log.read_text().endswith("=== run-all exit 4 ===\n"), shown)
     answer()
+
+    # The real runme: what SKILL.md says of an EXIT trap in a subshell. cd changes a variable, after which runme drops
+    # all others when the block before lost its own.
+    real = shutil.which("runme")
+    if not real:
+        print("skipped: the EXIT trap checks; runme is not installed")
+    else:
+        file.write_text("# X\n" + "".join(f"\n```bash\n{block}\n```\n" for block in (
+            "export KEPT=abc", "( trap 'echo cleaned-$((1 + 1))' EXIT; true )", "cd /usr",
+            'echo "password=$RUN_ALL_PASSWORDS kept=$KEPT"')))
+        for shell in filter(os.path.exists, ("/bin/zsh", "/bin/bash")):
+            code, shown = terminal([real, "run", "--all", "--skip-prompts", "--filename", file], [],
+                                   {**env, "SHELL": shell, "RUN_ALL_PASSWORDS": "socket", "DO_NOT_TRACK": "true"})
+            check(f"after an EXIT trap in a subshell, later blocks keep the variables ({shell})", code == 0
+                  and "cleaned-2" in shown and "password=socket kept=abc" in shown, shown)
 
     if not shutil.which("ansible-vault"):
         print("skipped: the password checks; ansible-vault is not installed")

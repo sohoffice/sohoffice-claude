@@ -58,6 +58,10 @@ echo "=== 2/2 Restart ==="
 - **Folder.** A block runs in the folder the file is in, not the one the human is in: use absolute paths, or start the block with `cd`.
 - **Shell.** Blocks run in the human's login shell, whatever the fence says: zsh on a Mac, usually bash on Linux. Write what both accept; for a prompt, `printf` and then `read -r`, not `read -p`.
 - **Between blocks,** a plain variable is lost and an exported one is kept. Let each block set what it needs.
+- **An `EXIT` trap goes in a subshell,** with the commands it covers: `( trap 'rm -rf "$tmp"' EXIT; ... )`. runme reads a
+  block's variables in an `EXIT` trap of its own; a trap set in the block itself replaces it, and an `exec` skips it.
+  Later blocks then lose what was exported, the password of the run too, and runme reports no error. A trap inside the
+  command given to `sudo-on.sh` or `ssh` runs in another shell and is fine.
 
 ## Passwords
 

@@ -18,6 +18,10 @@ Check, for every block and for every script, recipe or playbook it calls:
 1. Function. Does it do what the introduction says, on the right machine, as the right account, with the right paths
    and values? Does each step show its result, and would a failure be noticed and stop the run?
    `A && B` does not stop a block when `A` fails, so a check needs a line of its own.
+   An `EXIT` trap (also `trap ... 0` and `trap - EXIT`) or an `exec <command>` that runs in the block's own shell, in
+   braces or a function too, makes later blocks lose the exported variables and the run's password, with no error: when
+   any block follows, it is a finding, and the fix is a subshell, `( trap ... EXIT; ... )`. One already in a subshell, in
+   a script the block runs, or in the command given to `sudo-on.sh` or `ssh` is fine.
 2. Harm. Could it, also when a step fails halfway or a variable is empty: delete or overwrite data; stop or restart a
    service; lock the human out (ssh, sudo, firewall, VPN, network); open a port or weaken an access rule; change
    permissions or accounts; touch production where a test was meant; run downloaded code that is not checked?
