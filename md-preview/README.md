@@ -64,7 +64,13 @@ just install-md-preview-tunnel agent@modern-caffeine 18721
 ## 顯示什麼
 
 - **Markdown**：GitHub 樣式（白底）、YAML front matter 表格、程式碼上色、Mermaid 圖，右側大綱點一下就跳到那一節，網址也跟著變。資料夾裡有 README 時，跟 GitHub 一樣顯示在檔案列表下面。
+- **HTML**：`.html`、`.htm` 直接顯示成頁面，旁邊的 CSS、script 和圖片照相對路徑載入。標題列的「原始碼」按鈕改看上色的原始碼，再按一次回到頁面；超過 5 MB 的沒有這個按鈕。頁面在沙箱裡執行（見〈[安全](#安全)〉），所以有這些限制：
+  - 不能用 ES module（`<script type="module">`）、`fetch` 讀旁邊的檔案和 `localStorage`，Chrome 和 Firefox 也不載入旁邊的字型檔，所以需要 dev server 的 app 會是空白頁。
+  - 表單不能送出，在 Chrome 和 Firefox 連 `submit` 事件都不會觸發；`alert`、`confirm`、`prompt` 不會出現。
+  - 以 `/` 開頭的路徑找不到檔案，因為網址的最上層是 md-preview，不是網站的根目錄。
+  - 在頁面裡按連結換頁時，網址列不會跟著變，重新載入會回到原本的檔案。
 - **其他檔案**：圖片與 SVG 直接顯示，文字檔當程式碼上色顯示；二進位檔與超過 5 MB 的文字檔只給原始檔連結。
+- **側邊欄**：☰ 按鈕收合或展開。桌面寬度會記住狀態，換頁、重新載入後不變；手機寬度平常收著，打開後換頁就自動收起。
 - **看不到的**：根目錄以外的檔案、點開頭的檔案（如 `.env`）、`.git` 裡的東西，以及指到根目錄以外的連結。點開頭的資料夾（如 `.claude`、`.github`）會顯示。
 
 ## 安全
@@ -72,8 +78,13 @@ just install-md-preview-tunnel agent@modern-caffeine 18721
 - 只聽 `127.0.0.1`，只接受 Host 為 `127.0.0.1`、`localhost` 或 `tailnet-host` 裡的名稱（任何埠，讓 port forward 能用）的請求，擋掉 DNS rebinding。`MD_PREVIEW_URL` 只影響 `url` 印出的網址，不影響伺服器接受哪些 Host。
 - 沒有登入：經 Tailscale 能連到 8451 的裝置，都看得到三個根目錄裡的檔案。
 - Markdown 經 DOMPurify 消毒後才顯示；原始檔回應帶 `Content-Security-Policy: sandbox` 與 `X-Content-Type-Options: nosniff`，SVG 單獨開也不能執行 script。
-- 頁面從 jsdelivr 與 cdnjs 載入固定版本的 marked、DOMPurify、highlight.js、Mermaid 與 github-markdown-css；檔案內容不會送出本機。
+- HTML 會執行自己的 script，所以放在 `Content-Security-Policy: sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox` 的沙箱裡，讀不到 md-preview 的頁面、`/_api` 和其他檔案的內容。iframe 也設了同樣的 `sandbox`，所以頁面換到外部網站後限制仍在；md-preview 自己的頁面帶 `Cross-Origin-Opener-Policy: same-origin`，所以頁面開出的新視窗也和它無關。兩者都不能把整個分頁換掉。**不能加 `allow-same-origin`**：加了之後，任何一個 HTML 都能讀遍三個根目錄並傳出去。沙箱擋不住的：
+  - 頁面仍能向外部網路發請求，把自己的內容送出去。
+  - 頁面能用 `<script src>` 執行三個根目錄裡它猜得到路徑的 `.js`，看到那個檔案定義的全域變數。
+  - 頁面看得到自己的網址，包括下一項的 token，能把它傳出去。
+- HTML、CSS 和 script 只在 `/_page/<token>/` 底下以真正的類型送出，token 每次啟動伺服器時隨機產生；在 `/_raw/` 底下一律是純文字。別的網站讀不到 token，就不能從 Owner 的瀏覽器載入本機的 script 或 CSS 來探測內容。顯示過的頁面把 token 傳出去時，這層保護就失效，直到伺服器重新啟動。
+- md-preview 自己的頁面從 jsdelivr 與 cdnjs 載入固定版本的 marked、DOMPurify、highlight.js、Mermaid 與 github-markdown-css，不會把檔案內容送出本機。
 
 ## 修改
 
-在這個資料夾修改並走 PR，合併後在主 clone 執行 `just install-md-preview`。要在別的 port 試跑：`MD_PREVIEW_PORT=8722 ./md-preview serve`。Host 檢查和網址的測試在 `python3 slides/test-slides.py`。
+在這個資料夾修改並走 PR，合併後在主 clone 執行 `just install-md-preview`。要在別的 port 試跑：`MD_PREVIEW_PORT=8722 ./md-preview serve`。Host 檢查、網址和 HTML 沙箱的測試在 `python3 slides/test-slides.py`。

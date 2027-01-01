@@ -11,7 +11,8 @@ It serves three fixed roots, each a top-level folder of its tree:
   md-preview url <path>   print the explorer URL of a file or folder; fails for one it cannot show
   md-preview serve        run the server in the foreground (the service local.md-preview keeps it running)
 
-Markdown renders like GitHub; images and SVG are shown; other text is shown as code.
+Markdown renders like GitHub; images and SVG are shown; an HTML file is shown as a page, in a sandboxed frame; other
+text is shown as code.
 Dot folders are shown, except .git; dot files are neither listed nor served.
 The server binds 127.0.0.1 only. For the Owner's other devices, `tailscale serve` forwards HTTPS port 8451 to it, and
 ~/.config/sohoffice-claude/tailnet-host holds this machine's Tailscale name: `url` then prints
@@ -19,7 +20,7 @@ https://<that name>:8451/... The README's 〈從手機開啟服務〉 has the se
 the local end of an SSH port forward) sets another base for `url` and wins over the file; the server does not read it.
 The server answers only the Hosts 127.0.0.1, localhost and the name in the file, on any port.
 """
-import json, mimetypes, os, sys
+import json, mimetypes, os, secrets, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
@@ -45,6 +46,17 @@ ROOTS = {
 HOSTS = {"127.0.0.1", "localhost"} | ({NAME} if NAME else set())
 HIDDEN_DIRS = {".git"}
 MARKDOWN = {".md", ".markdown"}
+HTML = {".html", ".htm"}
+# /_raw gives every text file as text/plain. An HTML page is shown from PAGES instead, where it and the files beside it
+# have their real types. Any website could otherwise load a script or stylesheet from here and see what it defines; the
+# token, which only the explorer can read from /_api, prevents that. A page shown knows its own URL and could pass the
+# token on; a restart changes it.
+PAGES = f"/_page/{secrets.token_urlsafe(16)}"
+PAGE_TYPES = {".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
+              **dict.fromkeys(HTML, "text/html; charset=utf-8")}
+# Never allow-same-origin: with it, any HTML file could read every file in the roots and send it out.
+# The response's CSP binds the file however it is opened; the iframe's attribute binds whatever the frame goes to next.
+HTML_SANDBOX = "allow-scripts allow-popups allow-popups-to-escape-sandbox"
 IMAGES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico"}
 MAX_TEXT = 5 * 1024 * 1024
 
@@ -117,13 +129,18 @@ def describe(vpath):
         kind = "markdown"
     elif ext == ".svg":
         kind = "svg"
+    elif ext in HTML:
+        kind = "html"
     elif ext in IMAGES:
         kind = "image"
     elif is_binary(real):
         kind = "binary"
     else:
         kind = "text" if size <= MAX_TEXT else "large"
-    return {"type": "file", "kind": kind, "size": size, "path": str(real)}
+    info = {"type": "file", "kind": kind, "size": size, "path": str(real)}
+    if kind == "html":
+        info.update(pages=PAGES, sandbox=HTML_SANDBOX, large=size > MAX_TEXT)
+    return info
 
 
 def url_of(arg):
@@ -166,8 +183,9 @@ class Handler(BaseHTTPRequestHandler):
             if info is None:
                 return self.send(404, json.dumps({"error": "not found"}), "application/json")
             return self.send(200, json.dumps(info, ensure_ascii=False), "application/json; charset=utf-8")
-        if path.startswith("/_raw/"):
-            real = resolve(path[len("/_raw"):])
+        if path.startswith(("/_raw/", PAGES + "/")):
+            paged = not path.startswith("/_raw/")
+            real = resolve(path[len(PAGES if paged else "/_raw"):])
             if real is None or not real.is_file():
                 return self.send(404, b"not found", "text/plain")
             ext = real.suffix.lower()
@@ -177,6 +195,8 @@ class Handler(BaseHTTPRequestHandler):
                 ctype = "image/svg+xml"
             elif ext in IMAGES:
                 ctype = mimetypes.guess_type(real.name)[0] or "application/octet-stream"
+            elif paged and ext in PAGE_TYPES:
+                ctype = PAGE_TYPES[ext]
             elif not is_binary(real):
                 ctype = "text/plain; charset=utf-8"
             else:
@@ -185,10 +205,12 @@ class Handler(BaseHTTPRequestHandler):
                 data = real.read_bytes()
             except OSError:
                 return self.send(404, b"not found", "text/plain")
-            return self.send(200, data, ctype, [("Content-Security-Policy", "sandbox")])
+            csp = f"sandbox {HTML_SANDBOX}" if paged and ext in HTML else "sandbox"
+            return self.send(200, data, ctype, [("Content-Security-Policy", csp)])
         if path.startswith("/_"):
             return self.send(404, b"not found", "text/plain")
-        return self.send(200, APP)
+        # Without it, a popup that a shown page opens could replace the explorer's tab through its opener (Firefox).
+        return self.send(200, APP, extra=[("Cross-Origin-Opener-Policy", "same-origin")])
 
     def log_message(self, *a):
         pass
@@ -215,7 +237,7 @@ aside ul ul{padding-left:14px}
 .ic{flex:none;width:18px;text-align:center}
 main{overflow:auto;min-width:0}
 header{position:sticky;top:0;z-index:1;background:var(--bg);border-bottom:1px solid var(--line);padding:10px 24px;display:flex;gap:12px;align-items:center}
-#menu{display:none;background:none;border:1px solid var(--line);color:var(--ink);border-radius:6px;padding:2px 8px;font-size:16px}
+#menu{cursor:pointer;background:none;border:1px solid var(--line);color:var(--ink);border-radius:6px;padding:2px 8px;font-size:16px}
 #crumbs{flex:1;min-width:0;overflow-wrap:anywhere}
 #crumbs a{color:var(--link);text-decoration:none}
 #crumbs .sep{color:var(--mute);margin:0 4px}
@@ -223,16 +245,16 @@ header{position:sticky;top:0;z-index:1;background:var(--bg);border-bottom:1px so
 .page{display:flex;align-items:flex-start}
 #view{padding:24px 32px 80px;max-width:1012px;min-width:0;flex:1}
 #view.wide{max-width:none}
-#outline{position:sticky;top:42px;flex:none;width:260px;max-height:calc(100vh - 42px);overflow:auto;padding:24px 16px 24px 12px;font-size:13px}
+#outline{position:sticky;top:47px;flex:none;width:260px;max-height:calc(100vh - 47px);overflow:auto;padding:24px 16px 24px 12px;font-size:13px}
 #outline .head{font-weight:600;margin-bottom:6px;color:var(--mute)}
 #outline a{display:block;color:var(--ink);text-decoration:none;padding:3px 8px;border-left:2px solid var(--line);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #outline a:hover{background:var(--sel)}
 #outline a.cur{border-left-color:var(--link);color:var(--link);font-weight:600}
 #outline a.l2{padding-left:20px}#outline a.l3{padding-left:32px}#outline a.l4{padding-left:44px}
-#toc{background:none;border:1px solid var(--line);color:var(--ink);border-radius:6px;padding:2px 10px;font-size:12px;cursor:pointer}
+#source,#toc{white-space:nowrap;background:none;border:1px solid var(--line);color:var(--ink);border-radius:6px;padding:2px 10px;font-size:12px;cursor:pointer}
 body.hide-outline #outline{display:none}
 @media (max-width:1100px){
-  #outline{display:none;position:fixed;top:42px;right:0;bottom:0;max-height:none;z-index:2;background:var(--bg);border-left:1px solid var(--line);box-shadow:0 0 24px #0003}
+  #outline{display:none;position:fixed;top:47px;right:0;bottom:0;max-height:none;z-index:2;background:var(--bg);border-left:1px solid var(--line);box-shadow:0 0 24px #0003}
   body.show-outline #outline{display:block}
   body.hide-outline.show-outline #outline{display:block}
 }
@@ -249,6 +271,12 @@ body.hide-outline #outline{display:none}
 .list a:hover{background:var(--sel)}
 .code{margin:0;padding:16px;overflow:auto;font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;background:transparent}
 .code code.hljs{background:transparent;padding:0}
+main:has(.page-html){display:flex;flex-direction:column;overflow:hidden}
+main:has(.page-html) .page{flex:1;min-height:0;align-items:stretch}
+#view.page-html{padding:0;max-width:none}
+iframe.html{display:block;width:100%;height:100%;border:0;background:#fff}
+body.hide-side{grid-template-columns:1fr}
+body.hide-side aside{display:none}
 iframe.svg{width:100%;height:calc(100vh - 140px);border:0;background:#fff}
 img.pic{max-width:100%}
 .mute{color:var(--mute)}
@@ -256,13 +284,12 @@ img.pic{max-width:100%}
   body{grid-template-columns:1fr}
   aside{position:fixed;inset:0 20% 0 0;z-index:2;display:none;box-shadow:0 0 24px #0004}
   body.open aside{display:block}
-  #menu{display:block}
   header{padding:10px 16px}
-  #view{padding:16px 16px 64px}
+  #view:not(.page-html){padding:16px 16px 64px}
 }
 </style></head><body>
 <aside><div class="title">md-preview</div><ul id="tree"></ul></aside>
-<main><header><button id="menu" aria-label="選單">☰</button><div id="crumbs"></div><button id="toc" hidden>大綱</button><a id="raw" hidden target="_blank">原始檔</a></header>
+<main><header><button id="menu" aria-label="選單">☰</button><div id="crumbs"></div><button id="source" hidden></button><button id="toc" hidden>大綱</button><a id="raw" hidden target="_blank">原始檔</a></header>
 <div class="page"><div id="view" class="mute">載入中…</div><nav id="outline" hidden></nav></div></main>
 <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
@@ -271,6 +298,7 @@ img.pic{max-width:100%}
 <script>
 const view = document.getElementById('view'), tree = document.getElementById('tree');
 const outline = document.getElementById('outline'), toc = document.getElementById('toc');
+const source = document.getElementById('source');
 mermaid.initialize({startOnLoad: false, securityLevel: 'strict', theme: 'default'});
 const enc = vp => vp.split('/').map(encodeURIComponent).join('/');
 const raw = vp => '/_raw' + enc(vp);
@@ -417,6 +445,21 @@ function codeView(text, name) {
   view.replaceChildren(el('div', {className: 'box'}, el('div', {className: 'head', textContent: name}), el('pre', {className: 'code'}, code)));
 }
 const text = vp => fetch(raw(vp), {cache: 'no-store'}).then(r => r.text());
+// An HTML file as a page; the button switches between it and its source, unless that is too large to show.
+function htmlPage(info, vp, name, my) {
+  view.className = 'page-html';
+  view.replaceChildren(el('iframe', {className: 'html', sandbox: info.sandbox, src: info.pages + enc(vp) + location.hash, title: name}));
+  source.textContent = '原始碼';
+  source.onclick = async () => {
+    const t = await text(vp);
+    if (!current(my)) return;
+    view.className = '';
+    codeView(t, name);
+    source.textContent = '頁面';
+    source.onclick = () => htmlPage(info, vp, name, my);
+  };
+  source.hidden = info.large;
+}
 // Render vp; false when a newer navigation overtook this one, so nothing of it may be kept.
 async function show(vp, my) {
   const info = await api(vp);
@@ -428,6 +471,7 @@ async function show(vp, my) {
   const rawLink = document.getElementById('raw');
   rawLink.hidden = !info || isDir;
   rawLink.href = raw(vp);
+  source.hidden = true;
   view.className = '';
   clearOutline();
   if (!info) { view.replaceChildren(el('p', {className: 'mute', textContent: '找不到這個檔案或資料夾，或它不在可瀏覽的範圍內（點開頭的檔案和 .git 不會顯示）。'})); return true; }
@@ -451,6 +495,7 @@ async function show(vp, my) {
   const fileUrl = location.origin + enc(vp);
   if (info.kind === 'markdown') { const md = await text(vp); return current(my) && markdown(md, fileUrl, my); }
   else if (info.kind === 'svg') { view.className = 'wide'; view.replaceChildren(el('iframe', {className: 'svg', src: raw(vp) + location.hash})); }
+  else if (info.kind === 'html') htmlPage(info, vp, name, my);
   else if (info.kind === 'image') view.replaceChildren(el('img', {className: 'pic', src: raw(vp), alt: name}));
   else if (info.kind === 'text') { const t = await text(vp); if (!current(my)) return false; codeView(t, name); }
   else view.replaceChildren(el('p', {className: 'mute', textContent: (info.kind === 'large' ? '檔案太大，無法顯示' : '二進位檔，無法顯示') + `（${info.size.toLocaleString()} bytes）。可從右上角開啟原始檔。`}));
@@ -487,7 +532,12 @@ document.addEventListener('click', e => {
   route();
 });
 addEventListener('popstate', route);
-document.getElementById('menu').onclick = () => document.body.classList.toggle('open');
+// The sidebar: an overlay that each navigation closes on a phone; elsewhere a column whose state is kept.
+document.body.classList.toggle('hide-side', localStorage.getItem('side') === 'hidden');
+document.getElementById('menu').onclick = () => {
+  if (matchMedia('(max-width:760px)').matches) return document.body.classList.toggle('open');
+  localStorage.setItem('side', document.body.classList.toggle('hide-side') ? 'hidden' : 'shown');
+};
 (async () => {
   nodes.set('', {li: null, ul: tree, loaded: false});
   await load('');
