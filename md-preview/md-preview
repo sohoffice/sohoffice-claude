@@ -209,7 +209,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, data, ctype, [("Content-Security-Policy", csp)])
         if path.startswith("/_"):
             return self.send(404, b"not found", "text/plain")
-        return self.send(200, APP)
+        # Without it, a popup that a shown page opens could replace the explorer's tab through its opener (Firefox).
+        return self.send(200, APP, extra=[("Cross-Origin-Opener-Policy", "same-origin")])
 
     def log_message(self, *a):
         pass

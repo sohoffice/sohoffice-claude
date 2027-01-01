@@ -152,6 +152,8 @@ class ServerTest(unittest.TestCase):
                      pages + "/../workspaces/site/app.js"):
             self.assertEqual(self.get(path)[0], 404, path)
         self.assertEqual(self.get(pages + "/workspaces/site/index.html", "evil.example")[0], 403)
+        self.assertEqual(self.get("/workspaces/site/index.html")[0], 200)
+        self.assertEqual(self.headers["Cross-Origin-Opener-Policy"], "same-origin")
 
     def test_md_preview_url(self):
         file = str(self.home / "workspaces/a.md")
