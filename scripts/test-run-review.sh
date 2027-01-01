@@ -93,6 +93,37 @@ for rule in "Read(/$repo)" "Read(/$repo/**)" "Read(/$HOME/.ssh/**)" "Read(/$tmp/
     fail "Claude does not deny $rule"; fi
 done
 
+# Claude is allowed only what the script lists, and nothing that writes a file (#197).
+if grep -qx -- --strict-mcp-config "$tmp/scratch/claude.args" &&
+  [ "$(awk 'f { print "[" $0 "]"; exit } $0 == "--setting-sources" { f = 1 }' "$tmp/scratch/claude.args")" = "[]" ]; then
+  ok "Claude loads no settings file and no MCP server"; else fail "Claude loads settings or MCP servers"; fi
+allowed=$(sed -n '/^--allowedTools$/,/^--disallowedTools$/p' "$tmp/scratch/claude.args")
+denied=$(sed -n '/^--disallowedTools$/,$p' "$tmp/scratch/claude.args")
+if grep -qxF "Bash(git * --output*)" <<< "$denied"; then ok "Claude denies git's --output"; else
+  fail "Claude does not deny git's --output"; fi
+if grep -qxF "Bash(gh pr view *)" <<< "$allowed" && grep -qxF "Bash(gh api *)" <<< "$allowed"; then
+  ok "Claude may read a PR with gh"; else fail "Claude may not read a PR with gh"; fi
+if grep -qE '^Bash\(gh (\*|(release|run) download|repo|alias|extension)' <<< "$(grep -vxF "Bash(gh repo view *)" <<< "$allowed")"; then
+  fail "Claude may run a gh command that writes files"; else ok "Claude may run no gh command that writes files"; fi
+
+# reviewer-gh.sh runs only the listed subcommands, with a stub gh and a stub token.
+mkdir "$tmp/app"
+cp "$(dirname "$script")"/reviewer-gh{.sh,-commands.txt} "$tmp/app/"
+printf '#!/bin/sh\necho token\n' > "$tmp/app/reviewer-gh-token.sh"
+printf '#!/bin/sh\necho "ran $*"\n' > "$tmp/bin/gh"
+chmod +x "$tmp/app/reviewer-gh-token.sh" "$tmp/bin/gh"
+app() { PATH="$tmp/bin:$PATH" "$tmp/app/reviewer-gh.sh" o/r "$tmp/app" "$@" 2>&1 || true; }
+for command in "pr view 1" "pr review 1 --approve" "api repos/o/r" "search code x"; do
+  # shellcheck disable=SC2086 # the words of a command
+  if [ "$(app $command)" = "ran $command" ]; then ok "reviewer-gh.sh runs gh $command"; else
+    fail "reviewer-gh.sh refused gh $command"; fi
+done
+for command in "release download v1" "repo clone o/r" "alias set x y" "pr merge 1" "-R o/r pr view" "pr" ""; do
+  # shellcheck disable=SC2086
+  if grep -q "not a command a reviewer may run" <<< "$(app $command)"; then ok "reviewer-gh.sh refuses gh $command"; else
+    fail "reviewer-gh.sh ran gh $command"; fi
+done
+
 # A relative reviewers file and a ~/ deny path are taken as the caller means them, from the checkout.
 cp "$tmp/reviewers.json" "$repo/local-reviewers.json"
 # shellcheck disable=SC2088 # the literal ~/ is what the script must expand

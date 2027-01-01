@@ -1,0 +1,16 @@
+api
+issue list
+issue view
+label list
+pr checks
+pr comment
+pr diff
+pr list
+pr review
+pr view
+release list
+release view
+repo view
+run list
+run view
+search
